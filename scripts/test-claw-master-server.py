@@ -662,7 +662,7 @@ class TunnelTests(unittest.TestCase):
         self.assertIn("[aws_iam_role.dev_server.arn]", win)
         grant = tblock("aws_iam_role_policy", "dev_server_claw_master_windows_pc")
         self.assertIn("Resource  = aws_secretsmanager_secret.claw_master_windows_pc_access.arn", grant)
-        self.assertIn('"ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn', grant)
+        self.assertIn('"ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn', grant)
         self.assertNotIn("claw_master_mac_access", grant)
         self.assertNotIn("[aws_iam_role.dev_server.arn]", mac)  # the Macs' token stays administrators only
         for p in (conn, mac, win):

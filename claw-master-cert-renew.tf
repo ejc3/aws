@@ -110,6 +110,32 @@ resource "aws_ssm_document" "claw_master_cert" {
   tags = { Name = each.key }
 }
 
+resource "aws_ssm_document" "claw_master_cert_ohio" {
+  provider = aws.ohio
+  for_each = { for k, v in local.claw_master_cert_documents : k => v if k != "claude-master-cert-sign" }
+
+  name            = each.key
+  document_type   = "Command"
+  document_format = "JSON"
+  content = jsonencode({
+    schemaVersion = "2.2"
+    description   = each.value.description
+    parameters    = each.value.parameters
+    mainSteps = [{
+      action = "aws:runShellScript"
+      name   = "run"
+      inputs = {
+        runCommand = split("\n", trimsuffix(join("", [
+          contains(keys(each.value.parameters), "Account") ? file("${path.module}/scripts/ssm/claw-master-cert-client-route.sh") : "",
+          file("${path.module}/scripts/ssm/${each.value.script}"),
+        ]), "\n"))
+      }
+    }]
+  })
+
+  tags = { Name = each.key }
+}
+
 data "archive_file" "claw_master_cert_renew" {
   type        = "zip"
   output_path = "${path.module}/.terraform/claude-master-cert-renew.zip"
@@ -150,17 +176,23 @@ resource "aws_iam_role_policy" "claw_master_cert_renew" {
       },
       {
         # Exactly the four documents above, and no other: not AWS-RunShellScript, not any other custom document.
-        Sid      = "SendOnlyTheFourCertificateDocuments"
-        Effect   = "Allow"
-        Action   = "ssm:SendCommand"
-        Resource = [for name in keys(local.claw_master_cert_documents) : "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:document/${name}"]
+        Sid    = "SendOnlyTheFourCertificateDocuments"
+        Effect = "Allow"
+        Action = "ssm:SendCommand"
+        Resource = concat(
+          [for name in keys(local.claw_master_cert_documents) : "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:document/${name}"],
+          [for name in keys(local.claw_master_cert_documents) : "arn:aws:ssm:us-east-2:${data.aws_caller_identity.current.account_id}:document/${name}" if name != "claude-master-cert-sign"],
+        )
       },
       {
         # ...and only to the server and the client boxes, by Name tag.
-        Sid      = "OnlyToTheServerAndTheClientBoxes"
-        Effect   = "Allow"
-        Action   = "ssm:SendCommand"
-        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/*"
+        Sid    = "OnlyToTheServerAndTheClientBoxes"
+        Effect = "Allow"
+        Action = "ssm:SendCommand"
+        Resource = [
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/*",
+          "arn:aws:ec2:us-east-2:${data.aws_caller_identity.current.account_id}:instance/*",
+        ]
         Condition = {
           StringEquals = { "ssm:resourceTag/Name" = local.claw_master_cert_instance_names }
         }
@@ -201,7 +233,7 @@ resource "aws_lambda_function" "claw_master_cert_renew" {
 
   environment {
     variables = {
-      CLIENTS             = jsonencode([for name, c in local.claw_master_clients : { name = name, instance = c.instance, account = c.account }])
+      CLIENTS             = jsonencode([for name, c in local.claw_master_clients : { name = name, instance = c.instance, account = c.account, region = name == "fcvm-arm" && var.enable_firecracker_ohio_instance ? "us-east-2" : var.aws_region }])
       SERVER_NAME         = "claude-master-server"
       RENEW_BEFORE_DAYS   = "14"
       CERT_DAYS           = "30"
@@ -210,7 +242,7 @@ resource "aws_lambda_function" "claw_master_cert_renew" {
     }
   }
 
-  depends_on = [aws_ssm_document.claw_master_cert]
+  depends_on = [aws_ssm_document.claw_master_cert, aws_ssm_document.claw_master_cert_ohio]
   tags       = { Name = "claude-master-cert-renew" }
 }
 

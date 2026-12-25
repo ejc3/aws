@@ -84,6 +84,32 @@ class HostScriptTests(unittest.TestCase):
         self.assertIn("%{for u in local.nextjs_users~}\n/usr/local/sbin/nextjs-ct-machine ${u}", SCRIPT)
         self.assertIn('nextjs_ct_owners = ["ejc3"]', TF)
 
+    def test_cc_games_ssh_excludes_preview_service_token_and_pins_audience(self):
+        cf = (ROOT / "cloudflare.tf").read_text()
+        app = cf.split('resource "cloudflare_zero_trust_access_application" "cc_games_ssh" {', 1)[1].split("\n}\n", 1)[0]
+        app_code = "\n".join(line for line in app.splitlines() if not line.lstrip().startswith("#"))
+        self.assertIn('domain               = "ssh.cc-games.dev"', app_code)
+        self.assertEqual(
+            re.findall(r"cloudflare_zero_trust_access_policy\.(\w+)\.id", app_code),
+            ["cc_games_allowed", "cc_games_ssh_clients"],
+        )
+        self.assertNotIn("cc_games_service", app_code)
+        self.assertNotIn("bypass", app_code)
+        clients = cf.split('resource "cloudflare_zero_trust_access_policy" "cc_games_ssh_clients" {', 1)[1].split("\n}\n", 1)[0]
+        self.assertEqual(
+            re.findall(r"cloudflare_zero_trust_access_service_token\.(\w+)\.id", clients),
+            ["cc_games_ssh_colton_mac"],
+        )
+        self.assertNotIn("cc_games_automation", clients)
+        pol = cf.split('resource "aws_secretsmanager_secret_policy" "cc_games_ssh_colton_mac" {', 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("local.games_mp_admin_principals", pol)
+        self.assertIn('Effect    = "Deny"', pol)
+        ver = cf.split('resource "aws_secretsmanager_secret_version" "cc_games_ssh_colton_mac" {', 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.cc_games_ssh_colton_mac]", ver)
+        self.assertIn('{ (local.nextjs_domain) = "ssh.${local.nextjs_domain}" }', TF)
+        self.assertIn('("ssh.${local.nextjs_domain}") = {', TF)
+        self.assertIn("cloudflare_zero_trust_access_application.cc_games_ssh.aud", TF)
+
     def test_session_policies_narrow_members_and_the_host_only_set(self):
         member = TF.split("nextjs_ct_deny_member = [", 1)[1].split("\n  ]\n", 1)[0]
         host = TF.split("nextjs_ct_deny_host_only = [", 1)[1].split("\n  ]\n", 1)[0]
@@ -660,6 +686,27 @@ class NdevSyncTests(unittest.TestCase):
         result, games, _ = self.sync()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('    originRequest:\n      access:\n        required: true\n        teamName: "example-team"\n        audTag:\n          - "owner-audience"', games)
+
+    def test_protected_ssh_route_requires_its_access_audience_at_the_connector(self):
+        self.config["ssh_hostnames"]["cc-games.dev"] = "ssh.cc-games.dev"
+        self.config["pinned_routes"]["ssh.cc-games.dev"] = {
+            "zone": "cc-games.dev", "port": 9999, "user": "boss", "dir": str(self.d / "home/boss"),
+        }
+        self.config["route_access"] = {"ssh.cc-games.dev": {"teamName": "example-team", "audTag": ["ssh-audience"]}}
+        result, games, _ = self.sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            '  - hostname: ssh.cc-games.dev\n'
+            '    service: ssh://127.0.0.1:22\n'
+            '    originRequest:\n'
+            '      access:\n'
+            '        required: true\n'
+            '        teamName: "example-team"\n'
+            '        audTag:\n'
+            '          - "ssh-audience"\n',
+            games,
+        )
+        self.assertNotIn(":9999", games)
 
     def test_untrusted_records_are_not_routed(self):
         home = self.d / "home/alice/app"

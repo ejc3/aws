@@ -43,7 +43,7 @@ class NetworkBoundaryTests(unittest.TestCase):
         sources = re.search(r"(?ms)^  macpbox_ssh_cidrs = (.*?)^  \]\)\)", terraform)[1]
         self.assertRegex(sources, r'(?s)ip in concat\(.*?\) : "\$\{ip\}/32"')
         self.assertEqual(set(re.findall(r"aws_eip\.(\w+)\[\*\]\.public_ip", sources)), {
-            "jumpbox", "jumpbox_2", "firecracker_dev_next", "x86_dev", "nextjs_dev",
+            "jumpbox", "jumpbox_2", "firecracker_dev_ohio", "x86_dev", "nextjs_dev",
         })
 
 

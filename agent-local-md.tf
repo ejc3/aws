@@ -31,7 +31,7 @@ locals {
   # The role that may read each box's object and, when the role is shared, the one instance of it that may. A shared
   # role with no such instance (the box disabled) gets an ARN no instance has, so the denial stays and fails closed.
   agent_local_md_readers = {
-    "fcvm-metal-arm/ubuntu" = { role = aws_iam_role.dev_server.arn, shared = true, instances = aws_instance.firecracker_dev[*].arn }
+    "fcvm-metal-arm/ubuntu" = { role = aws_iam_role.dev_server.arn, shared = true, instances = local.fcvm_arm_active_instance_arns }
     "nextjs-dev/ejc3"       = { role = aws_iam_role.nextjs_dev.arn, shared = false, instances = [] }
   }
   agent_local_md_no_instance = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/none"

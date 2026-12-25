@@ -3,7 +3,7 @@
 
 The rules keep the four functions and their roles as they are, and Terraform doesn't see what is added beside them: a second function
 with the same role, other code in a function itself, a permission for another account to call it, a version, an alias, a web address, a place where its answers go, or a
-queue in front of it. Nor another policy, trust or longer session on one of the roles, or a grant on the key. Nor who gets the messages with the codes, nor what somebody started with a restore's role that would go on. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
+queue in front of it. Nor another policy, trust or longer session on one of the roles, those of the restores among them, or a grant on the key. Nor who gets the messages with the codes, nor what somebody started with a restore's role that would go on. This looks for each and changes nothing. README, "Family recovery key", says when to run it.
 
   python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -json family_recovery_key | jq -c .stage)"
 
@@ -21,6 +21,8 @@ FUNCTIONS = ("approver", "check", "handout", "phone")
 # What AWS records of a restore's task goes to the topic by these rules, and by no other (modules/family-restore-tasks).
 TELLS = ("attached", "registered", "started", "taken")
 ROLES = ("key-copies-restore", "recovery-approver", "recovery-check", "recovery-handout", "recovery-key-end", "recovery-operator", "recovery-phone", "recovery-practice")
+# The restores' own (modules/family-restore-tasks): the two programs', the one that fetches their images, and the person's.
+RESTORES = ("restore-database", "restore-execution", "restore-keys", "restore-person")
 # What each function is told (modules/family-recovery-key/main.tf). The values that name something in here are compared.
 SETTINGS = {
     "approver": {"APPROVALS", "CLUSTER", "ENVIRONMENT", "PROGRAMS", "TOPIC"},
@@ -38,6 +40,23 @@ PLAIN = {"Architectures", "CodeSha256", "CodeSize", "ConfigSha256", "Description
 # What the reviewed function doesn't have.
 NOT_OURS = {"AcceleratorConfig", "CapacityProviderConfig", "DeadLetterConfig", "DurableConfig", "FileSystemConfigs", "ImageConfigResponse", "KMSKeyArn",
             "MasterArn", "RuntimeConfig", "SigningJobArn", "SigningProfileVersionArn", "TenancyConfig"}
+
+# What AWS may say of the restores' topic, a subscription to it, a rule that tells it something and that rule's target, each with its own values: nothing is
+# empty by its look, since "{}" is no filter for a subscription and a message of its own for a target. ANY: it decides nothing, or is compared below.
+# Every other value, and every other field with whatever value, isn't the reviewed one's.
+ANY = None
+OF_THE_TOPIC = {
+    "ContentBasedDeduplication": ("false",), "DeliveryPolicy": ("",), "DisplayName": ("",), "EffectiveDeliveryPolicy": ANY, "FifoTopic": ("false",), "KmsMasterKeyId": ("",), "Owner": ANY,
+    "Policy": ANY, "SignatureVersion": ("1", "2"), "SubscriptionsConfirmed": ANY, "SubscriptionsDeleted": ANY, "SubscriptionsPending": ANY, "TopicArn": ANY, "TracingConfig": ("PassThrough",)}
+OF_A_SUBSCRIPTION = {
+    "ConfirmationWasAuthenticated": ANY, "EffectiveDeliveryPolicy": ANY, "Endpoint": ANY, "FilterPolicy": ("", "{}"), "FilterPolicyScope": ("MessageAttributes",), "Owner": ANY, "PendingConfirmation": ANY,
+    "Protocol": ANY, "RawMessageDelivery": ("false",), "SubscriptionArn": ANY, "SubscriptionPrincipal": ANY, "TopicArn": ANY}
+OF_A_RULE = {"Arn": ANY, "CreatedBy": ANY, "Description": ANY, "EventBusName": ("default",), "EventPattern": ANY, "Name": ANY, "ResponseMetadata": ANY, "State": ANY}
+OF_A_TARGET = {"Arn": ANY, "Id": ANY}
+
+
+def unlike(held, reviewed_):
+    return sorted(key for key, value in held.items() if key not in reviewed_ or reviewed_[key] is not ANY and value not in reviewed_[key])
 
 
 def pages(call, key, **asked):
@@ -85,7 +104,7 @@ def check_one(aws, name, kind, code):
             "check": ("events", {"ArnLike": {"AWS:SourceArn": f"arn:aws:events:{REGION}:{account}:rule/{function}"}}),
             "phone": ("sns", {"StringEquals": {"AWS:SourceAccount": account}, "ArnLike": {"AWS:SourceArn": f"arn:aws:sns:{REGION}:{account}:{name}-restore-uses"}})}[kind]
         if len(policy) != 1 or policy[0].get("Principal") != {"Service": f"{service}.amazonaws.com"} or policy[0].get("Effect") != "Allow" or \
-                policy[0].get("Condition") != condition:
+                policy[0].get("Action") != "lambda:InvokeFunction" or policy[0].get("Condition") != condition:
             found.append("somebody besides its schedule or its topic is allowed to call it")
     elif not absent(aws.get_policy, FunctionName=function):
         found.append("somebody outside the account, or a service, is allowed to call it")
@@ -106,7 +125,8 @@ def check_one(aws, name, kind, code):
                            "minute. If one says Failed, find out why first")
     if held["CodeSha256"] != code:
         found.append("its code is not the reviewed one")
-    settings = {"Handler": f"{kind}.handler", "Runtime": "python3.13", "PackageType": "Zip"}
+    # with a second to run in, or little memory, it would end before a code is sent
+    settings = {"Handler": f"{kind}.handler", "Runtime": "python3.13", "PackageType": "Zip", "Architectures": ["arm64"], "MemorySize": 256, "Timeout": 60}
     odd = [key for key, value in settings.items() if held.get(key) != value]
     variables = (held.get("Environment") or {}).get("Variables") or {}
     if not same(variables, name, kind, account):
@@ -123,9 +143,9 @@ def check_one(aws, name, kind, code):
         found.append(f"its settings are not the reviewed ones: {', '.join(odd)}")
     if held.get("Layers"):
         found.append("other code runs beside it (a layer)")
-    unknown = sorted(key for key, value in held.items() if value and key not in PLAIN | NOT_OURS)
-    unknown += sorted(f"LoggingConfig.{key}" for key, value in logging.items()
-                      if value and key not in ("ApplicationLogLevel", "LogFormat", "LogGroup", "SystemLogLevel"))
+    unknown = sorted(key for key in held if key not in PLAIN | NOT_OURS)
+    unknown += sorted(f"LoggingConfig.{key}" for key in logging
+                      if key not in ("ApplicationLogLevel", "LogFormat", "LogGroup", "SystemLogLevel"))
     if unknown and not found:  # nobody put these in: AWS says more than it did when this was written
         raise RuntimeError(f"AWS says something of {function} that this check doesn't know: {', '.join(unknown)}. Read what it means, and add it here in review")
     return found
@@ -153,7 +173,8 @@ def tokens(call, key, token="nextToken", **asked):
 
 def standing(aws, name):
     """What runs or could be started with a role of the restores and isn't a restore a person started: a service goes on by itself, a daemon
-    too, and whoever may start a batch job needs no right to its role. The rule on who starts a restore refuses only new ones."""
+    too, and whoever may start a batch job needs no right to its role. The rule on who starts a restore refuses only new ones. And in the restores' own cluster
+    nothing may run at all: that it's a reviewed restore, started as reviewed, can't be told from here for sure, and one that is good can be started again."""
     ours, ecs, known, found = f"role/{name}-restore-", aws["ecs"], {}, []
 
     def takes(definition):
@@ -175,8 +196,12 @@ def standing(aws, name):
             if any(takes(definition) for definition in sorted(used - {None})):
                 found.append(f"a service runs with a restore's role: {short}/{service['serviceName']}")
         for task in described(ecs.describe_tasks, "tasks", list(tokens(ecs.list_tasks, "taskArns", cluster=cluster)), 100, cluster=cluster):
-            if short != f"{name}-restores" and takes(task["taskDefinitionArn"]):
-                found.append(f"a task outside the restores' cluster runs with a restore's role: {short}/{task['taskArn'].rsplit('/', 1)[1]}")
+            which = f"{short}/{task['taskArn'].rsplit('/', 1)[1]}"
+            if short == f"{name}-restores":  # and not startedBy: that is whatever its starter wrote
+                found.append(f"a task runs in the restores' cluster: {which}, {task['taskDefinitionArn'].rsplit('/', 1)[1]}, since {task.get('startedAt') or task.get('createdAt')}. "
+                             "Stop it, for which the rules stay on, and start a restore again only afterwards")
+            elif takes(task["taskDefinitionArn"]) or ours in json.dumps(task.get("overrides") or {}, default=str):  # a role can be given at the start, too
+                found.append(f"a task outside the restores' cluster runs with a restore's role: {which}")
     if not hasattr(ecs, "list_daemon_task_definitions"):
         raise RuntimeError("the boto3 of this machine is too old to see ECS's daemons")
     for one in tokens(ecs.list_daemon_task_definitions, "daemonTaskDefinitions", status="ALL"):
@@ -221,13 +246,14 @@ def readers(aws, name, account, mail):
             found.append(f"the restores' topic: the {one['Protocol']} subscription isn't confirmed so that only a signed request ends it")
         # The functions say nothing beside the message, so a filter would drop every code and nobody would hear. A queue for what didn't
         # arrive would keep the codes.
-        kept = [key for key in ("FilterPolicy", "RedrivePolicy", "ReplayPolicy") if held.get(key) not in (None, "", "{}")]
+        kept = unlike(held, OF_A_SUBSCRIPTION)
         if kept:
-            found.append(f"the restores' topic: the {one['Protocol']} subscription drops messages or puts them somewhere else ({', '.join(kept)})")
+            found.append(f"the restores' topic: the {one['Protocol']} subscription may drop messages or put them somewhere else ({', '.join(kept)})")
     rules = [f"arn:aws:events:{REGION}:{account}:rule/{name}-restore-{tells}" for tells in TELLS]
     held = aws["sns"].get_topic_attributes(TopicArn=topic)["Attributes"]
-    if held.get("KmsMasterKeyId") or aws["sns"].get_data_protection_policy(ResourceArn=topic).get("DataProtectionPolicy"):
-        found.append("the restores' topic: it is sealed with a key, or something masks, stops or copies messages by what they say")
+    more = unlike(held, OF_THE_TOPIC) + ["DataProtectionPolicy"] * bool(aws["sns"].get_data_protection_policy(ResourceArn=topic).get("DataProtectionPolicy"))
+    if more:
+        found.append(f"the restores' topic: it is sealed with a key, or something changes, stops, keeps or copies messages ({', '.join(more)})")
     said = [plain(statement) for statement in json.loads(held["Policy"])["Statement"]]
     publishers = sorted(f"arn:aws:iam::{account}:role/{name}-recovery-{function}" for function in ("approver", "handout"))
     expected = [  # modules/family-restore-tasks, topic_policy
@@ -238,31 +264,34 @@ def readers(aws, name, account, mail):
         found.append("the restores' topic: its policy lets others than its four event rules in, or doesn't keep out everybody but the two functions")
     for tells, pattern in patterns(name, account).items():
         is_ = aws["events"].describe_rule(Name=f"{name}-restore-{tells}")
-        if ordered(json.loads(is_.get("EventPattern") or "{}")) != ordered(pattern) or is_.get("ScheduleExpression") or is_.get("State") != "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS":
-            found.append(f"{name}-restore-{tells}: it is off, or tells of something else than the reviewed one")
+        more = unlike(is_, OF_A_RULE)
+        if ordered(json.loads(is_.get("EventPattern") or "{}")) != ordered(pattern) or more or is_.get("State") != "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS":
+            found.append(f"{name}-restore-{tells}: it is off, or tells of something else than the reviewed one" + (f", or has more settings ({', '.join(more)})" if more else ""))
     for rule in rules:
-        targets = aws["events"].list_targets_by_rule(Rule=rule.rsplit("/", 1)[1])["Targets"]
-        if [one["Arn"] for one in targets] != [topic] or any(one.get(own) for one in targets for own in ("Input", "InputPath", "InputTransformer")):
-            found.append(f"{rule.rsplit('/', 1)[1]}: it doesn't just pass on to the topic what AWS recorded")
+        targets = list(tokens(aws["events"].list_targets_by_rule, "Targets", "NextToken", Rule=rule.rsplit("/", 1)[1]))
+        more = sorted({key for one in targets for key in unlike(one, OF_A_TARGET)})
+        if [one["Arn"] for one in targets] != [topic] or more:
+            found.append(f"{rule.rsplit('/', 1)[1]}: it doesn't just pass on to the topic what AWS recorded" + (f" ({', '.join(more)})" if more else ""))
     return found
 
 
 def check(aws, name, key):
     """key: what Terraform's output says of it."""
     found = [f"{kind}: {one}" for kind in FUNCTIONS for one in check_one(aws["lambda"], name, kind, key["code"][kind])]
-    for role in (f"{name}-{end}" for end in ROLES):
+    roles = {**{role: {"name": "all-it-may", "seconds": 3600, **one} for role, one in key["roles"].items()}, **key["restores"]["roles"]}
+    for role, reviewed_ in sorted(roles.items()):
         own, attached = aws["iam"].list_role_policies(RoleName=role), aws["iam"].list_attached_role_policies(RoleName=role)
-        if own["PolicyNames"] != ["all-it-may"] or attached["AttachedPolicies"] or own.get("IsTruncated") or attached.get("IsTruncated"):
+        if own["PolicyNames"] != [reviewed_["name"]] or attached["AttachedPolicies"] or own.get("IsTruncated") or attached.get("IsTruncated"):
             found.append(f"{role}: has another policy than its own")
             continue
-        held, reviewed_ = aws["iam"].get_role(RoleName=role)["Role"], key["roles"][role]
+        held = aws["iam"].get_role(RoleName=role)["Role"]
         if held["AssumeRolePolicyDocument"] != json.loads(reviewed_["trust"]):
             found.append(f"{role}: may be taken by others than reviewed")
-        if aws["iam"].get_role_policy(RoleName=role, PolicyName="all-it-may")["PolicyDocument"] != json.loads(reviewed_["policy"]):
+        if aws["iam"].get_role_policy(RoleName=role, PolicyName=reviewed_["name"])["PolicyDocument"] != json.loads(reviewed_["policy"]):
             found.append(f"{role}: may do something else than reviewed")
         # A longer one is a sign that somebody took a session while the rules were off, which could still be going.
-        if held["MaxSessionDuration"] != 3600 or held.get("PermissionsBoundary"):
-            found.append(f"{role}: its sessions may be longer than an hour, or it has a boundary")
+        if held["MaxSessionDuration"] != reviewed_["seconds"] or held.get("PermissionsBoundary"):
+            found.append(f"{role}: its sessions may be longer or shorter than reviewed, or it has a boundary")
     # The hand-out knows a task by its role's session, which is named after it. Whoever else could take that role could name one like a task.
     trust = aws["iam"].get_role(RoleName=key["runner"])["Role"]["AssumeRolePolicyDocument"]["Statement"]
     account = key["arn"].split(":")[4]
@@ -271,7 +300,8 @@ def check(aws, name, key):
         found.append(f"{key['runner']}: may be taken by others than the container service")
     found += readers(aws, name, account, key["mail_sha256"]) + standing(aws, name)
     # a grant lets somebody use the key past its policy
-    if aws["kms"].list_grants(KeyId=key["arn"])["Grants"]:
+    lent = aws["kms"].list_grants(KeyId=key["arn"])
+    if lent["Grants"] or lent.get("Truncated"):
         found.append("the key: is lent to somebody by a grant")
     return found
 
@@ -281,7 +311,8 @@ def reviewed(text, name):
     try:
         given = json.loads(text)
         key, codes = given["arn"], given["code"]
-        good = re.fullmatch(r"[0-9a-f]{64}", given["mail_sha256"]) and re.fullmatch(rf"{name}-restore[a-z-]*", given["runner"]) and sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
+        good = re.fullmatch(r"[0-9a-f]{64}", given["mail_sha256"]) and re.fullmatch(rf"{name}-restore[a-z-]*", given["runner"]) and sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(given["restores"]["roles"]) == sorted(f"{name}-{role}" for role in RESTORES) and \
+            all(sorted(one) == ["name", "policy", "seconds", "trust"] for one in given["restores"]["roles"].values()) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
     except (ValueError, KeyError, TypeError):
         return None
     return given if good else None
@@ -302,7 +333,7 @@ def main(arguments, client=None):
         return 1
     for line in found:
         print(f"FOUND: {line}")
-    print("Take the rules off, remove it, put them on and check again." if found else "The four functions are the reviewed ones, and nothing was put in beside them.")
+    print("Remove it and check again. What the rules hold comes off only while they are off." if found else "The four functions are the reviewed ones, and nothing was put in beside them.")
     return 1 if found else 0
 
 

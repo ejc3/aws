@@ -51,7 +51,21 @@ def make_clients():
         "ssm": boto3.client("ssm", region_name=HOME_REGION),
         "cw": boto3.client("cloudwatch", region_name=HOME_REGION),
         "sns": boto3.client("sns", region_name=HOME_REGION),
+        "regions": {},
     }
+
+
+def regional_clients(clients, region):
+    """EC2 + SSM clients for the client box's region (defaults to HOME_REGION). The signing server stays in HOME_REGION."""
+    if not region or region == HOME_REGION:
+        return clients["ec2"], clients["ssm"]
+    regions = clients.setdefault("regions", {})
+    if region not in regions:
+        regions[region] = {
+            "ec2": boto3.client("ec2", region_name=region),
+            "ssm": boto3.client("ssm", region_name=region),
+        }
+    return regions[region]["ec2"], regions[region]["ssm"]
 
 
 def find_instance(ec2, name):
@@ -117,15 +131,16 @@ def split_pems(stdout):
     return pems[0] + "\n", pems[1] + "\n"
 
 
-def renew(clients, client, instance_id, server_id, now, sleep):
-    ssm = clients["ssm"]
+def renew(clients, client, instance_id, server_id, now, sleep, client_ssm=None):
+    client_ssm = client_ssm or clients["ssm"]
+    server_ssm = clients["ssm"]
     name, account = client["name"], client["account"]
-    csr = parse_pairs(ok(run(ssm, DOC_REQUEST, instance_id, {"Account": account, "Name": name}, sleep), "making the request")).get("CSR")
+    csr = parse_pairs(ok(run(client_ssm, DOC_REQUEST, instance_id, {"Account": account, "Name": name}, sleep), "making the request")).get("CSR")
     if not csr:
         raise StepFailed("the client returned no certificate request")
-    signed = ok(run(ssm, DOC_SIGN, server_id, {"Name": name, "Csr": csr, "Days": CERT_DAYS}, sleep), "signing")
+    signed = ok(run(server_ssm, DOC_SIGN, server_id, {"Name": name, "Csr": csr, "Days": CERT_DAYS}, sleep), "signing")
     cert, ca = split_pems(signed)
-    installed = parse_pairs(ok(run(ssm, DOC_INSTALL, instance_id, {
+    installed = parse_pairs(ok(run(client_ssm, DOC_INSTALL, instance_id, {
         "Account": account, "Name": name, "MinDays": MIN_DAYS_ON_INSTALL,
         "Cert": base64.b64encode(cert.encode()).decode(), "Ca": base64.b64encode(ca.encode()).decode()}, sleep), "installing"))
     if installed.get("INSTALL") != "ok":
@@ -144,10 +159,11 @@ def notify(sns, subject, body):
 
 def handle_client(clients, client, server_id, now, dry_run, threshold, sleep):
     name = client["name"]
-    instance_id = find_instance(clients["ec2"], client["instance"])
+    client_ec2, client_ssm = regional_clients(clients, client.get("region"))
+    instance_id = find_instance(client_ec2, client["instance"])
     if instance_id is None:
         return "%s: %s is not running; skipped" % (name, client["instance"])
-    state, left = days_left(clients["ssm"], instance_id, client["account"], now, sleep)
+    state, left = days_left(client_ssm, instance_id, client["account"], now, sleep)
     if state == "missing":
         return "%s: not enrolled (no certificate); skipped" % name
     publish_metric(clients["cw"], name, left)
@@ -157,8 +173,8 @@ def handle_client(clients, client, server_id, now, dry_run, threshold, sleep):
         return "%s: %.1f days left; WOULD renew" % (name, left)
     if server_id is None:
         raise StepFailed("the claude-master server is not running, so nothing can be signed")
-    renew(clients, client, instance_id, server_id, now, sleep)
-    state, after = days_left(clients["ssm"], instance_id, client["account"], now, sleep)
+    renew(clients, client, instance_id, server_id, now, sleep, client_ssm=client_ssm)
+    state, after = days_left(client_ssm, instance_id, client["account"], now, sleep)
     publish_metric(clients["cw"], name, after)
     if state != "ok" or after < MIN_DAYS_ON_INSTALL:
         raise StepFailed("renewed, but the certificate now has %s days left" % (after if after is not None else "no"))

@@ -327,8 +327,12 @@ python3 scripts/family-recovery-key-check.py family-stage "$(terraform output -j
 ```
 
 It compares each function with the reviewed one and looks for what somebody could have put beside it while the rules were off, on the roles and on the key too,
-which Terraform doesn't show: another policy, trust or longer session, a grant, somebody else who may take the role of the restore's task, or somebody else who gets the messages with
-the codes or may write them, or anything that would drop them on the way. And a service, a task, a daemon or a batch job that runs or could run with a restore's role. It changes nothing. Until it says that there is nothing, don't rely on the rules.
+which Terraform doesn't show: another policy, trust or longer session, on the restores' own four roles as well, a grant, somebody else who may take the role of the restore's task, or somebody else who gets the messages with
+the codes or may write them, or anything that would drop them on the way. There, any setting beyond the reviewed ones is a finding, whether this check knows it or not.
+And a service, a task, a daemon or a batch job that runs or could run with a restore's role. In the restores' own cluster nothing may run at that moment, a good restore
+neither: whether it was started as reviewed can't be told from here for sure. Stop it (`aws ecs stop-task`, for which the rules stay on), run this again, and start the
+restore anew once it's clear. If it wasn't yours, its access to the restores' records ends only hours later: don't rely on an entry
+there from that time. So don't take the rules off while a restore runs that you want to keep. It changes nothing. Until it says that there is nothing, don't rely on the rules.
 
 **Then say how things stand,** on the primary jumpbox with its own role. The hand-out and the release checks go by it, and refuse without it:
 
@@ -336,7 +340,8 @@ the codes or may write them, or anything that would drop them on the way. And a 
 terraform output -json family_recovery_key | python3 scripts/family-recovery-key-say.py family-stage rules on   # or off, after they were taken off
 ```
 
-It says "on" only after its own look: both rules on the account as reviewed, the check above clear, one harmless change refused by AWS, and no entry in
+It says "on" only after its own look: both rules on the account as reviewed, and the one on who may start a restore too (`family-restore-rules.tf`, which is therefore on first),
+the check above clear, three changes that change nothing refused by AWS before that check and after it, and no entry in
 the two tables that no function wrote or that is later than now. It counts from that moment, so each program is accepted anew afterwards. Whenever the
 rules go on or off, the apply itself makes both statements unreadable, so none is ever left over. If anything can't be seen, nothing is said, and
 nothing real is handed out. An alarm tells every hour of a missing or wrong statement, and another one of rules that are off.
@@ -360,14 +365,18 @@ which reads staging's records from the moment this is on and tells the owner of 
    `practice`, and try each refusal: no approval, a used one, an ended one, one for another task, a wrong code, a program that wasn't accepted, another definition. Each
    sends a message, and so does each call that AWS refuses before a function runs (within minutes, from the account's records). Only "there is no
    approval yet" is quiet.
-3. In one reviewed change, record that in `practised` (the day, and the pull request with the results) and set `rules_on`. Apply, run the check above, say `rules on`.
+3. First the rule on who may start a restore (`family_restores`, "Family's restores: who may start one"). Then, in one reviewed change, record the practice in `practised` (the day, and the pull request with the results) and set `rules_on`. Apply, run the check above, say `rules on`.
 4. Accept the program again, and **see that message on the owner's phone:** once the rules are on nobody can read whose chat is in the secret, so this is the proof. A day later, with purpose `trial`, open a made-up copy that was sealed by hand to the real key, and prove each refusal of the
    rules: the same request allowed where it should be and refused where it shouldn't, and the message that followed. KEY-COPIES.md, "Each refusal is
    proved", has the list. For the key's end, use a key made for the test, never this one.
 5. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs. Only now does it seal copies to it.
 6. Open one of those, a made-up household's, in the same way, and say it: `… family-recovery-key-say.py family-stage opened '#1234'`, with the pull request that
-   has the run's results. The script finds AWS's own record that the key opened something in such a session; that it was the service's copy is in the
+   has the run's results.
+   Stop the restore's task first: the check above runs again here, and AWS's record stays. The script finds AWS's own record that the key opened something in such a session; that it was the service's copy is in the
    results. Until that is said, the identity service's release lets nobody but listed accounts sign in.
+7. **From then on, open a copy every week,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days. After
+   8 days without an opening that was said, the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. If saying it fails, say it again soon: until it's
+   said, the release's statement is gone too. The 8 days begin anew when the rules go on again, so after a lift open a copy soon.
 
 An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through
 `family-<env>-recovery-phone`. A code that comes after its 15 minutes isn't shown there. Try both ways, and how long each takes, in step 2. **The code counts, and
@@ -419,10 +428,9 @@ takes the role with the federation token it already has for its key and its lock
 ### Family web staging
 
 The review account's address is `family_stage_smoke.review_email` in the protected
-`people/addresses`, and nowhere in Git or a log. Somebody who knows it puts it there with
-`scripts/family-review-address.sh`. Its household is made up, and holds nobody's own things:
-whoever knows the address can sign in. Only the staging key service gets the address ("The
-accounts that a release's checks sign in as", below).
+`people/addresses`, and nowhere in Git or a log. Its household is made up, and holds nobody's own
+things: whoever knows the address can sign in. The staging identity service has made-up addresses
+of its own ("The accounts that a release's checks sign in as", below).
 
 Terraform sets the `FAMILY_STAGE_SYNC_URL` variable in the `dolphin-labs` repository's main-only
 `cloudflare-deploy` environment. The public sync URL matches the one used by Family TestFlight.
@@ -615,7 +623,7 @@ It opens nothing by itself: which routes exist is a setting in dolphin-labs.
 `app-token`. It prints the key's public half, which isn't secret. Keep it with what a restore uses, since that is how a restore knows that a
 copy is the service's own. Asked again, it prints it again and makes nothing.
 
-**The accounts that a release's checks sign in as, and App Review's address,** once dolphin-labs has deployed the service that knows them
+**The accounts that a release's checks sign in as, and the two that our agents sign in with,** once dolphin-labs has deployed the service that knows them
 (dolphin-labs `docs/IDENTITY-SERVICE.md`, "Codes on staging"). Both work on staging alone.
 
 ```bash
@@ -626,17 +634,17 @@ node scripts/family-identity-stage-key.mjs checks &&
 
 - **`checks`** makes two accounts, a parent and somebody who isn't one: addresses where no mail can come, each with a code that doesn't change. Nobody types or
   sees either.
-- **`review`** takes the address of staging's review account from `people/addresses` (`family_stage_smoke.review_email`, "Family web staging"), and makes a second one of the
-  same mailbox, for a made-up household of two: the same with `+second` before the `@`, or `-second` where there is a `+` already. Whoever knows one of them can
-  sign in with it, since its code is shown in the app, so the accounts behind both are a made-up household's and nobody's.
-  **If it says that the address isn't there:** somebody who knows it runs `scripts/family-review-address.sh` in the applied checkout. It asks for the address twice without
-  showing it, leaves everything else in `people/addresses` as it is, and then runs `review` and `load` itself. Up to the moment the address is stored, whatever is wrong changes nothing; after it, running
-  the script again goes on from there. Asked again, `review` makes nothing, and it fails where the service's container has another address than `people/addresses`.
+- **`review`** draws two addresses of Family's test inbox (above), for a made-up household of two. Whoever knows one of them can sign in with it, since its code is shown in
+  the app, so the accounts behind both are a made-up household's and nobody's. Nobody types or picks them. What
+  the service mails them stays in that inbox for a day and reaches nobody. Asked again, `review` makes nothing, and it fails where the container has an address that it didn't draw.
 - **`load`** runs `scripts/workers-stage-secrets.sh family-identity`, and refuses while a deploy of the service is running. If one moved in between, it says that the new
   values may be lost: run it again then. The Worker's list of names wouldn't show that, since an old value has the same name.
+  Once the Worker has them, it puts the two shown addresses into `workers-stage-agents/family-identity-review` (`first`, `second`), where our agents read them. The
+  readers are those of `workers-stage-agents/access`.
 - **If somebody has learned a check's code:** `checks anew`, then `load`, until it says `loaded`. The addresses stay, and whoever signed in with an old code is out within an hour. What to
-  clean up in its household is in dolphin-labs' document. For another address: `scripts/family-review-address.sh anew`. That puts
-  nobody out who has signed in with the old ones: end those accounts' sign-ins and screens too.
+  clean up in its household is in dolphin-labs' document. For two new shown addresses:
+  `review anew`, then `load`. While staging lets in listed accounts alone, whoever signed in with an old one is out within half an hour, and new addresses are new
+  accounts: a household made with the old ones has to be made again.
 - **Nothing outside the Worker has the checks' codes yet.** The check that signs in with them comes with dolphin-labs' first open routes, and gets them then.
 
 Then staging's key broker can be switched on ("Family key broker (A7)", above): IAM reads the two documents when it creates
@@ -765,6 +773,39 @@ after: until then the container still holds the name, and loading `lights` would
 The first switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
 `terraform apply -replace=random_password.constellation_lights_service`, then load `lights`, `lights-mcp` and
 `constellation-mcp` with `scripts/workers-stage-secrets.sh`, one after the other.
+
+### Lights production MCP
+
+`lights-mcp-prod.tf` prepares the same server for the production site: the Worker `lights-mcp-prod` (dolphin-labs `apps/lights/mcp`,
+`env.production`), at `lights-mcp.dolphin-labs.dev` once it is routed. Its sign-in, OAuth storage and shared secret are its own, never
+staging's.
+
+**Who can sign in** is whoever the production site's page admits: the family allowlist (`cc_games_allowed`) until the public launch, and
+anyone who signs in once the owner sets `lights_prod_public` (`lights-prod.tf`), which opens both. The hostname itself is public from
+step 4, since an MCP client has no Access session.
+
+1. **Apply** (`lights_mcp_prod_enabled` is on). It creates the Access for SaaS (OIDC) application, the `lights-mcp-prod-oauth` KV
+   namespace with its id as `LIGHTS_MCP_PROD_KV_ID` in dolphin-labs' main-only `cloudflare-deploy` environment, and
+   `workers-prod/lights-mcp/terraform` (administration only, every value Terraform's). The site's container gains
+   `LIGHTS_SERVICE_SECRET`. Nothing is routable.
+2. dolphin-labs deploys the Worker from `main` (`gh workflow run deploy-lights-mcp.yml --ref main`: staging first, then production),
+   with `workers_dev` and `preview_urls` false. Then run `scripts/workers-prod-secrets.sh lights-mcp`, and, while no site deploy runs,
+   `scripts/workers-prod-secrets.sh lights`. The site's `/api/health` then says `mcpTokens: on`.
+3. Check the OAuth gate before routing: a browser signed in outside the allowlist is refused at the application's authorization URL.
+4. **`lights_mcp_prod_routed = true`**, apply. The hostname goes to the Worker, then an exact-host Access bypass. The site's container
+   gains `LIGHTS_MCP_URL`: run `scripts/workers-prod-secrets.sh lights` again after a site deploy has finished, and `/api/health` says
+   `agentServer: on`. The deploy environment gains `LIGHTS_MCP_PROD_URL`, so start dolphin-labs' workflow again: its last step asks the
+   server from outside and must pass.
+
+Acceptance: a signed-out call to `/mcp` gets 401, and an agent connected from the production site's "Connect an Agent" lists the houses
+of the person who signed in and no other.
+
+To withdraw it, take the address off the site first, once no site deploy is running: `wrangler secret delete LIGHTS_MCP_URL --name
+lights-prod`, with the wrangler version, account id and token that `scripts/workers-prod-secrets.sh` uses. Set
+`lights_mcp_prod_routed = false` and apply straight after: until then the container still holds the name, and loading `lights` would put
+it back. The first switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the shared secret, run
+`terraform apply -replace='random_password.lights_mcp_prod_service[0]'`, then load `lights-mcp` and `lights` with
+`scripts/workers-prod-secrets.sh`; agents get errors between the two.
 
 ### Family production sign-in email
 
@@ -2503,7 +2544,7 @@ through only what is named, and nothing of the container service is.
 4. Fill in `family_restores` for the environment, from the output `rule_inputs` of `modules/family-restore-tasks`, with `family-<env>-recovery-approver` and
    `-handout` as `publishers`, and `family_restore_records` with the buckets of the copies and of the records. The security
    trail then keeps each read and write there.
-5. Run the check of the recovery key again, and each time the rule goes back on. It also finds a service, a task, a daemon or a batch job with one of the restores' roles
+5. Run the check of the recovery key again, and each time the rule goes back on. It compares the restores' four roles with the reviewed ones. It also finds a service, a task, a daemon or a batch job with one of the restores' roles
    that somebody made while the rule was off, and which would go on.
 6. Try each refusal in the account, beside the same call by whoever may, also with a task definition named without its revision. The owner starts an
    exact revision.

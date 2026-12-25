@@ -103,6 +103,22 @@ resource "cloudflare_zero_trust_access_application" "family_identity_stage_host"
   }
 }
 
+# The two made-up addresses whose code the service shows, for our own agents: whoever may already pass its Access sign-in with the agents'
+# token (workers-stage.tf), and nobody else. scripts/family-identity-stage-key.mjs draws them (`review`), and writes them here once the
+# Worker has them (`load`).
+resource "aws_secretsmanager_secret" "family_identity_stage_review" {
+  name        = "workers-stage-agents/family-identity-review"
+  description = "The two made-up addresses that our agents sign in with at Family's staging identity service (first, second)"
+  tags        = { Name = "workers-stage-agents/family-identity-review", Managed = "terraform" }
+}
+
+resource "aws_secretsmanager_secret_policy" "family_identity_stage_review" {
+  secret_arn = aws_secretsmanager_secret.family_identity_stage_review.arn
+  # the same readers as the token's, word for word
+  policy = replace(aws_secretsmanager_secret_policy.stage_workers_agent_access.policy,
+  aws_secretsmanager_secret.stage_workers_agent_access.arn, aws_secretsmanager_secret.family_identity_stage_review.arn)
+}
+
 # The Worker's own URLs, workers.dev and previews, held off: Access covers the hostname above and not those. dolphin-labs'
 # deploy keeps them off as well; this puts back what a dashboard change or another holder of the deploy token turns on.
 import {

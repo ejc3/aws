@@ -19,7 +19,7 @@
 # lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
-# tokens and the copies of Family's keys are signed with, the checks' accounts and App Review's address; the load refuses any
+# tokens and the copies of Family's keys are signed with, the checks' accounts and the two shown addresses; the load refuses any
 # other name.
 # family (Worker family-stage) gets its Access token for the directory from Terraform's container (family-directory-site.tf). The one key that
 # scripts/family-visitor-key.sh makes is loaded only when that script calls this (FAMILY_VISITOR_KEY_TOO), since the API has to know it first.
@@ -231,14 +231,13 @@ if sys.argv[1] == "family-identity":
     # KMS (KEY_WRAP_KEY).
     seed = (r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", "a name and an Ed25519 seed")
     check = r"[a-z]+-[a-z0-9]{32}@family-smoke\.invalid [2-9A-HJKMNP-TV-Z]{16}"
-    # the second one is of the same mailbox: the code of either is shown to whoever asks
-    box, domain = r"(?=[^@]{1,64}@)[a-z0-9!#$%&\x27*+/=?^_`{|}~-]+(\.[a-z0-9!#$%&\x27*+/=?^_`{|}~-]+)*", r"(?!family-smoke\.)([a-z0-9-]{1,63}\.)+(?!invalid(?: |$)|[0-9]+(?: |$))[a-z0-9-]{1,63}"
-    review = "(?P<box>" + box + ")@(?P<at>" + domain + ")( (?=[^@]{1,64}@)(?P=box)[+-]second@(?P=at))?"
+    # drawn, never typed or picked: the code of either is shown to whoever asks
+    review = r"(?P<box>check\+[a-z0-9]{32})@family-test\.dolphin-labs\.dev (?P=box)-second@family-test\.dolphin-labs\.dev"
     added = {
         "APP_TOKEN_KEY": ("app-token", *seed),
         "COPIES_SIGNING_KEY": ("copies", *seed),
         "CHECK_ACCOUNTS": ("checks", check + "\n" + check, "two addresses at family-smoke.invalid with a code each"),
-        "REVIEW_ADDRESS": ("review", review, "one address that mail can reach, or that and its second one"),
+        "REVIEW_ADDRESS": ("review", review, "two addresses drawn by the script"),
     }
     if set(merged) - set(added) != {"AWS_FEDERATION_SIGNING_KEYS"}:
         sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold %s, and nothing else" % ", ".join(added))

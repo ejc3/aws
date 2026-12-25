@@ -228,6 +228,8 @@ class LoaderTests(unittest.TestCase):
         whole = {"AWS_FEDERATION_SIGNING_KEYS": json.dumps([key])}
         account = "parent-" + "a1" * 16 + "@family-smoke.invalid SAMPTE23SAMPTE23"
         accounts = account + "\n" + account.replace("parent", "other").replace("a1", "b2")
+        drawn = "ab" * 16
+        one, two = (f"check+{drawn}{more}@family-test.dolphin-labs.dev" for more in ("", "-second"))
         for bad, why in (
             ({**whole, "SERVICE": "on"}, "nothing else"),
             ({**whole, "KEY_WRAP_KEY": "example:00"}, "nothing else"),
@@ -241,20 +243,20 @@ class LoaderTests(unittest.TestCase):
             ({**whole, "CHECK_ACCOUNTS": f"{account}\n{account}\n{account}"}, "not two addresses at family-smoke.invalid"),
             ({**whole, "CHECK_ACCOUNTS": accounts.replace("family-smoke.invalid", "example.com")}, "not two addresses at family-smoke.invalid"),
             ({**whole, "CHECK_ACCOUNTS": accounts.replace("SAMPTE23", "SAMPLE01")}, "not two addresses at family-smoke.invalid"),
-            ({**whole, "REVIEW_ADDRESS": "example"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@example.com a+second@example.com a+second@example.com"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@example.com, a+second@example.com"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@example.com  a+second@example.com"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@example.invalid a+second@example.invalid"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@192.0.2.1 a+second@192.0.2.1"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@example.com b@example.com"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@example.com a@example.com"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@example.com a+second@example.net"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": f"{'a' * 60}@example.com {'a' * 60}+second@example.com"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": account.split()[0]}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@b..com"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@family-smoke.example.com"}, "not one address that mail can reach"),
-            ({**whole, "REVIEW_ADDRESS": "a@192.0.2.1"}, "not one address that mail can reach"),
+            ({**whole, "REVIEW_ADDRESS": "example"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com a+second@example.com"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": one}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {one}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{two} {one}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one}  {two}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one}, {two}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two} {two}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two}\n"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two}".replace("family-test", "example")}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two.replace(drawn, 'cd' * 16)}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two}".replace(drawn, drawn[1:])}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two}".replace(drawn, "example")}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": account.split()[0]}, "not two addresses drawn by the script"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "not json"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "[]"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{"kid": "example"}])}, "not a list of P-256"),
@@ -265,11 +267,10 @@ class LoaderTests(unittest.TestCase):
             self.assertNotIn("a1a1", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
         seed = "example:" + "ab" * 32
-        checks = {"CHECK_ACCOUNTS": accounts, "REVIEW_ADDRESS": "abab@example.com"}
+        checks = {"CHECK_ACCOUNTS": accounts, "REVIEW_ADDRESS": f"{one} {two}"}
         for more in (
             {"APP_TOKEN_KEY": seed}, {"COPIES_SIGNING_KEY": seed}, {"APP_TOKEN_KEY": seed, "COPIES_SIGNING_KEY": seed},
-            checks, {"APP_TOKEN_KEY": seed, **checks}, {"REVIEW_ADDRESS": "abab@example.com abab+second@example.com"},
-            {"REVIEW_ADDRESS": "abab+x@example.com abab+x-second@example.com"},
+            checks, {"APP_TOKEN_KEY": seed, **checks}, {"REVIEW_ADDRESS": f"{one} {two}"},
         ):
             r, out = self.run_loader("family-identity", stage_json=json.dumps({**whole, **more}))
             self.assertEqual(r.returncode, 0, out)

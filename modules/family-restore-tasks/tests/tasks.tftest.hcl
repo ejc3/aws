@@ -235,3 +235,15 @@ run "each_right_is_as_narrow_as_aws_has_it" {
     error_message = "One role a statement, each to a task alone."
   }
 }
+
+run "the_check_is_told_each_role_as_it_is" {
+  command = plan
+  assert {
+    condition     = jsonencode({ for name, one in output.roles : name => [one.name, one.seconds] }) == jsonencode({ family-stage-restore-keys = ["restore", 3600], family-stage-restore-database = ["restore", 3600], family-stage-restore-execution = ["pull", 3600], family-stage-restore-person = ["start-and-attach", 14400] })
+    error_message = "the four roles, each with its one policy's name and how long its sessions are"
+  }
+  assert {
+    condition     = output.roles["family-stage-restore-keys"].trust == aws_iam_role.task["keys"].assume_role_policy && output.roles["family-stage-restore-database"].policy == aws_iam_role_policy.task["database"].policy && output.roles["family-stage-restore-person"].policy == aws_iam_role_policy.person.policy
+    error_message = "what is compared is what Terraform writes"
+  }
+}
