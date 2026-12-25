@@ -2244,19 +2244,29 @@ restores"). `family-production-restores.tf` has the settings and the order.
 | --- | --- | --- |
 | **A. What everything stands on** | in one change: `copies` and `place` in `family_production_restores`, `prod.enabled` in `family_owner_sign_in` and in `family_recovery_key` | the owner passes on the mail's link within two days, and the jumpbox confirms with it |
 | **B. The owner's sign-in** | `keys` (step 4 there) | the owner sets the password and registers two keys, and tries the three roles |
-| **C. The practice** | `image`, and `endpoints_until` before each run | the owner accepts the program, and a day later practises on made-up copies |
-| **D. The rules** | three changes: `family_restores` with `family_restore_records`, then `practised` with `rules_on`, then `rule_on` | the owner tries with each role what has to be refused (below) |
-| **E. The service writes** | `family_production_copier`, once production's issuer answers. Then `armed` | the owner opens the first copy that the service locked, with an image that knows the real key |
+| **C. The key service writes** | `family_production_copier`, once production's issuer answers | nothing for the owner. **Only our made-up people are in it until a whole restore was tried here** |
+| **D. The practice** | `image`, and `endpoints_until` before each run | the owner accepts the program and practises on made-up copies |
+| **E. The rules** | three changes: `family_restores` with `family_restore_records`, then `practised` with `rules_on`, then `rule_on` | the owner tries with each role what has to be refused (below) |
+| **F. The first real opening** | `image`, the one that knows the real key. Afterwards `armed` | the owner accepts that image after the rules, and a day later opens a copy that the service locked after them |
 
-- **Each part has the owner's own yes.** A to D don't need the key service, so they can come before step 11's.
+- **Each part has the owner's own yes.** A and B don't need the key service, so they can come before step 11.
+- **C comes before the rules** because the daily look reads the line that the service writes only together with its copies (`family-outside-waiting.tf`): without it nobody hears that its mails don't go out. That's allowed on these terms:
+  1. **Until F is done and the whole restore was tried in production (dolphin-labs PRODUCTION.md, section 3), only our made-up people are in it,** and the whole address stays behind the Cloudflare login. That's a setting, which the release's own look checks.
+  2. **Before the rules nobody approves `trial` or `restore`.** Practice only.
+  3. **When the rules go on, one look back:** the key's policy is the reviewed one, the key has no grants, and the trail since its creation shows no other change of its policy, no grant, and no use by the restore's role. If anything
+     is there, or a try in E is accepted: a new key.
+  4. **What counts in F** is a whole daily set that was begun after the rules, with a household in it that was made after them.
+  5. **The alarms on each use of the key** come with A, so they're on from the first copy.
+
+  The copies from before the rules end by themselves on day 11.
 - **The plan of A:** 162 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
-  Family's accounts learn of the new parts. **Of E:** 3 to add, the service's sign-in and its one role with its policy.
+  Family's accounts learn of the new parts. **Of C:** 3 to add, the service's sign-in and its one role with its policy.
 - **After A's apply look once who may take `family-prod-recovery-operator`:** the owner's user and nobody else. The plan can't show it, since that user isn't there yet. The check before the rules compares it again.
-- **Until E no role that is there can write a copy,** the one that applies included. That one could make the role that writes, as it can make any here, and the owner is told of it.
+- **Until C no role that is there can write a copy,** the one that applies included. That one could make the role that writes, as it can make any here, and the owner is told of it.
 - **Only the owner approves here.** Staging may be practised with a machine's role, production not: the plan refuses it. The code goes by mail and to Telegram, and neither may be open on a machine
   that a program drives. Whether the owner has a device of their own for it, and the window shows the code instead (`clean_device`), is decided in B.
-- **The organization's rules on the backup account:** 8 of the 10 that AWS allows once D is through, the ones that stand before A included. So there's room for two more, and one of them is planned.
-- **D, once the rules are on, needs no image.** These four are tried with the role this repository applies with, and with each of the owner's three. **Each has to be refused, and each told to the owner.** The result
+- **The organization's rules on the backup account:** 8 of the 10 that AWS allows once E is through, the ones that stand before A included. So there's room for two more, and one of them is planned.
+- **E, once the rules are on, needs no image.** These four are tried with the role this repository applies with, and with each of the owner's three. **Each has to be refused, and each told to the owner.** The result
   stands beside `rules on`, with its date:
 
   | Try | If it's accepted all the same |
@@ -2266,10 +2276,10 @@ restores"). `family-production-restores.tf` has the settings and the order.
   | `aws kms put-key-policy` with exactly the text that `get-key-policy` has just given. It has no dry run | nothing has changed |
   | `aws kms schedule-key-deletion` with 29 days. It has no dry run | `cancel-key-deletion` and `enable-key` at once |
 
-  **One that is accepted stops D.** Write down for each which policy AWS's message names. Only a service control policy or a resource control policy shows that the organization's rule refused. The key's own policy refuses
+  **One that is accepted stops E.** Write down for each which policy AWS's message names. Only a service control policy or a resource control policy shows that the organization's rule refused. The key's own policy refuses
   some of these as well, and its roles' policies too. Where the message names one of those, or none, that try shows only that; then the organization's rule goes by staging's proof with the same text, and by the check
   that compares what is attached. Staging opens a copy locked by hand here; production doesn't, since that needs an image for one opening. If a module changes after staging proved it, staging comes first again.
-- **From E until the first opening nobody signs in,** the owner's own household neither. The newest set has to be opened whole.
+- **Nobody real signs in before that,** the owner's own household neither. In F the newest set has to be opened whole.
 - **If that first opening fails:** nobody is affected. The service stops writing, its copies end by themselves after 11 days, and it's mended, or gets a new key, in a reviewed change. Nobody is let in before one was opened, however small it looks.
 - **Cost:** $12 from A on.
 - **Back:** the place and the owner's sign-in can go. The store and the recovery key stay: a locked copy can't be deleted before its day, and without the key nobody could open one.

@@ -6,9 +6,12 @@
 #    They name each other, so they come together. None of it needs the key service: nobody can write a copy yet. The owner passes on the mail's link, which lasts two days.
 #    THE STORE AND THE KEY STAY FOR GOOD.
 # B. The owner sets the password and registers the keys, and tries the three roles (family-owner-sign-in.tf, steps 2 to 4).
-# C. The image: built for production, its digest here. The owner accepts the program, which counts after 24 hours, and practises once on made-up copies.
-# D. The rules, first the one on who may start a restore (family-restore-rules.tf), then the key's two, then the one on the owner's sign-in. Then everything that has to be refused is tried on the real key (README, step 11a).
-# E. Once production's key service answers with its issuer's two documents: issuer and subject below. Then the service writes, and one of its own copies is opened, before anybody signs in. Then the alarms are armed.
+# C. The key service writes: issuer and subject below, once it answers with its issuer's two documents. ONLY MADE-UP PEOPLE ARE IN IT until F is done and a
+#    whole restore was tried in production, and its address lets nobody else reach it.
+# D. The image for practice, its digest here. The owner accepts the program and practises once on made-up copies. Nobody approves a trial or a restore yet.
+# E. The rules, first the one on who may start a restore (family-restore-rules.tf), then the key's two, then the one on the owner's sign-in. Then the look back, and everything that has to be refused is tried on
+#    the real key (README, step 11a).
+# F. The image that knows the real key. The owner opens a copy that was begun after the rules. Then the alarms on missing copies are armed.
 #    Once armed, the plan refuses to take the service's sign-in away: without it no copy is written. For a reviewed reason armed = false comes first, in a change of its own.
 #
 # Production's real households wait for all of it (family-recovery-key-ready.tf is staging's; production's release asks the same, in dolphin-labs).
@@ -16,11 +19,11 @@ locals {
   family_production_restores = {
     copies          = false # A. The store for the copies of the keys. For good.
     place           = false # A. The cluster, its network, the roles, the record and the store for the image
-    image           = null  # C. "sha256:..."
+    image           = null  # D. and F. "sha256:..."
     endpoints_until = null  # before a run: "2027-01-08T20:00:00Z", 24 hours ahead at most
-    armed           = false # E. once the service writes and S3's first list is there
+    armed           = false # F. once a copy was opened, and S3's first list is there
   }
-  # E. The identity service's sign-in to the backup account: { issuer_url, audience, subject }, the subject the copier's own. AWS reads the issuer's two documents when it
+  # C. The identity service's sign-in to the backup account: { issuer_url, audience, subject }, the subject the copier's own. AWS reads the issuer's two documents when it
   # makes the provider. Not decided yet, and never staging's.
   family_production_copier = null
 }
