@@ -77,6 +77,16 @@ variable "tasks" {
   }
 }
 
+variable "starter" {
+  type        = object({ role = string, task = string, container = string })
+  default     = null
+  description = "For the days of a rehearsal on staging: a machine's role that may start and attach to that one task alone, by the name of its container."
+  validation {
+    condition     = var.starter == null ? true : var.name == "family-stage" && contains(keys(var.tasks), var.starter.task) && endswith(var.starter.task, "-rehearsal") && var.starter.container != "restore" && can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", var.starter.role)) && !contains([var.person_role, var.apply_role], var.starter.role)
+    error_message = "On staging alone, for the rehearsal's task, whose container has a name of its own, and by a role that is nobody else's."
+  }
+}
+
 variable "execution_role" {
   type        = string
   description = "The role with which AWS starts the tasks and fetches their images."
@@ -106,6 +116,8 @@ locals {
   role   = "arn:aws:iam::${var.account_id}:role/"
   apply  = "${local.role}${var.apply_role}"
   person = "${local.role}${var.person_role}"
+  # who starts at all: the person, and in the days of a rehearsal the machine's role as well, which is held to that one task below
+  starters = concat([local.person], [for one in var.starter[*] : "${local.role}${one.role}"])
   # Each with and without a revision: whoever names none gets the newest.
   definitions = flatten([for family in keys(var.tasks) : [for end in ["", ":*"] : "arn:aws:ecs:${local.here}:task-definition/${family}${end}"]])
   # A service may name one by its ARN or by its name.
@@ -121,7 +133,7 @@ locals {
   topic           = "arn:aws:sns:${local.here}:${var.alarm.topic}"
   rule = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "OnlyTheApplySaysWhatRuns"
         Effect    = "Deny"
@@ -134,14 +146,14 @@ locals {
         Effect    = "Deny"
         Action    = ["ecs:RunTask", "ecs:StartTask"]
         Resource  = local.definitions
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.person } }
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.starters } }
       },
       {
         # whatever its definition is called, since the restores' roles are the applying role's to pass
         Sid       = "WhoeverSaysWhatRunsStartsNothing"
         Effect    = "Deny"
         Action    = ["ecs:RunTask", "ecs:StartTask", "sts:AssumeRole"]
-        Resource  = ["arn:aws:ecs:*:*:task-definition/*", local.person] # a role has no Region
+        Resource  = concat(["arn:aws:ecs:*:*:task-definition/*"], local.starters) # a role has no Region
         Condition = { ArnEquals = { "aws:PrincipalArn" = local.apply } }
       },
       {
@@ -170,7 +182,7 @@ locals {
         Effect    = "Deny"
         Action    = ["ecs:RunTask", "ecs:StartTask"]
         Resource  = "*"
-        Condition = { ArnEquals = { "ecs:cluster" = local.cluster }, ArnNotEquals = { "aws:PrincipalArn" = local.person } }
+        Condition = { ArnEquals = { "ecs:cluster" = local.cluster }, ArnNotEquals = { "aws:PrincipalArn" = local.starters } }
       },
       {
         Sid       = "InTheOneCluster"
@@ -191,7 +203,7 @@ locals {
         Effect    = "Deny"
         Action    = "ecs:ExecuteCommand"
         Resource  = [local.cluster, "arn:aws:ecs:${local.here}:task/${var.cluster}/*"]
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.person } }
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.starters } }
       },
       {
         # Session Manager's own way to a container, on every cluster of the account: attaching is ECS's alone.
@@ -212,7 +224,7 @@ locals {
         Effect    = "Deny"
         Action    = "iam:PassRole"
         Resource  = local.task_roles
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = [local.apply, local.person] } }
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([local.apply], local.starters) } }
       },
       {
         Sid       = "AndOnlyToATask"
@@ -267,7 +279,32 @@ locals {
         Resource  = local.topic
         Condition = { ArnNotEquals = { "lambda:SourceFunctionArn" = [for role in var.alarm.publishers : "arn:aws:lambda:${local.here}:function:${role}"] } }
       },
-    ]
+      ],
+      # The machine's role of a rehearsal: that one task, its own container and its own two roles, whatever its policy says by then.
+      flatten([for one in var.starter[*] : [
+        {
+          Sid         = "TheStarterStartsTheRehearsalAlone"
+          Effect      = "Deny"
+          Action      = ["ecs:RunTask", "ecs:StartTask"]
+          NotResource = [for end in ["", ":*"] : "arn:aws:ecs:${local.here}:task-definition/${one.task}${end}"]
+          Condition   = { ArnEquals = { "aws:PrincipalArn" = "${local.role}${one.role}" } }
+        },
+        {
+          # an attach that doesn't name the container is refused as well
+          Sid       = "AndAttachesToItsContainerAlone"
+          Effect    = "Deny"
+          Action    = "ecs:ExecuteCommand"
+          Resource  = "*"
+          Condition = { ArnEquals = { "aws:PrincipalArn" = "${local.role}${one.role}" }, StringNotEquals = { "ecs:container-name" = one.container } }
+        },
+        {
+          Sid         = "AndPassesItsRolesAlone"
+          Effect      = "Deny"
+          Action      = "iam:PassRole"
+          NotResource = ["${local.role}${var.tasks[one.task]}", "${local.role}${var.execution_role}"]
+          Condition   = { ArnEquals = { "aws:PrincipalArn" = "${local.role}${one.role}" } }
+        },
+    ]]))
   })
 }
 

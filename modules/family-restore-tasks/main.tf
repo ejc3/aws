@@ -75,7 +75,7 @@ variable "records_bucket" {
 
 variable "family_account_id" {
   type        = string
-  description = "The account that Family itself runs in: staging's own, and in production another one than the restores'. Four tasks there, <name>-restore-list, -removed, -to-tell and -replay, each write one file about a restore (see the evidence below), and read nothing here. The roles may be missing still."
+  description = "The account that Family itself runs in: staging's own, and in production another one than the restores'. Five tasks there, <name>-restore-list, -removed, -to-tell, -replay and -hand-over, each write one file about a restore (see the evidence below), and read nothing here. The roles may be missing still."
   validation {
     condition     = can(regex("^[0-9]{12}$", var.family_account_id))
     error_message = "A 12-digit AWS account id."
@@ -108,6 +108,18 @@ variable "rehearsal" {
   }
 }
 
+variable "starter" {
+  type        = object({ principal = string, from = string, until = string })
+  default     = null
+  description = "A machine's role that may start and attach to the rehearsal's task alone, from when until when in UTC, five days at most: once the owner's own sign-in starts the restores, for the days of a rehearsal. What it starts gets nothing without the owner's approval."
+  validation {
+    condition = var.starter == null ? true : (var.rehearsal != null && can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.starter.principal)) &&
+      alltrue([for at in [var.starter.from, var.starter.until] : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", at))]) &&
+    try(timecmp(var.starter.until, var.starter.from) > 0 && timecmp(var.starter.until, timeadd(var.starter.from, "120h")) <= 0, false))
+    error_message = "Only beside a rehearsal, so on staging alone: one role, and two times in UTC, the second at most five days after the first."
+  }
+}
+
 variable "weekly_test" {
   type        = bool
   default     = false
@@ -125,7 +137,12 @@ locals {
   records     = "arn:aws:s3:::${var.records_bucket}"
   evidence    = "arn:aws:s3:::${aws_s3_bucket.evidence.bucket}"
   # each task's own records, and what its program is told that it restores
-  records_of     = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "arn:aws:s3:::${var.rehearsal.records_bucket}" : local.records }
+  records_of = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "arn:aws:s3:::${var.rehearsal.records_bucket}" : local.records }
+  # The rehearsal's container has a name of its own: whoever may attach to that alone (var.starter) is held by it.
+  container_of = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "rehearsal" : "restore" }
+  starter      = "${local.role}${var.name}-restore-starter"
+  # Gone from the plan by itself once its time has passed; until that plan is applied its own conditions refuse it.
+  starter_there  = var.starter == null ? false : timecmp(var.starter.until, plantimestamp()) > 0
   environment_of = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "rehearsal" : local.environment }
   environment    = { "family-stage" = "staging", "family-prod" = "production", "family-practice" = "practice" }[var.name]
 }
@@ -216,7 +233,7 @@ resource "aws_s3_bucket_policy" "records" {
 #                                 family-removed.json                 another one there (<name>-restore-removed): a second evidence file of Family's
 #                                 stated.json                         the person who restores
 #
-#   for-the-owner/<restore id>/to-tell.txt, replay.txt                two more tasks there (<name>-restore-to-tell, -replay): what the owner alone reads
+#   for-the-owner/<restore id>/to-tell.txt, replay.txt, hand-over.txt three more tasks there (<name>-restore-to-tell, -replay, -hand-over): what the owner alone reads
 #
 # A file is written once. One that was wrong is written again as <name>-2, and so on to 9. The evidence is read by the restore's task alone, and what is for the owner by
 # the person who restores alone, in the role that takes a second factor. The bucket itself refuses everybody else, the role this repository applies with included, and
@@ -225,10 +242,11 @@ locals {
   evidence_files = "arn:aws:s3:::${var.name}-restore-evidence-${var.account_id}/restore-evidence/*"
   owner_files    = "arn:aws:s3:::${var.name}-restore-evidence-${var.account_id}/for-the-owner/*"
   evidence_family = { for task, file in {
-    list    = [local.evidence_files, "family-list", "json"]
-    removed = [local.evidence_files, "family-removed", "json"]
-    to-tell = [local.owner_files, "to-tell", "txt"]
-    replay  = [local.owner_files, "replay", "txt"]
+    list      = [local.evidence_files, "family-list", "json"]
+    removed   = [local.evidence_files, "family-removed", "json"]
+    to-tell   = [local.owner_files, "to-tell", "txt"]
+    replay    = [local.owner_files, "replay", "txt"]
+    hand-over = [local.owner_files, "hand-over", "txt"]
   } : "arn:aws:iam::${var.family_account_id}:role/${var.name}-restore-${task}" => file }
   evidence_of = merge({
     "${local.role}${local.tasks.keys}"        = [for file in ["for-gathering", "evidence", "for-gathering-?", "evidence-?"] : "${local.evidence_files}/${file}.json"]
@@ -448,7 +466,7 @@ resource "aws_ecs_task_definition" "restore" {
   }
   # No log configuration: what the program prints holds ids, and its errors may hold more.
   container_definitions = jsonencode([{
-    name            = "restore"
+    name            = local.container_of[each.key]
     image           = var.images[each.key]
     essential       = true
     command         = ["serve"]                                                        # waits; a terminal attaches to it
@@ -585,6 +603,72 @@ resource "aws_iam_role_policy" "person" {
   })
 }
 
+# A machine's, for the days of a rehearsal: that one task, and nothing of a real restore. The organization's rule (modules/family-restore-rules) holds it to the same.
+resource "aws_iam_role" "starter" {
+  count                = local.starter_there ? 1 : 0
+  name                 = "${var.name}-restore-starter"
+  max_session_duration = 3600
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { AWS = var.starter.principal }
+      Action    = "sts:AssumeRole"
+      Condition = {
+        StringEquals          = { "aws:RequestedRegion" = var.region }
+        DateGreaterThanEquals = { "aws:CurrentTime" = var.starter.from }
+        DateLessThan          = { "aws:CurrentTime" = var.starter.until }
+      }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "starter" {
+  count = local.starter_there ? 1 : 0
+  name  = "start-the-rehearsal"
+  role  = aws_iam_role.starter[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "StartTheRehearsalsTask"
+        Effect    = "Allow"
+        Action    = "ecs:RunTask"
+        Resource  = [for end in ["", ":*"] : "arn:aws:ecs:${local.here}:task-definition/${local.tasks.rehearsal}${end}"]
+        Condition = { ArnEquals = { "ecs:cluster" = aws_ecs_cluster.restores.arn } }
+      },
+      {
+        # So every attach names the container; without a name it's refused.
+        Sid       = "AttachToItsContainer"
+        Effect    = "Allow"
+        Action    = "ecs:ExecuteCommand"
+        Resource  = [aws_ecs_cluster.restores.arn, "arn:aws:ecs:${local.here}:task/${var.name}-restores/*"]
+        Condition = { StringEquals = { "ecs:container-name" = local.container_of.rehearsal } }
+      },
+      {
+        Sid      = "SeeATask"
+        Effect   = "Allow"
+        Action   = "ecs:DescribeTasks"
+        Resource = "arn:aws:ecs:${local.here}:task/${var.name}-restores/*"
+      },
+      {
+        Sid       = "PassItsRoles"
+        Effect    = "Allow"
+        Action    = "iam:PassRole"
+        Resource  = ["${local.role}${local.tasks.rehearsal}", aws_iam_role.execution.arn]
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      },
+      {
+        Sid       = "NothingAfterwards"
+        Effect    = "Deny"
+        Action    = "*"
+        Resource  = "*"
+        Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = var.starter.until } }
+      },
+    ]
+  })
+}
+
 # --- each use is told ------------------------------------------------------------------------------------------
 
 resource "aws_sns_topic" "uses" {
@@ -638,7 +722,7 @@ locals {
     }
     attached   = { eventName = ["ExecuteCommand"], requestParameters = { cluster = [{ wildcard = "*${var.name}-restores" }] } }
     registered = { eventName = ["RegisterTaskDefinition"], requestParameters = { family = values(local.tasks) } }
-    taken      = { eventName = ["AssumeRole"], requestParameters = { roleArn = ["${local.role}${var.name}-restore-person"] } }
+    taken      = { eventName = ["AssumeRole"], requestParameters = { roleArn = concat(["${local.role}${var.name}-restore-person"], var.rehearsal == null ? [] : [local.starter]) } }
   }
 }
 
@@ -693,6 +777,7 @@ output "repositories" {
 output "rule_inputs" {
   value = {
     person_role    = aws_iam_role.person.name
+    starter        = local.starter_there ? { role = "${var.name}-restore-starter", task = local.tasks.rehearsal, container = local.container_of.rehearsal } : null
     execution_role = aws_iam_role.execution.name
     cluster        = aws_ecs_cluster.restores.name
     tasks          = { for k, f in local.tasks : f => aws_iam_role.task[k].name }

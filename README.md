@@ -6532,6 +6532,11 @@ stands for 28 days at most, and nothing in it lasts. The order for on and off is
 - **After the apply that switches it on,** before the directory's next deploy, on the jumpbox:
   `python3 scripts/family-rehearsal-check.py "$(terraform output -raw family_rehearsal_admin_role)"`. AWS's own simulator has to say that
   the three roles reach nothing else in the account. It changes nothing.
+- **Before that deploy too,** on the owner's own machine: the same script with the ARN of `family-stage-read`. Both tables have to refuse that role
+  a whole row and the lock. If one doesn't, `reader_role_arn` goes out again before the deploy.
+- **While it is there,** the role `family-stage-read` may read its minute's lines (log group `/family/family-stage-rehearsal-copies`) and ask
+  both lock tables whether a row is there and when it was wiped. Each such request names what it wants
+  (`--projection-expression 'id, wipedAt'`): one that names nothing, or the lock itself, is refused by the tables.
 - **The try itself** needs the place for restores and the recovery key. `tried = true` adds a task of its own, `family-stage-restore-rehearsal`,
   its records, and what its sessions may: open this directory's copies, and write its locks and wrapped keys. That task gets no session for
   anything else, and no other task gets one for this. An approval says `purpose: rehearsal` and `environment: rehearsal`.
@@ -6595,7 +6600,7 @@ nothing in it is locked, no older version is kept, and AWS deletes each file abo
 | `family-list.json` | the task `<name>-restore-list` in Family's own account, which isn't built yet. Nobody reaches the database with `psql` |
 | `family-removed.json`, a second evidence file of Family's | the task `<name>-restore-removed` there, not built yet either |
 | `stated.json` | the person who restores, in the role `<name>-restore-person` |
-| `for-the-owner/<restore id>/to-tell.txt` and `replay.txt` | the tasks `<name>-restore-to-tell` and `-replay` there, not built yet |
+| `for-the-owner/<restore id>/to-tell.txt`, `replay.txt` and `hand-over.txt` | the tasks `<name>-restore-to-tell`, `-replay` and `-hand-over` there, not built yet |
 
 Only the key restore's task reads the evidence, not even the person; what lies under `for-the-owner/` only the person reads. The bucket refuses every other writer, the role this repository applies with included, and nobody deletes a file by hand. Each is written once, so every upload says `--if-none-match '*'`. One that was wrong, or a run that broke off, is written
 again as `family-list-2.json`, `evidence-2.json` and so on.
@@ -6607,4 +6612,8 @@ Cost, list prices: nothing while off. Enabled: the bucket and repositories, cent
 endpoints there, about $0.04 an hour, $0.06 with a rehearsal, for a day at most.
 
 Until the owner has a sign-in of their own, the person's role in staging is taken from the administration machine.
+
+**Once the owner has it,** a machine starts nothing there any more. For the days of a rehearsal `machine_starts_a_rehearsal` (`family-restore-tasks.tf`) lets the administration
+machine start and attach to the rehearsal's task alone, in the role `family-stage-restore-starter`. Each attach names the container: `--container rehearsal`. With the restores' rule on,
+its `starter` in `family_restores` comes and goes in the same change. The approvals stay the owner's.
 

@@ -243,6 +243,69 @@ run "a_rehearsal_has_a_task_of_its_own" {
   }
 }
 
+run "a_machine_starts_the_rehearsals_task_alone_and_for_days" {
+  command = apply
+  variables {
+    images    = { keys = "r.example/keys@sha256:0000000000000000000000000000000000000000000000000000000000000000", rehearsal = "r.example/own@sha256:2222222222222222222222222222222222222222222222222222222222222222" }
+    rehearsal = { records_bucket = "family-stage-rehearsal-records-111111111111" }
+    starter   = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2099-01-20T12:00:00Z", until = "2099-01-23T00:00:00Z" }
+  }
+  assert {
+    condition = jsonencode([for s in jsondecode(aws_iam_role_policy.starter[0].policy).Statement : [s.Effect, s.Action, s.Resource] if s.Action != "ecs:DescribeTasks"]) == jsonencode([
+      ["Allow", "ecs:RunTask", [for end in ["", ":*"] : "arn:aws:ecs:us-west-1:111111111111:task-definition/family-stage-restore-rehearsal${end}"]],
+      ["Allow", "ecs:ExecuteCommand", [aws_ecs_cluster.restores.arn, "arn:aws:ecs:us-west-1:111111111111:task/family-stage-restores/*"]],
+      ["Allow", "iam:PassRole", ["arn:aws:iam::111111111111:role/family-stage-restore-rehearsal", aws_iam_role.execution.arn]],
+      ["Deny", "*", "*"],
+    ])
+    error_message = "That one task, its container and its two roles, and nothing afterwards."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.starter[0].assume_role_policy).Statement[0].Condition.DateLessThan["aws:CurrentTime"] == "2099-01-23T00:00:00Z" &&
+      jsondecode(aws_ecs_task_definition.restore["rehearsal"].container_definitions)[0].name == "rehearsal" && jsondecode(aws_ecs_task_definition.restore["keys"].container_definitions)[0].name == "restore" &&
+      output.rehearsal_runner.containers == ["rehearsal"] && jsonencode(output.rule_inputs.starter) == jsonencode({ container = "rehearsal", role = "family-stage-restore-starter", task = "family-stage-restore-rehearsal" })
+    )
+    error_message = "It ends by itself, and the rehearsal's container is the only one of that name."
+  }
+  assert {
+    condition     = contains(jsondecode(aws_cloudwatch_event_rule.told["taken"].event_pattern).detail.requestParameters.roleArn, "arn:aws:iam::111111111111:role/family-stage-restore-starter")
+    error_message = "The owner is told when it's taken, as with their own."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthPresent") && !strcontains(aws_iam_role.person.assume_role_policy, "example-role")
+    error_message = "The person's own role stays the person's."
+  }
+}
+
+run "the_machines_role_is_gone_once_its_time_has_passed" {
+  command = apply
+  variables {
+    rehearsal = { records_bucket = "family-stage-rehearsal-records-111111111111" }
+    starter   = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2020-01-20T12:00:00Z", until = "2020-01-23T00:00:00Z" }
+  }
+  assert {
+    condition     = length(aws_iam_role.starter) == 0 && output.rule_inputs.starter == null
+    error_message = "The next plan takes it away."
+  }
+}
+
+run "no_machine_without_a_rehearsal" {
+  command = plan
+  variables {
+    starter = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2099-01-20T12:00:00Z", until = "2099-01-23T00:00:00Z" }
+  }
+  expect_failures = [var.starter]
+}
+
+run "nor_for_longer_than_five_days" {
+  command = plan
+  variables {
+    rehearsal = { records_bucket = "family-stage-rehearsal-records-111111111111" }
+    starter   = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2099-01-01T12:00:00Z", until = "2099-01-23T00:00:00Z" }
+  }
+  expect_failures = [var.starter]
+}
+
 run "no_rehearsal_in_another_account" {
   command = plan
   variables {
@@ -332,28 +395,30 @@ run "the_evidence_is_gone_after_14_days_and_each_writes_only_its_own_part" {
   assert {
     condition = jsonencode([for s in jsondecode(aws_s3_bucket_policy.evidence.policy).Statement : [s.Effect, s.Principal, s.Action, try(s.Condition, null)] if s.Sid != "OnlyOverTls"]) == jsonencode([
       ["Deny", "*", "s3:PutObject", { Null = { "s3:if-none-match" = "true" } }],
-      ["Deny", "*", "s3:PutObject", { ArnNotEquals = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:role/family-stage-restore-keys", "arn:aws:iam::111111111111:role/family-stage-restore-person", "arn:aws:iam::333333333333:role/family-stage-restore-list", "arn:aws:iam::333333333333:role/family-stage-restore-removed", "arn:aws:iam::333333333333:role/family-stage-restore-replay", "arn:aws:iam::333333333333:role/family-stage-restore-to-tell"] } }],
+      ["Deny", "*", "s3:PutObject", { ArnNotEquals = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:role/family-stage-restore-keys", "arn:aws:iam::111111111111:role/family-stage-restore-person", "arn:aws:iam::333333333333:role/family-stage-restore-hand-over", "arn:aws:iam::333333333333:role/family-stage-restore-list", "arn:aws:iam::333333333333:role/family-stage-restore-removed", "arn:aws:iam::333333333333:role/family-stage-restore-replay", "arn:aws:iam::333333333333:role/family-stage-restore-to-tell"] } }],
       ["Deny", "*", ["s3:DeleteObject", "s3:DeleteObjectVersion"], null],
       ["Deny", "*", ["s3:GetObject", "s3:GetObjectVersion"], { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-keys" } }],
       ["Deny", "*", ["s3:GetObject", "s3:GetObjectVersion"], { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-person" } }],
-      ["Allow", { AWS = "arn:aws:iam::333333333333:root" }, "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = ["arn:aws:iam::333333333333:role/family-stage-restore-list", "arn:aws:iam::333333333333:role/family-stage-restore-removed", "arn:aws:iam::333333333333:role/family-stage-restore-replay", "arn:aws:iam::333333333333:role/family-stage-restore-to-tell"] } }],
+      ["Allow", { AWS = "arn:aws:iam::333333333333:root" }, "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = ["arn:aws:iam::333333333333:role/family-stage-restore-hand-over", "arn:aws:iam::333333333333:role/family-stage-restore-list", "arn:aws:iam::333333333333:role/family-stage-restore-removed", "arn:aws:iam::333333333333:role/family-stage-restore-replay", "arn:aws:iam::333333333333:role/family-stage-restore-to-tell"] } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-keys" } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/family-stage-restore-person" } }],
+      ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-hand-over" } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-list" } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-removed" } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-replay" } }],
       ["Deny", "*", "s3:PutObject", { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/family-stage-restore-to-tell" } }],
     ])
-    error_message = "Written once, by six roles alone, each part read by one, and deleted by nobody."
+    error_message = "Written once, by seven roles alone, each part read by one, and deleted by nobody."
   }
   assert {
     condition = { for s in jsondecode(aws_s3_bucket_policy.evidence.policy).Statement : reverse(split("/", s.Condition.ArnEquals["aws:PrincipalArn"]))[0] => [for r in s.NotResource : trimprefix(r, "arn:aws:s3:::family-stage-restore-evidence-111111111111/")] if can(s.NotResource) && s.Action == "s3:PutObject" } == {
-      family-stage-restore-keys    = ["restore-evidence/*/for-gathering.json", "restore-evidence/*/evidence.json", "restore-evidence/*/for-gathering-?.json", "restore-evidence/*/evidence-?.json"]
-      family-stage-restore-person  = ["restore-evidence/*/stated.json", "restore-evidence/*/stated-?.json"]
-      family-stage-restore-list    = ["restore-evidence/*/family-list.json", "restore-evidence/*/family-list-?.json"]
-      family-stage-restore-removed = ["restore-evidence/*/family-removed.json", "restore-evidence/*/family-removed-?.json"]
-      family-stage-restore-to-tell = ["for-the-owner/*/to-tell.txt", "for-the-owner/*/to-tell-?.txt"]
-      family-stage-restore-replay  = ["for-the-owner/*/replay.txt", "for-the-owner/*/replay-?.txt"]
+      family-stage-restore-keys      = ["restore-evidence/*/for-gathering.json", "restore-evidence/*/evidence.json", "restore-evidence/*/for-gathering-?.json", "restore-evidence/*/evidence-?.json"]
+      family-stage-restore-person    = ["restore-evidence/*/stated.json", "restore-evidence/*/stated-?.json"]
+      family-stage-restore-list      = ["restore-evidence/*/family-list.json", "restore-evidence/*/family-list-?.json"]
+      family-stage-restore-removed   = ["restore-evidence/*/family-removed.json", "restore-evidence/*/family-removed-?.json"]
+      family-stage-restore-to-tell   = ["for-the-owner/*/to-tell.txt", "for-the-owner/*/to-tell-?.txt"]
+      family-stage-restore-replay    = ["for-the-owner/*/replay.txt", "for-the-owner/*/replay-?.txt"]
+      family-stage-restore-hand-over = ["for-the-owner/*/hand-over.txt", "for-the-owner/*/hand-over-?.txt"]
     }
     error_message = "Each writes its own files alone, whatever its own policy says."
   }

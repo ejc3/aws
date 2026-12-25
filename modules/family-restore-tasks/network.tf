@@ -230,5 +230,5 @@ output "restores" {
 
 # The rehearsal's own task, for modules/family-recovery-key's `rehearsal`.
 output "rehearsal_runner" {
-  value = var.rehearsal == null ? null : { family = local.tasks.rehearsal, role = aws_iam_role.task["rehearsal"].name, containers = ["restore"] }
+  value = var.rehearsal == null ? null : { family = local.tasks.rehearsal, role = aws_iam_role.task["rehearsal"].name, containers = [local.container_of.rehearsal] }
 }

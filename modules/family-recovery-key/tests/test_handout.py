@@ -155,12 +155,14 @@ class HandOutTests(unittest.TestCase):
 
     def rehearse(self):
         """The task under test is the rehearsal's own: another family, another role, and its program is told so."""
-        own = {"family": "example-restore-rehearsal", "role": "arn:aws:iam::111122223333:role/example-restore-rehearsal", "containers": ["restore"], "purposes": ["rehearsal"]}
+        own = {"family": "example-restore-rehearsal", "role": "arn:aws:iam::111122223333:role/example-restore-rehearsal", "containers": ["rehearsal"], "purposes": ["rehearsal"]}
         definition = DEFINITION.replace("example-restore-keys", "example-restore-rehearsal")
         self.account.definition.update(taskDefinitionArn=definition, family=own["family"], taskRoleArn=own["role"])
         self.account.definition["containerDefinitions"][0]["environment"][0]["value"] = "rehearsal"
+        self.account.definition["containerDefinitions"][0]["name"] = "rehearsal"  # by that name alone a machine may attach to it
         for task in self.account.tasks.values():
             task["taskDefinitionArn"] = definition
+            task["containers"][0]["name"], task["overrides"] = "rehearsal", {"containerOverrides": [{"name": "rehearsal"}]}
         self.account.statement = self.account.rules("off", None)  # it doesn't ask about the rules: nothing it opens or writes is real
         (self.account.folder / "session-rehearsal.json").write_text('{"for": "rehearsal", "end": "@END@"}')
         settings = {**SETTINGS, "programs": {**PROGRAMS, "rehearsal": own}}
