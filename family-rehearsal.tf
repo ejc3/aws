@@ -69,11 +69,11 @@ variable "family_rehearsal_copier_shut" {
   }
 }
 
-# { from = "2027-01-20T12:00:00Z", until = "2027-01-23T00:00:00Z" }: three days at most.
-variable "family_rehearsal_list" {
+# { from = "2027-01-18T00:00:00Z", until = "2027-01-23T00:00:00Z" }: five days at most.
+variable "family_rehearsal_family_writes" {
   type        = object({ from = string, until = string })
   default     = null
-  description = "From when until when the task that reads Family's own list out of staging's database (family-stage-restore-list) may write it among the rehearsal's records, in UTC. That one file, once for each restore."
+  description = "From when until when two tasks of Family's own (family-stage-rehearsal-restore-list and -removed) may each write their one file among the rehearsal's records, in UTC. Each is written once; one that was wrong again as family-list-2.json, up to 9."
 }
 
 # One that has passed can't be refused, or every later plan would fail. So the plan says it.
@@ -108,7 +108,7 @@ module "family_rehearsal" {
   reader_role_arn = aws_iam_role.family_stage_read.arn
   copier_shut     = var.family_rehearsal_copier_shut
   tried           = lookup(local.family_rehearsal_tried, each.key, null)
-  list_writer     = var.family_rehearsal_list == null ? null : merge(var.family_rehearsal_list, { role_arn = "arn:aws:iam::${module.family_account.account_id}:role/family-stage-restore-list" })
+  family_writes   = var.family_rehearsal_family_writes
   # dolphin-labs services/identity/wrangler.jsonc, env.rehearsal: the same values, changed in both places in one review.
   federation = {
     issuer_url = "https://${local.family_rehearsal_host}/aws-federation"
