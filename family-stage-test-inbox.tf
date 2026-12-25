@@ -51,7 +51,14 @@ resource "cloudflare_workers_script" "family_stage_test_inbox" {
   content_sha256     = filesha256(local.family_stage_test_inbox.module)
   compatibility_date = "2026-10-01"
   # Why a message was dropped, in a word. No invocation logs: they would hold each request's address and recipient.
-  observability = { enabled = true, logs = { enabled = true, invocation_logs = false } }
+  # Every value Cloudflare fills in by itself is written down: without them each plan wants to clear them, and no apply does
+  # (#1676). Not ignored, so that a plan still shows it when somebody switches invocation logs or traces on.
+  observability = {
+    enabled            = true
+    head_sampling_rate = 1
+    logs               = { enabled = true, head_sampling_rate = 1, invocation_logs = false }
+    traces             = { enabled = false }
+  }
 
   bindings = concat(
     [{ name = "MAIL", type = "kv_namespace", namespace_id = cloudflare_workers_kv_namespace.family_stage_test_inbox.id }],
