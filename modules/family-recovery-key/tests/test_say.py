@@ -36,7 +36,7 @@ BY_A_RULE_OF_IAM.args = ("with an explicit deny in a service control policy",)
 class Aws:
     def __init__(self):
         self.said, self.on, self.wrong, self.refusal, self.events, self.broken, self.entries = {}, dict(ALL), {}, BY_A_RULE, [], None, {"entries": 0}
-        self.order, self.starts = [], BY_A_RULE_OF_IAM
+        self.order, self.starts, self.runs, self.settings = [], BY_A_RULE_OF_IAM, BY_A_RULE, [{"name": "containerInsights", "value": "enabled"}]
 
     # organizations
     def list_policies_for_target(self, TargetId, Filter, NextToken=None):
@@ -69,6 +69,17 @@ class Aws:
         if self.starts:
             raise self.starts
 
+    def update_cluster_settings(self, cluster, settings):
+        assert (cluster, settings) == ("family-stage-restores", self.settings or [{"name": "containerInsights", "value": "disabled"}])
+        self.order.append("tried")
+        if self.runs:
+            raise self.runs
+
+    def ecs(self, given):
+        found = {"clusterName": "family-stage-restores", **({} if self.settings is None else {"settings": self.settings})}
+        return types.SimpleNamespace(update_cluster_settings=self.update_cluster_settings, describe_clusters=lambda clusters, include: {"clusters": [found] if (clusters, include) == (["family-stage-restores"], ["SETTINGS"]) else []},
+                                     **{name: getattr(given, name) for name in lambdas.standing() if name != "describe_job_definitions"})
+
     def lookup_events(self, LookupAttributes, StartTime, NextToken=None):
         assert LookupAttributes == [{"AttributeKey": "EventName", "AttributeValue": "Decrypt"}]
         return {"Events": [{"CloudTrailEvent": json.dumps(e)} for e in self.events]} if NextToken else {"Events": [], "NextToken": "2"}
@@ -93,7 +104,7 @@ class Aws:
         return {"Payload": io.BytesIO(json.dumps(self.entries).encode()), **({"FunctionError": "Unhandled"} if self.broken else {})}
 
     def run(self, *arguments, text=None, now=NOW, functions=None, beside=None):
-        clients = {"organizations": self, "ssm": self, "logs": self, "cloudtrail": self, "lambda": self.functions(functions), "iam": self.iam(beside or lambdas.beside()), "kms": beside or lambdas.beside(), "sns": beside or lambdas.beside(), "events": beside or lambdas.beside(), "ecs": beside or lambdas.beside(), "batch": beside or lambdas.beside()}
+        clients = {"organizations": self, "ssm": self, "logs": self, "cloudtrail": self, "lambda": self.functions(functions), "iam": self.iam(beside or lambdas.beside()), "kms": beside or lambdas.beside(), "sns": beside or lambdas.beside(), "events": beside or lambdas.beside(), "ecs": self.ecs(beside or lambdas.beside()), "batch": beside or lambdas.beside()}
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
             code = say.main(["family-stage", *arguments], text or json.dumps({"stage": KEY}), lambda key: clients, lambda: now)
         return code, out.getvalue()
@@ -136,6 +147,7 @@ class SayTests(unittest.TestCase):
                 (dict(on={}), "not on the account: family-stage-recovery-key-guard, family-stage-recovery-key-outsiders, family-stage-restores", {}),
                 *((dict(on={k: v for k, v in ALL.items() if k != gone}), f"not on the account: {gone}.", {}) for gone in ALL), (dict(on={**ALL, "family-stage-restores": "{}"}), "family-stage-restores is not the reviewed one", {}),
                 (dict(starts=None), "doesn't refuse yet", {}), (dict(starts=lambdas.Failed("AccessDenied")), "another reason", {}), (dict(starts=lambdas.Failed("Throttling")), "another reason", {}),
+                (dict(runs=None), "doesn't refuse yet", {}), (dict(runs=lambdas.Failed("AccessDeniedException")), "another reason", {}),
                 (dict(on={**ALL, "family-stage-recovery-key-outsiders": "{}"}), "not the reviewed one", {}), (dict(refusal=None), "doesn't refuse yet", {}),
                 (dict(refusal=lambdas.Failed("ThrottlingException")), "another reason", {}), ({}, "not the reviewed one", dict(functions=planted)),
                 ({}, "lent to somebody", dict(beside=lambdas.beside(list_grants={"Grants": [{}]})))):
@@ -152,8 +164,25 @@ class SayTests(unittest.TestCase):
         order = self.aws.order
         checked = [i for i, what in enumerate(order) if what == "checked"]
         tried = [i for i, what in enumerate(order) if what == "tried"]
-        self.assertEqual(len(tried), 2)
-        self.assertTrue(tried[0] < min(checked) and max(checked) < tried[1])
+        self.assertEqual(len(tried), 4)
+        self.assertTrue(tried[1] < min(checked) and max(checked) < tried[2])
+
+    def test_a_longer_session_is_said_before_anything_is_tried_on_that_role(self):
+        # with the rule not there yet the try would go through and set it back, and the check after it would see nothing
+        plain = lambdas.beside()
+        longer = lambdas.beside(get_role=lambda RoleName: {"Role": {**plain.get_role(RoleName=RoleName)["Role"], **({"MaxSessionDuration": 43200} if RoleName == "family-stage-restore-keys" else {})}})
+        for self.aws.starts in (None, BY_A_RULE_OF_IAM):
+            self.aws.order.clear()
+            self.unsaid("family-stage-restore-keys: its sessions may be longer", "rules", "on", beside=longer)
+            self.assertNotIn("tried", self.aws.order)
+
+    def test_a_cluster_without_settings_is_tried_with_aws_own(self):
+        for self.aws.settings in (None, []):
+            self.assertEqual(self.aws.run("rules", "on")[0], 0)
+
+    def test_an_output_that_lacks_a_role_is_not_enough(self):
+        roles = {k: v for k, v in KEY["restores"]["roles"].items() if "person" not in k}
+        self.unsaid("doesn't have everything that is compared", "rules", "on", text=json.dumps({"stage": {**KEY, "restores": {**KEY["restores"], "roles": roles}}}))
 
     def test_an_entry_from_while_the_rules_were_off_keeps_them_from_being_said_to_be_on(self):
         self.aws.entries = {"entries": 1}

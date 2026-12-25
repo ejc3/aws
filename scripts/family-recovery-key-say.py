@@ -7,7 +7,7 @@
 
 rules    since when the two organization rules hold, or that they are off. The function that hands out a session goes by it. "on" is said
          only if both are on the account as reviewed, and the one on who starts a restore too, scripts/family-recovery-key-check.py finds nothing, AWS refuses this
-         very role two harmless changes before that check and after it, and no entry in the two tables is strange or later than that moment. It counts from then: every program has to be
+         very role three changes that change nothing, before that check and after it, and no entry in the two tables is strange or later than that moment. It counts from then: every program has to be
          accepted anew afterwards.
 opened   that this key opened something under those rules, for an approved run whose session began after they were on: AWS's own record says
          so. It doesn't say what was opened. That it was a copy which the service itself had sealed stands in the results of that run, in the
@@ -81,28 +81,40 @@ def attached(organizations, account, rules):
     return found
 
 
-def starts_hold(iam, name, key):
-    """Whether the rule on who starts a restore refuses this very role a harmless change: how long a session of the restore's role may be, to what it is reviewed as."""
-    role = f"{name}-restore-keys"
+def refused(change, **what):
+    """Whether an organization rule refuses this change. As in modules/family-recovery-key/check.py; IAM's own code is the shorter one."""
     try:
-        iam.update_role(RoleName=role, MaxSessionDuration=key["restores"]["roles"][role]["seconds"])
+        change(**what)
     except Exception as error:
-        # as in modules/family-recovery-key/check.py; IAM's own code is the shorter one
         if look.code_of(error) in ("AccessDenied", "AccessDeniedException") and "explicit deny in a service control policy" in str(error):
             return True
         raise RuntimeError(f"the change was refused for another reason ({look.code_of(error) or type(error).__name__})") from None
     return False
 
 
+def starts_hold(iam, ecs, name, key):
+    """Whether the rule on who starts a restore refuses this very role two changes that change nothing: the length of a restore's sessions and the settings of the
+    restores' cluster, each to what is there. In IAM and in the container service, since a rule needn't reach both at the same moment."""
+    role, cluster = f"{name}-restore-keys", f"{name}-restores"
+    held, reviewed = iam.get_role(RoleName=role)["Role"]["MaxSessionDuration"], key["restores"]["roles"][role]["seconds"]
+    if held != reviewed:  # said here, since a change that went through must not wipe it away before the check sees it
+        raise No(f"something was put in while the rules were off: {role}: its sessions may be longer or shorter than reviewed")
+    found, = ecs.describe_clusters(clusters=[cluster], include=["SETTINGS"])["clusters"]
+    settings = found.get("settings") or [{"name": "containerInsights", "value": "disabled"}]  # AWS's own when there are none
+    return refused(iam.update_role, RoleName=role, MaxSessionDuration=held) and refused(ecs.update_cluster_settings, cluster=cluster, settings=settings)
+
+
 def hold(clients, name, key):
     # The rules are written down a moment before they reach every part of AWS. So this role asks for what they refuse.
-    if not look.rules_hold(clients["logs"], {"LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365"}) or not starts_hold(clients["iam"], name, key):
+    if not look.rules_hold(clients["logs"], {"LOG_GROUP": f"/aws/lambda/{name}-recovery-handout", "KEPT_DAYS": "365"}) or not starts_hold(clients["iam"], clients["ecs"], name, key):
         raise No("AWS doesn't refuse yet what the rules refuse: wait a few minutes and run this again")
 
 
 def rules_are_on(clients, name, key):
     if f"{name}-restores" not in key["restores"]["rules"]:
         raise No("the rule on who may start a restore isn't there (family-restore-rules.tf)")
+    if check.reviewed(json.dumps(key), name) is None:
+        raise No("Terraform's output doesn't have everything that is compared")
     rules = {**key["rules"], **key["restores"]["rules"]}
     missing = set(rules) - attached(clients["organizations"], key["account"], rules)
     if missing:
@@ -181,7 +193,8 @@ def say_opened(clients, name, key, where, now):
 def real(key):
     import boto3
 
-    # the management account's own role sees the rules; everything else is looked at in the account that holds the copies
+    # The management account's own role sees the rules; everything else is looked at in the account that holds the copies. The restores run in that same account, for
+    # staging and for production (family-restore-tasks.tf), so all three rules are on it.
     session = boto3.client("sts").assume_role(RoleArn=key["admin_role"], RoleSessionName="family-recovery-key-say")["Credentials"]
     there = dict(region_name=REGION, aws_access_key_id=session["AccessKeyId"], aws_secret_access_key=session["SecretAccessKey"], aws_session_token=session["SessionToken"])
     return {"organizations": boto3.client("organizations"), **{one: boto3.client(one, **there) for one in ("batch", "cloudtrail", "ecs", "events", "iam", "kms", "lambda", "logs", "sns", "ssm")}}
