@@ -82,7 +82,7 @@ ACCOUNT = f'''
 output "account_id" {{ value = "{BACKUP}" }}
 output "guardrails" {{ value = {{ target = "ou-example", name = "example", content = "OnlyACertifiedHardwareKey NoCodeFromAnApp NorIsOneMade DenyAccessKeys" }} }}
 '''
-SERVICE = "333333333333"  # where Family itself runs in production
+PROD = "333333333333"  # where Family itself runs in production
 ALERTS = f'''
 output "ingress_topic_arn" {{ value = "arn:aws:sns:us-west-1:{BACKUP}:example-ingress" }}
 output "copies" {{ value = {{ bucket = "", log_group = "" }} }}
@@ -113,7 +113,7 @@ class Together(unittest.TestCase):
         for script in (ROOT / "scripts").glob("family-*.py"):
             (cls.here / "scripts").mkdir(exist_ok=True)
             shutil.copy(script, cls.here / "scripts")
-        for name, text in (("account", ACCOUNT), ("account-prod", ACCOUNT.replace(BACKUP, SERVICE)), ("alerts", ALERTS)):
+        for name, text in (("account", ACCOUNT), ("account-prod", ACCOUNT.replace(BACKUP, PROD)), ("alerts", ALERTS)):
             (cls.here / "stand-ins" / name).mkdir(parents=True)
             (cls.here / "stand-ins" / name / "main.tf").write_text(text)
         (cls.here / "tests").mkdir()
@@ -171,7 +171,7 @@ class Together(unittest.TestCase):
                     'github_actions_environment_variable.family_prod_restore_image["FAMILY_RESTORE_PRACTICE_KEY_ARN"]', 'aws_lambda_function.family_owner_look["prod"]'):
             self.assertIn(one, made)
         self.assertIn('module.family_restore_prod["prod"].aws_s3_bucket_lifecycle_configuration.evidence', made)
-        self.assertIn(f"arn:aws:iam::{SERVICE}:role/family-prod-restore-list", says)
+        self.assertIn(f"arn:aws:iam::{PROD}:role/family-prod-restore-list", says)
         self.assertFalse([one for one in made if "copier" in one or "task_definition" in one or "policy_attachment.rule" in one], "no service writes, nothing can run, and no rule is on yet")
 
     def test_no_part_comes_without_what_it_needs(self):
