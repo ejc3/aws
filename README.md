@@ -2316,7 +2316,7 @@ restores"). `family-production-restores.tf` has the settings and the order.
 | 2 | **The key service writes:** `family_production_copier` | its issuer answers |
 | 3 | **One copy opened by hand** ("Family recovery key"), and closed again. Or, if the image is there by then, step 5 first | everybody in it is made up |
 | 4 | **The owner's household** | one copy was opened and read, the message about the key's use has arrived, and `scripts/family-copies-look.py` says `GOOD.` |
-| 5 | **By 10 January: a practice** with made-up copies, then the rules, then one copy that the service wrote, with a code from the owner's phone. That comes before the first copies end | the image; the mailbox for the codes, in the people's secret (`family_restore_codes`) with `code_mailbox` |
+| 5 | **Within ten days of 4: a practice** with made-up copies, then the rules, then one copy that the service wrote, with a code from the owner's phone. That comes before the first copies end | the image; the mailbox for the codes, in the people's secret (`family_restore_codes`) with `code_mailbox` |
 
 **The plan of 1:** 153 to add. Four changes: the backup account's budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in Family's accounts learn of the new parts. **Of 2:** 3 to add.
 
