@@ -3,7 +3,8 @@
 set -euo pipefail
 mkdir -p "$WORK/copy" "$WORK/db"
 # without any copy there are no Contents at all
-query='sort((Contents || `[]`)[?ends_with(Key, `".json"`)].Key)[-1]'
+# the last upload, whatever the names say of when
+query='sort_by((Contents || `[]`)[?ends_with(Key, `".json"`)], &LastModified)[-1].Key'
 newest=$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix dumps/ --output json --query "$query")
 newest=${newest//\"/}
 [[ $newest =~ ^dumps/[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.json$ ]] || { echo "There is no finished copy to test" >&2; exit 1; }

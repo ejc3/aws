@@ -2446,11 +2446,16 @@ excludes delete markers.
 
 **How a dump ends.** S3 gives lifecycle rules no deadline, so they are the second line. `family-backup-dump-purge` runs
 every 6 hours and deletes each version, in both Regions, by its id once its 21 days are over. No other role may delete one.
-`family-backup-dump-watch` can only list. `family-backup-dump-overdue-<region>` fires when either of them finds a dump 22 days
+`family-backup-dump-watch` can only list, and read the manifests, which have counts and nobody's row. `family-backup-dump-overdue-<region>` fires when either of them finds a dump 22 days
 old, `family-backup-dump-unwatched-<region>` when nothing has looked for a day, and `family-backup-dump-purge-failed`
 when no run of the purge was clean for a day. A deleted row can be in a dump made up to 7 days after someone asked, so the
 dump is gone about 29 days after they asked, and an alarm leaves about a week. An upload that never finished is no version, and
 only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days old too.
+
+**A whole copy of nothing.** `family-backup-dump-hollow` fires when the newest dump has less than 70 percent of the rows of the one before, a household or a
+table fewer, or another erasure ledger, when the ledger's number went back, or when the two can't be compared. Which it was stands in the log of
+`family-backup-dump-watch`. The good dumps are kept for 21 days from their upload, so there is that long to find out. After a restore of
+the database it's expected once.
 
 **Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
 then `scripts/family-alerts-secret.sh backup`. Dump storage cannot be switched on without them. The same switch gives

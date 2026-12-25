@@ -22,9 +22,20 @@ locals {
       ]
     }
     watch = {
-      schedule   = "rate(6 hours)"
-      timeout    = 60
-      statements = [{ Effect = "Allow", Action = ["s3:ListBucketMultipartUploads", "s3:ListBucketVersions"], Resource = local.dump_arns }]
+      schedule = "rate(6 hours)"
+      timeout  = 60
+      statements = [
+        { Effect = "Allow", Action = ["s3:ListBucketMultipartUploads", "s3:ListBucketVersions"], Resource = local.dump_arns },
+        # The manifests alone, which have counts: no dump.
+        { Effect = "Allow", Action = "s3:GetObject", Resource = "${local.dump_primary_arn}/dumps/*.json" },
+        {
+          Effect = "Allow", Action = "kms:Decrypt", Resource = aws_kms_key.dump.arn
+          Condition = {
+            StringEquals = local.dump_primary_kms.StringEquals
+            StringLike   = { "kms:EncryptionContext:aws:s3:arn" = "${local.dump_primary_arn}/dumps/*.json" }
+          }
+        },
+      ]
     }
   }
   dump_purge_role_arn = "arn:aws:iam::${var.backup_account_id}:role/family-backup-dump-purge"
@@ -107,7 +118,8 @@ resource "aws_lambda_function" "dump_expiry" {
   source_code_hash = data.archive_file.dump_expiry.output_base64sha256
   timeout          = each.value.timeout
   environment {
-    variables = { BUCKETS = jsonencode(local.dump_buckets) }
+    # In this order: the first is the one that the nightly job writes to.
+    variables = { BUCKETS = jsonencode([for region in [var.primary_region, var.recovery_region] : [region, local.dump_buckets[region]]]) }
   }
   depends_on = [aws_cloudwatch_log_group.dump_expiry, aws_iam_role_policy.dump_expiry]
 }
@@ -200,6 +212,22 @@ resource "aws_cloudwatch_metric_alarm" "dump_missing" {
   comparison_operator = "GreaterThanThreshold"
   threshold           = 30
   treat_missing_data  = "breaching"
+  alarm_actions       = [var.alarm_topic_arn]
+}
+
+# A whole copy of an emptied database, or of another one. It would pass every check of its own and push the good ones out in 21 days.
+resource "aws_cloudwatch_metric_alarm" "dump_hollow" {
+  alarm_name          = "family-backup-dump-hollow"
+  alarm_description   = "The newest dump of Family's database has far fewer rows than the one before, a household or a table fewer, or another ledger, or the two can't be compared. The log of family-backup-dump-watch says which. The older dumps are kept for 21 days from their upload: find out before they end. After a restore it is expected once."
+  namespace           = "Family/Backup"
+  metric_name         = "HollowDump"
+  dimensions          = { Bucket = local.dump_primary_bucket }
+  statistic           = "Maximum"
+  period              = 3600
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "ignore" # it looks every 6 hours, and its silence has an alarm of its own
   alarm_actions       = [var.alarm_topic_arn]
 }
 
