@@ -34,22 +34,19 @@ locals {
   }
 }
 
-# Main's merge queue and CI gate releases. AWS independently checks the branch
-# and exact workflow before issuing credentials.
-resource "github_repository_environment" "production" {
-  repository  = local.repository
-  environment = local.prod
+# Main's merge queue and CI gate releases. AWS independently checks the branch and exact workflow before issuing credentials. The environment itself is there before
+# (family-prod-environments.tf, for main alone), and is given to this module so that nothing here comes earlier.
 
-  deployment_branch_policy {
-    protected_branches     = false
-    custom_branch_policies = true
+# Whether production's API is released at all: dolphin-labs' release runs only while this says `on`. Made once, with the roles. Afterwards its value is left alone, so that somebody who stops the releases
+# by hand isn't overruled by the next apply. Stop them by `off`, and never by deleting it: the next apply would make it anew, with `on`.
+resource "github_actions_variable" "releases" {
+  repository    = local.repository
+  variable_name = "FAMILY_PROD_API_RELEASES"
+  value         = "on"
+  depends_on    = [aws_iam_role_policy.deploy]
+  lifecycle {
+    ignore_changes = [value]
   }
-}
-
-resource "github_repository_environment_deployment_policy" "production_main" {
-  repository     = local.repository
-  environment    = github_repository_environment.production.environment
-  branch_pattern = "main"
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
@@ -68,7 +65,7 @@ resource "aws_iam_role" "deploy" {
       Condition = { StringEquals = local.prod_claims }
     }]
   })
-  depends_on = [github_repository_environment_deployment_policy.production_main]
+  depends_on = [terraform_data.environment]
 }
 
 resource "aws_iam_role_policy" "deploy" {
@@ -111,7 +108,7 @@ resource "aws_iam_role" "stage_pull" {
       Condition = { StringEquals = local.prod_claims }
     }]
   })
-  depends_on = [github_repository_environment_deployment_policy.production_main]
+  depends_on = [terraform_data.environment]
 }
 
 resource "aws_iam_role_policy" "stage_pull" {
@@ -213,7 +210,7 @@ resource "github_actions_environment_variable" "production" {
     FAMILY_PROD_STAGE_PROOF_TABLE = aws_dynamodb_table.stage_tested.name
   }
   repository    = local.repository
-  environment   = github_repository_environment.production.environment
+  environment   = var.environment
   variable_name = each.key
   value         = each.value
 }
@@ -319,4 +316,9 @@ resource "aws_lambda_function" "release" {
     }
   }
   depends_on = [aws_iam_role_policy.release]
+}
+
+# Carries the order: whatever names it waits until the environment is there and closed to everything but main.
+resource "terraform_data" "environment" {
+  input = var.environment
 }

@@ -2119,7 +2119,7 @@ soon as step 3 is checked.
 - **Switch:** `family_prod_api_release_enabled`. It needs step 1's topic.
 - **First, and early:** `aws lambda get-account-settings` in the production account, and there `UnreservedConcurrentExecutions`. The function
   reserves one slot, and the one for the dump's image in step 13 another. A new account's quota can be too low for that. Raising it can take days.
-- **The plan:** 34 to add: 10 in GitHub (two environments limited to `main`, and their settings), two in the staging account (a
+- **The plan:** 34 to add: 9 in GitHub (one environment limited to `main`, the settings, and the variable that switches releases on), two in the staging account (a
   role that only pulls the proven image), the rest in production. Nothing that exists changes.
 - **What comes with it:** `family-prod-snapshot-expiry`, which deletes old hand-made database snapshots twice a day. **Expect** one
   message, "Old database snapshots are not being ended", until its first run, 12 hours at most.
@@ -2127,12 +2127,12 @@ soon as step 3 is checked.
   environments, the role taken from `main` and refused elsewhere, a clean run of the snapshot check, the reserved slot, and
   `{"action":"barrier"}`. Try each refusal beside the same call from `main` succeeding, or it proves nothing. The snapshot hold needs a
   database and waits for step 13, and the rollback needs a release and waits for step 14.
-- **What it starts:** each staging release then tries a production run, which ends "skipped" for as long as production is stopped
-  (dolphin-labs-hq/dolphin-labs#7639, which also needs the `family-prod-smoke` environment, #7638).
+- **What it starts:** the repository variable `FAMILY_PROD_API_RELEASES` in dolphin-labs is made with the roles and says `on`. From then on each staging release tries a production run, which ends "skipped" for as long as
+  production is stopped (dolphin-labs-hq/dolphin-labs#7639 and #10420).
 - **Only the owner:** the yes. After that, releases go out without one.
-- **Back:** leave the switch on, because its two tables refuse to be deleted. To stop releases, take the
-  `family-prod-smoke` environment out of dolphin-labs' GitHub settings: each run then ends "skipped". That takes nobody offline. (Disabling the
-  workflow stops them too, but should make each staging release end red, since that is what starts it.)
+- **Back:** leave the switch on, because its two tables refuse to be deleted. **To stop releases, set `FAMILY_PROD_API_RELEASES` to `off`** in dolphin-labs' settings (Actions, variables), or `gh variable set
+  FAMILY_PROD_API_RELEASES --body off --repo dolphin-labs-hq/dolphin-labs`. Each run then ends "skipped". That takes nobody offline, and no later apply sets it back. **Don't delete it:** the next apply would make it anew, with
+  `on`. **And don't take an environment away:** then every run goes red, staging's own included. The variable is no protection against somebody who means harm: that's the role in AWS.
 
 ### 6. The store for nightly dumps
 
