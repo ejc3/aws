@@ -65,8 +65,8 @@ test("a container with a value is left alone, and a failure stores nothing or sa
   await assert.rejects(make(refusing), /could not store the key: example refusal/);
 });
 
-/** The keys, and not the checks' accounts and the shown addresses, which have tests of their own below. */
-const KEYS = Object.entries(ADDED).filter(([, { anew }]) => !anew);
+/** The keys it signs with, and not the checks' accounts, the shown addresses and the website's key, which have tests of their own below. */
+const KEYS = Object.entries(ADDED).filter(([, { anew, first }]) => !anew && !first);
 
 test("each further key goes in beside what is there, on stdin, and is never shown; the copies' public half is", async () => {
   assert.deepEqual(KEYS.map(([which]) => which), ["app-token", "copies"]);
@@ -204,6 +204,24 @@ const over = (held) => {
   const stored = () => JSON.parse(calls.find(([args]) => args[0] === "put-secret-value")[1]);
   return { run, calls, stored, shown: () => JSON.stringify(calls.map(([args]) => args)) };
 };
+
+test("the key that the website states its visitors with is 32 random bytes in hex, is shown nowhere, and is made once", async () => {
+  const made = [];
+  for (let i = 0; i < 2; i++) {
+    const aws = over(FEDERATION);
+    const said = await add("visitors", aws.run, NOW);
+    const { VISITOR_KEYS: key, ...rest } = aws.stored();
+    assert.deepEqual(rest, FEDERATION);
+    assert.match(key, /^[0-9a-f]{64}$/);
+    assert.equal((said + aws.shown()).includes(key), false);
+    made.push(key);
+  }
+  assert.notEqual(made[0], made[1]);
+  const there = over({ ...FEDERATION, VISITOR_KEYS: made[0] });
+  assert.match(await add("visitors", there.run, NOW), /already has the key .* nothing was made$/);
+  await assert.rejects(add("visitors", there.run, NOW, true), /is not replaced here/);
+  assert.equal(there.calls.some(([args]) => args[0] === "put-secret-value"), false);
+});
 
 test("the checks' accounts are two, random, with no part in common, and shown nowhere", async () => {
   const aws = over(FEDERATION);

@@ -619,6 +619,25 @@ It opens nothing by itself: which routes exist is a setting in dolphin-labs.
 `app-token`. It prints the key's public half, which isn't secret. Keep it with what a restore uses, since that is how a restore knows that a
 copy is the service's own. Asked again, it prints it again and makes nothing.
 
+**The key by which Family's website tells the directory who its visitor is.** The website's Worker asks for all its visitors from one address, so without this key the
+directory counts them as one network, together with anybody else's Worker. With it each is counted alone (dolphin-labs `services/identity/src/visitor.ts`). Nobody
+types or sees it.
+
+```bash
+node scripts/family-identity-stage-key.mjs visitors &&
+  node scripts/family-identity-stage-key.mjs load &&
+  scripts/workers-stage-secrets.sh family
+```
+
+- **The directory comes first,** and then the website, not while one of the two is being deployed. Whichever has the key alone, sign-in goes on as before, with one
+  limit for all visitors.
+- **It is there** when the directory's `/health` says `visitors: on`, and the website's `/api/health/signed` says `"directory":"accepted"`. `unset`: the website has
+  no key. `refused`: the directory has another one or none, which only the wrong order brings about.
+- **To take it back,** the website first: `npx --yes wrangler@4.147.0 secret delete FAMILY_DIRECTORY_VISITOR_KEY --name family-stage`. That is enough, until
+  somebody runs `scripts/workers-stage-secrets.sh family` again: it gives the website the key anew for as long as the container has one. To be rid of it for good,
+  take `VISITOR_KEYS` out of the container too, and then the same command with `VISITOR_KEYS` and `--name family-identity-stage`.
+- Replacing it isn't built. The directory takes two, the newer one first, and the website signs with the first.
+
 **The accounts that a release's checks sign in as, and the two that our agents sign in with,** once dolphin-labs has deployed the service that knows them
 (dolphin-labs `docs/IDENTITY-SERVICE.md`, "Codes on staging"). Both work on staging alone.
 

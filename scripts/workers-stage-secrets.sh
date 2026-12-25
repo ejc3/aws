@@ -21,7 +21,8 @@
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
 # tokens and the copies of Family's keys are signed with, the checks' accounts and the two shown addresses; the load refuses any
 # other name.
-# family (Worker family-stage) gets its Access token for the directory from Terraform's container (family-directory-site.tf). The one key that
+# family (Worker family-stage) gets its Access token for the directory from Terraform's container (family-directory-site.tf), and the key by
+# which it states its visitors there from the directory's own container (workers-stage/family-identity), once that has one. The one key that
 # scripts/family-visitor-key.sh makes is loaded only when that script calls this (FAMILY_VISITOR_KEY_TOO), since the API has to know it first.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
@@ -93,6 +94,30 @@ elif [[ "$SITE" == family && "${FAMILY_VISITOR_KEY_TOO:-}" != 1 ]]; then
 else
   OUT_OF_BAND=$(read_or_say "workers-stage/$SITE") || exit 1
 fi
+# The key by which Family's website states its visitors to the directory of sign-ins: that service's container is its one record
+# (`node scripts/family-identity-stage-key.mjs visitors`), so both have the same. While it has none the website is loaded without it; any
+# other failure refuses the whole load.
+STATES=""
+if [[ "$SITE" == family ]]; then
+  STATES=$(read_container workers-stage/family-identity 2>"$ERR") || {
+    grep -q ResourceNotFoundException "$ERR" || { echo "could not read workers-stage/family-identity:" >&2; sed 's/^/  /' "$ERR" >&2; exit 1; }
+    STATES="{}"
+  }
+  STATES=$(printf %s "$STATES" | python3 -c '
+import json, re, sys
+try:
+    keys = json.load(sys.stdin).get("VISITOR_KEYS")
+except (ValueError, AttributeError):
+    sys.exit("workers-stage/family-identity holds no JSON object")
+if keys is None:
+    print("the directory has no visitor key yet: loading without it (its visitors share one limit)", file=sys.stderr)
+elif not isinstance(keys, str) or not re.fullmatch(r"[0-9a-f]{64}(,[0-9a-f]{64})?", keys):
+    sys.exit("workers-stage/family-identity: VISITOR_KEYS is not one key or two")
+else:
+    # of two the first is the newer, which is the one to sign with
+    print(json.dumps({"FAMILY_DIRECTORY_VISITOR_KEY": keys.split(",")[0]}))
+') || exit 1
+fi
 MANAGED=""
 if [[ -n "$MANAGED_CONTAINER" ]]; then
   MANAGED=$(read_or_say "workers-stage/$SITE/terraform") || exit 1
@@ -162,7 +187,7 @@ fi
 
 # Refuse anything that is not a plain {NAME: non-empty string} object, or that is Vercel's placeholder for a hidden value,
 # and a name in both containers; the merged object goes to stdout, names and refusals to stderr.
-JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" APPLE_KEY="$APPLE_KEY" python3 -c '
+JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" APPLE_KEY="$APPLE_KEY" STATES="$STATES" python3 -c '
 import json, os, re, sys
 merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
@@ -225,6 +250,7 @@ if sys.argv[1] == "family":
     # would sign nothing with that.
     if set(merged) - token - {"FAMILY_VISITOR_KEY"} or not re.fullmatch(r"[0-9a-f]{64}", merged.get("FAMILY_VISITOR_KEY", "0" * 64)):
         sys.exit("workers-stage/family must hold FAMILY_VISITOR_KEY, one key, and nothing else (scripts/family-visitor-key.sh makes it)")
+    merged.update(json.loads(os.environ["STATES"] or "{}"))
 if sys.argv[1] == "family-identity":
     # The federation signing key, the others if they are there, and nothing else (family-identity-stage.tf). The deploy
     # of the service refuses any other name, and one here could open the service (SERVICE) or give it a wrapping key outside
@@ -236,6 +262,7 @@ if sys.argv[1] == "family-identity":
     added = {
         "APP_TOKEN_KEY": ("app-token", *seed),
         "COPIES_SIGNING_KEY": ("copies", *seed),
+        "VISITOR_KEYS": ("visitors", r"[0-9a-f]{64}(,[0-9a-f]{64})?", "one key or two of 64 hex digits"),
         "CHECK_ACCOUNTS": ("checks", check + "\n" + check, "two addresses at family-smoke.invalid with a code each"),
         "REVIEW_ADDRESS": ("review", review, "two addresses drawn by the script"),
     }
@@ -284,7 +311,7 @@ if musickit:
 print("workers-stage/%s: loading %d names into %s: %s" % (sys.argv[1], len(merged), sys.argv[2], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$SITE" "$WORKER")
-unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY TRACKING
+unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY TRACKING STATES
 
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 CLOUDFLARE_API_TOKEN=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id cloudflare-workers-deploy-token --query SecretString --output text | tr -d '\n')
