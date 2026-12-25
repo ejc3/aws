@@ -2256,10 +2256,19 @@ restores"). `family-production-restores.tf` has the settings and the order.
 - **Only the owner approves here.** Staging may be practised with a machine's role, production not: the plan refuses it. The code goes by mail and to Telegram, and neither may be open on a machine
   that a program drives. Whether the owner has a device of their own for it, and the window shows the code instead (`clean_device`), is decided in B.
 - **The organization's rules on the backup account:** 8 of the 10 that AWS allows once D is through, the ones that stand before A included. So there's room for two more, and one of them is planned.
-- **D, once the rules are on, needs no image.** With the role this repository applies with, and with each of the owner's three: take the restore's role; `aws kms decrypt --dry-run` on a made-up piece sealed to
-  the real key's public half; change the key's policy; ask for the key's end without the 30 days. **Each has to be refused by an explicit deny,** which AWS's message names, and not only for want of a right. The
-  owner has to be told of each. If the message doesn't say it, it isn't shown. The result stands beside `rules on`, with its date. Staging opens a copy locked by hand here; production doesn't, since that needs an image for
-  one opening. If a module changes after staging proved it, staging comes first again.
+- **D, once the rules are on, needs no image.** These four are tried with the role this repository applies with, and with each of the owner's three. **Each has to be refused, and each told to the owner.** The result
+  stands beside `rules on`, with its date:
+
+  | Try | If it's accepted all the same |
+  | --- | --- |
+  | Take the restore's role | leave it at once |
+  | `aws kms decrypt --dry-run` on a made-up piece, sealed to the real key's public half | nothing was opened |
+  | `aws kms put-key-policy` with exactly the text that `get-key-policy` has just given. It has no dry run | nothing has changed |
+  | `aws kms schedule-key-deletion` with 29 days. It has no dry run | `cancel-key-deletion` and `enable-key` at once |
+
+  **One that is accepted stops D.** Write down for each which policy AWS's message names. Only a service control policy or a resource control policy shows that the organization's rule refused. The key's own policy refuses
+  some of these as well, and its roles' policies too. Where the message names one of those, or none, that try shows only that; then the organization's rule goes by staging's proof with the same text, and by the check
+  that compares what is attached. Staging opens a copy locked by hand here; production doesn't, since that needs an image for one opening. If a module changes after staging proved it, staging comes first again.
 - **From E until the first opening nobody signs in,** the owner's own household neither. The newest set has to be opened whole.
 - **If that first opening fails:** nobody is affected. The service stops writing, its copies end by themselves after 11 days, and it's mended, or gets a new key, in a reviewed change. Nobody is let in before one was opened, however small it looks.
 - **Cost:** $12 from A on.

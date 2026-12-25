@@ -36,6 +36,7 @@ class HandOutTests(unittest.TestCase):
     def test_with_an_ended_approval_it_is_refused(self):
         code = self.account.approve()
         self.refused(self.account.ask(code, now=NOW + 900), "ended")
+        self.assertEqual(self.account.ask(self.account.approve(), now=NOW + 899)["status"], "ok")
 
     def test_with_an_approval_for_another_run_it_is_refused(self):
         code = self.account.approve(task=TASK)
