@@ -181,6 +181,8 @@ resource "aws_network_interface" "firecracker_dev_ohio" {
 
   lifecycle {
     create_before_destroy = true
+    # Protect the live Ohio primary interface and its IPv6 prefix after Phase 3 retires us-west-1.
+    prevent_destroy = true
   }
 }
 

@@ -150,8 +150,7 @@ resource "aws_network_interface" "firecracker_dev" {
 
   lifecycle {
     create_before_destroy = true
-    # Keep the recovered primary interface until a later migration explicitly removes this guard.
-    prevent_destroy = true
+    # prevent_destroy moved to aws_network_interface.firecracker_dev_ohio (ohio-dev.tf) in Phase 3 (#1628).
   }
 }
 
