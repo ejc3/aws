@@ -26,7 +26,7 @@ provider "aws" {
 # be switched on without them.
 variable "family_backup_alerts_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Create the alarm paths of Family's backup account."
 }
 
