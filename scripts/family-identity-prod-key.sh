@@ -31,7 +31,7 @@ config() {
     import { pathToFileURL } from "node:url";
     const [what, module, name] = process.argv.slice(1);
     const quoted = (v) => `"${v.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"`;
-    const lines = [`header = ${quoted(`Authorization: Bearer ${process.env.CLOUDFLARE_API_TOKEN}`)}`];
+    const lines = [`header = ${quoted("Authorization: Bearer " + process.env.CLOUDFLARE_API_TOKEN)}`];
     if (what === "put") {
       const { newValue } = await import(pathToFileURL(module).href);
       const keys = JSON.parse(JSON.parse(await newValue())[name]);
