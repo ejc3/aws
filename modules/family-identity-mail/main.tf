@@ -97,9 +97,9 @@ locals {
     Version = "2012-10-17"
     Statement = concat([
       {
-        Sid      = "SendFromTheOneAddress"
-        Effect   = "Allow"
-        Action   = "ses:SendEmail"
+        Sid    = "SendFromTheOneAddress"
+        Effect = "Allow"
+        Action = "ses:SendEmail"
         # In Amazon's sandbox SES also asks for the right on the recipient's own verified identity. Nothing is sent FROM it: the address below.
         Resource = compact([
           var.sender.identity_arn,
