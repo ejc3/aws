@@ -473,7 +473,10 @@ class WholeRestoreTests(unittest.TestCase):
 
     def test_of_an_old_lock_it_sees_only_whether_it_was_wiped(self):
         for fields, there in ((["id", "wipedAt"], "Allow"), (["wipedAt"], "Allow"), (["id", "wipedAt", "lock"], "NoGrant"), (["lock"], "NoGrant")):
-            self.assertEqual(self.both("dynamodb:GetItem", self.TABLES[0], **{"dynamodb:LeadingKeys": ["l_x"], "dynamodb:Attributes": fields}), (there, there), fields)
+            self.assertEqual(self.both("dynamodb:GetItem", self.TABLES[0], **{"dynamodb:LeadingKeys": ["l_x"], "dynamodb:Attributes": fields, "dynamodb:Select": "SPECIFIC_ATTRIBUTES"}), (there, there), fields)
+        for counted in ({}, {"dynamodb:Attributes": ["id"]}):  # a request that names nothing gets the whole row, whether or not AWS counts the row's own id as named
+            for said in ({"dynamodb:Select": "ALL_ATTRIBUTES"}, {}):
+                self.assertEqual(self.both("dynamodb:GetItem", self.TABLES[0], **{"dynamodb:LeadingKeys": ["l_x"], **counted, **said}), ("NoGrant", "NoGrant"), (counted, said))
         self.assertEqual(self.both("dynamodb:PutItem", self.TABLES[0], **{"dynamodb:LeadingKeys": ["l_x"], "dynamodb:Attributes": ["id", "wipedAt"]}), ("NoGrant", "NoGrant"))
 
     def test_it_wraps_and_unwraps_root_keys_with_that_one_key(self):

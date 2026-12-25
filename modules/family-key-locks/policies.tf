@@ -116,13 +116,18 @@ locals {
       Condition = merge(local.restore_from, { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = local.restore_locks }, Null = { "dynamodb:LeadingKeys" = "false" } })
     },
     {
-      # Whether there is a marker, and never a lock: that is how it's known what was deleted.
+      # Whether there is a marker, and never a lock: that is how it's known what was deleted. A request that names nothing gets the whole row, and AWS may count the row's own id as named:
+      # Select tells it apart, which AWS sets to ALL_ATTRIBUTES then.
       Sid       = "ARestoreSeesWhichLocksWereWiped"
       Effect    = "Allow"
       Principal = { AWS = local.restore_role }
       Action    = "dynamodb:GetItem"
       Resource  = arn
-      Condition = merge(local.restore_from, { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }, Null = { "dynamodb:Attributes" = "false" } })
+      Condition = merge(local.restore_from, {
+        StringEquals                = merge(local.restore_from.StringEquals, { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" })
+        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }
+        Null                        = { "dynamodb:Attributes" = "false" }
+      })
     },
     {
       Sid       = "NoRestoreWritesOverALockInUse"

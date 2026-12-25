@@ -182,7 +182,7 @@ locals {
   serves_locks = { for names in ["lr*", "lr@PAIR@_*"] : names => [for tables in var.serves[*].lock_tables :
   { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = tables, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = names }, Null = { "dynamodb:LeadingKeys" = "false" } } }] }
   serves_wiped = [for tables in var.serves[*].lock_tables :
-  { Effect = "Allow", Action = "dynamodb:GetItem", Resource = tables, Condition = { "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }, Null = { "dynamodb:Attributes" = "false" } } }]
+  { Effect = "Allow", Action = "dynamodb:GetItem", Resource = tables, Condition = { StringEquals = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }, "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }, Null = { "dynamodb:Attributes" = "false" } } }]
   restore_actions = concat(local.trial_actions, var.serves == null ? [] : ["dynamodb:GetItem", "dynamodb:PutItem", "kms:Encrypt"])
   trial_actions   = ["kms:Decrypt", "logs:FilterLogEvents", "logs:GetLogEvents", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions"]
   restore_policy = jsonencode({

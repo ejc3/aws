@@ -106,7 +106,8 @@ class LockTableTests(unittest.TestCase):
         restore = f"arn:aws:iam::{other}:role/family-stage-key-copies-restore"
         r = render({"role_arn": restore, "vpc": vpc})
         here = {"aws:PrincipalAccount": other, "aws:SourceIdentity": "approval-example", "aws:SourceVpc": vpc}
-        fields = lambda *names: {"dynamodb:Attributes": list(names)}
+        fields = lambda *names, select="SPECIFIC_ATTRIBUTES": {"dynamodb:Attributes": list(names), "dynamodb:Select": select}
+        whole = {"dynamodb:Select": "ALL_ATTRIBUTES"}  # AWS's word for a request that names nothing, whether or not it counts the row's own id as named
         for policy, table in zip(r["tables"], TABLES):
             may = lambda action, lock, who=restore, **extra: decide(policy, who, action, resource=table, extra={**here, "dynamodb:LeadingKeys": [lock], **extra})
             outside = lambda action, who=restore, **extra: decide(r["outsiders_policy"], who, action, resource=table, extra={**here, **extra})
@@ -125,7 +126,7 @@ class LockTableTests(unittest.TestCase):
             self.assertEqual(may("dynamodb:PutItem", "l_example"), "Deny")
             self.assertEqual(outside("dynamodb:PutItem", **{"dynamodb:LeadingKeys": ["l_example"]}), "Deny")
             self.assertEqual(may("dynamodb:PutItem", "l_example", **fields("id", "wipedAt")), "Deny")
-            for given, there in ((fields("id", "wipedAt"), "Allow"), (fields("wipedAt"), "Allow"), ({}, "NoGrant"), (fields("id", "lock"), "NoGrant"), (fields("lock"), "NoGrant"), (fields("id", "wipedAt", "lock"), "NoGrant")):
+            for given, there in ((fields("id", "wipedAt"), "Allow"), (fields("wipedAt"), "Allow"), ({}, "NoGrant"), (whole, "NoGrant"), (fields("id", select="ALL_ATTRIBUTES"), "NoGrant"), ({"dynamodb:Attributes": ["id"]}, "NoGrant"), (fields("id", "lock"), "NoGrant"), (fields("lock"), "NoGrant"), (fields("id", "wipedAt", "lock"), "NoGrant")):
                 self.assertEqual(may("dynamodb:GetItem", "l_example", **given), there, given)
             for action in (*MANY, *PARTIQL):
                 self.assertEqual(may(action, "lr3_example", **fields("id", "wipedAt")), "Deny", action)
