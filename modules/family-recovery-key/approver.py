@@ -35,8 +35,13 @@ CLOCKS = 60  # seconds that two of AWS's clocks may be apart
 # What a program's task definition has to be, field for field: the same image registered with another command or
 # environment is another program. These are what modules/family-restore-tasks registers; a change there is a change here.
 EXECUTION_ROLE = {"stage": "family-stage-restore-execution", "production": "family-prod-restore-execution"}
-ENVIRONMENT_NAME = {"stage": "staging", "production": "production"}
-COMMANDS = {"runner": ["serve"]}
+ENVIRONMENT_NAME = {"stage": "staging", "production": "production", "rehearsal": "rehearsal"}
+COMMANDS = {"runner": ["serve"], "rehearsal": ["serve"]}
+
+
+def environment_of(program, settings):
+    """What a program restores: this function's own environment, but for the rehearsal's program, which knows no other than its own."""
+    return "rehearsal" if program == "rehearsal" else settings["environment"]
 # what AWS says of a definition besides what it runs; any field not named here or below is refused
 OF_A_DEFINITION = frozenset((
     "taskDefinitionArn", "family", "revision", "status", "requiresAttributes", "compatibilities", "requiresCompatibilities",
@@ -103,7 +108,7 @@ def definition_is(registered, program, settings, digest, role):
     expected = {
         "name": "restore", "essential": True, "command": COMMANDS.get(program), "cpu": 0,
         "linuxParameters": {"initProcessEnabled": True}, "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
-        "environment": [{"name": "RESTORE_ENVIRONMENT", "value": ENVIRONMENT_NAME[settings["environment"]]}]}
+        "environment": [{"name": "RESTORE_ENVIRONMENT", "value": ENVIRONMENT_NAME[environment_of(program, settings)]}]}
     if not str(c.get("image", "")).endswith("@" + digest):
         return "its image is not named by the accepted digest"
     for field, value in c.items():
@@ -168,8 +173,6 @@ def approve(event, settings, clients, now):
     purpose, environment, pair = event.get("purpose"), event.get("environment"), event.get("pair")
     if purpose not in PURPOSES:
         raise Refused("the purpose is practice, rehearsal, trial or restore")
-    if environment != settings["environment"]:
-        raise Refused(f"this is {settings['environment']}")
     if type(pair) is not int or not 2 <= pair <= 999999:
         raise Refused("pair is the new pair's number")
     found = clients.ecs.describe_tasks(cluster=settings["cluster"], tasks=[task]).get("tasks", [])
@@ -181,6 +184,8 @@ def approve(event, settings, clients, now):
     if not names:
         raise Refused("that task runs no restore program")
     program = names[0]
+    if environment != environment_of(program, settings):
+        raise Refused(f"this is {environment_of(program, settings)}")
     if purpose not in settings["programs"][program]["purposes"]:
         raise Refused("that program is not approved for this purpose")
     if overridden(found[0], settings["programs"][program]["containers"]):
@@ -202,12 +207,12 @@ def approve(event, settings, clients, now):
     number = int(before["number"]["N"]) + 1 if before else 1
     replaces = f" It replaces approval {number - 1}: that code no longer counts." if before else ""
     clients.publish(
-        f"Family recovery key ({environment}): approve this only if every line matches the screen.\n"
+        f"Family recovery key ({settings['environment']}): approve this only if every line matches the screen.\n"
         + (f"This program was accepted only {age} hours ago. If that wasn't you, don't type the code.\n"
            if age < WAIT // 3600 and purpose not in MADE_UP else "") +
         f"This is approval {number} for this step.{replaces}\n"
         f"The program was last accepted {age} hours ago.\n"
-        f"restore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"
+        f"environment: {environment}\nrestore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"
         f"CODE: {code}\nUse it before {datetime.fromtimestamp(now + LASTS, timezone.utc):%H:%M} UTC.")
     clients.dynamodb.put_item(TableName=settings["approvals"], Item={
         **key, "id": {"S": approval}, "number": {"N": str(number)}, "made": {"N": str(int(now))}, "purpose": {"S": purpose},

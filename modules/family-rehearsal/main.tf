@@ -203,3 +203,39 @@ resource "aws_cloudwatch_log_stream" "copies" {
   name           = local.log_stream
   log_group_name = aws_cloudwatch_log_group.copies.name
 }
+
+# ------------------------------------------------------------------------------------------ the records of the restore that is tried
+resource "aws_s3_bucket" "records" {
+  count         = var.tried == null ? 0 : 1
+  provider      = aws.first
+  bucket        = local.records
+  force_destroy = true
+  tags          = local.tags
+}
+
+resource "aws_s3_bucket_versioning" "records" {
+  count    = var.tried == null ? 0 : 1
+  provider = aws.first
+  bucket   = aws_s3_bucket.records[0].id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "records" {
+  count                   = var.tried == null ? 0 : 1
+  provider                = aws.first
+  bucket                  = aws_s3_bucket.records[0].id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_policy" "records" {
+  count      = var.tried == null ? 0 : 1
+  provider   = aws.first
+  bucket     = aws_s3_bucket.records[0].id
+  policy     = local.records_policy
+  depends_on = [aws_s3_bucket_public_access_block.records]
+}

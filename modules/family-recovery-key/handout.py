@@ -180,7 +180,7 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
 
     task = described(clients, settings, arn)
     name, program = program_of(settings, task["taskDefinitionArn"], purpose)
-    if approval["program"]["S"] != name or approval["environment"]["S"] != settings["environment"]:
+    if approval["program"]["S"] != name or approval["environment"]["S"] != approver.environment_of(name, settings):
         raise Refused("the approval is for another program or environment")
     looked_at(clients, settings, task, approval, name, program)
 
@@ -210,7 +210,7 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
 
     # each made-up one has a line of its own: it must neither age a task's first real session nor hold up another's
     kind = f"{purpose}#" if purpose in approver.MADE_UP else ""
-    restore = f"restore#{kind}{settings['environment']}#{approval['restore']['S']}"
+    restore = f"restore#{kind}{approval['environment']['S']}#{approval['restore']['S']}"
     before = used(clients, settings, restore)
     if before and before["task"]["S"] != arn and int(before["ends"]["N"]) > now:
         raise Refused(f"another task of this restore holds a session: stop it first ({before['task']['S']})")
@@ -227,7 +227,7 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
         raise Refused("the organization's rules do not hold: the change they refuse went through")
     # told before anything is written: a use that nobody hears of doesn't happen
     clients.publish(f"Family recovery key ({settings['environment']}): the session is being handed out.\n"
-                    f"restore: {approval['restore']['S']}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}")
+                    f"environment: {approval['environment']['S']}\nrestore: {approval['restore']['S']}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}")
     write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end)
     name_ = f"approval-{number}"
     role = settings["practice_role"] if purpose in approver.MADE_UP else settings["role"]

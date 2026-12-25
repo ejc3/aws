@@ -38,10 +38,11 @@ locals {
   secret_arn  = "arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:${local.secret_name}-*"
 
   # The one task that may ask for a session, and where it runs (modules/family-restore-tasks).
-  runner_role_arn = "arn:aws:iam::${var.account_id}:role/${var.restores.runner.role}"
-  cluster_arn     = "arn:aws:ecs:${var.region}:${var.account_id}:cluster/${var.restores.cluster}"
-  cluster_tasks   = "arn:aws:ecs:${var.region}:${var.account_id}:task/${var.restores.cluster}/*"
-  topic_arn       = "arn:aws:sns:${var.region}:${var.account_id}:${var.restores.topic}"
+  runner_role_arn    = "arn:aws:iam::${var.account_id}:role/${var.restores.runner.role}"
+  rehearsal_role_arn = var.rehearsal == null ? null : "arn:aws:iam::${var.account_id}:role/${var.rehearsal.runner.role}"
+  cluster_arn        = "arn:aws:ecs:${var.region}:${var.account_id}:cluster/${var.restores.cluster}"
+  cluster_tasks      = "arn:aws:ecs:${var.region}:${var.account_id}:task/${var.restores.cluster}/*"
+  topic_arn          = "arn:aws:sns:${var.region}:${var.account_id}:${var.restores.topic}"
 
   # The longest that AWS lets a key wait for its end. It is the time to call it off, not 30 days more of use.
   end_waits_days = 30
@@ -190,27 +191,28 @@ locals {
   practice_bucket     = "${local.prefix}-practice-${var.account_id}"
   practice_bucket_arn = "arn:aws:s3:::${local.practice_bucket}"
   practice_actions    = ["kms:Decrypt", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions"]
-  practice_opens      = { Effect = "Allow", Action = "kms:Decrypt", Resource = local.practice_key_arn }
   practice_allows = [
     { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.practice_bucket_arn },
     { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.practice_bucket_arn}/copies/*" },
-    local.practice_opens,
+    { Effect = "Allow", Action = "kms:Decrypt", Resource = local.practice_key_arn },
   ]
-  # A whole restore, tried on a key service of its own (dolphin-labs docs/family/KEY-RESTORE.md, "The rehearsal on staging"): that service's copies and its minute's lines, sealed to the
-  # practice key, and its locks and its wrapping key. Nothing of any other. It writes, so it's a purpose of its own, and there is none while var.rehearsal is null. A real restore
+  # A whole restore, tried on a key service of its own (dolphin-labs docs/family/KEY-RESTORE.md, "The rehearsal on staging"): that service's copies with the
+  # key they are sealed to, its minute's lines, its locks and its wrapping key. Nothing of any other. It writes, so it's a purpose of its own, and there is none while var.rehearsal is null. A real restore
   # has no such right anywhere yet: "restore" is refused until a session for it is written here.
   # IAM can't tell the first write of a lock from one over it. The program's own condition does, and every table here is made up.
   rehearsal_actions = var.rehearsal == null ? [] : ["dynamodb:GetItem", "dynamodb:PutItem", "kms:Encrypt", "logs:FilterLogEvents", "logs:GetLogEvents"]
+  rehearsal_keys    = var.rehearsal == null ? [] : [var.rehearsal.sealing_key, var.rehearsal.wrapping_key]
   rehearsal_bucket  = "arn:aws:s3:::${try(var.rehearsal.bucket, "")}"
   rehearsal_allows = [for statement in [
     { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.rehearsal_bucket },
     { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.rehearsal_bucket}/copies/*" },
     { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${try(var.rehearsal.log_group, "")}:*" },
+    { Effect = "Allow", Action = "kms:Decrypt", Resource = try(var.rehearsal.sealing_key, "") },
     { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = try(var.rehearsal.lock_tables, []) },
     {
       Effect   = "Allow"
       Action   = ["kms:Decrypt", "kms:Encrypt"]
-      Resource = try(var.rehearsal.wrapping_keys, [])
+      Resource = try(var.rehearsal.wrapping_key, "")
       # as modules/family-key-broker has it for the service itself: root keys only, and nothing else said with them
       Condition = { StringLike = { "kms:EncryptionContext:dolphin-identity" = "root/*" }, "ForAllValues:StringEquals" = { "kms:EncryptionContextKeys" = ["dolphin-identity"] } }
     },
@@ -220,9 +222,9 @@ locals {
     Statement = concat(local.practice_allows, local.rehearsal_allows, [{ Effect = "Deny", NotAction = concat(local.practice_actions, local.rehearsal_actions), Resource = "*" }],
       [for statement in [
         { Effect = "Deny", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], NotResource = try(var.rehearsal.lock_tables, []) },
-        { Effect = "Deny", Action = ["kms:Decrypt", "kms:Encrypt"], NotResource = concat([local.practice_key_arn], try(var.rehearsal.wrapping_keys, [])) },
+        { Effect = "Deny", Action = ["kms:Decrypt", "kms:Encrypt"], NotResource = concat([local.practice_key_arn], local.rehearsal_keys) },
         # A key's ARN says nothing of whose it is, so its alias has to: given another environment's by mistake, it's refused.
-        { Effect = "Deny", Action = ["kms:Decrypt", "kms:Encrypt"], Resource = try(var.rehearsal.wrapping_keys, []), Condition = { "ForAllValues:StringNotLike" = { "kms:ResourceAliases" = "alias/${var.name}-rehearsal-*" } } },
+        { Effect = "Deny", Action = ["kms:Decrypt", "kms:Encrypt"], Resource = local.rehearsal_keys, Condition = { "ForAllValues:StringNotLike" = { "kms:ResourceAliases" = "alias/${var.name}-rehearsal-*" } } },
     ] : statement if var.rehearsal != null])
   })
   practice_key_policy = jsonencode({
@@ -247,7 +249,7 @@ locals {
     { Effect = "Deny", Action = "*", Resource = "*", Condition = { StringNotEquals = { "aws:SourceVpc" = var.restores.vpc } } },
   ]
   sessions = merge(var.rehearsal == null ? {} : {
-    rehearsal = jsonencode({ Version = "2012-10-17", Statement = concat([local.practice_opens], local.rehearsal_allows, local.session_ends) })
+    rehearsal = jsonencode({ Version = "2012-10-17", Statement = concat(local.rehearsal_allows, local.session_ends) })
     }, {
     practice = jsonencode({ Version = "2012-10-17", Statement = concat(local.practice_allows, local.session_ends) })
     trial = jsonencode({
@@ -456,7 +458,7 @@ locals {
         Effect    = "Deny"
         Action    = "lambda:Invoke*"
         Resource  = "${local.function_arn.handout}*"
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.runner_role_arn } }
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = compact([local.runner_role_arn, local.rehearsal_role_arn]) } }
       },
       {
         # The topic calls it, and AWS's own services aren't bound by a rule like this one. Whoever else could, would write to the owner's phone in

@@ -39,3 +39,13 @@ variable "sign_in" {
   default     = true
   description = "Whether the directory can sign in: its provider and its three roles. False first when the rehearsal ends, before its address goes."
 }
+
+variable "tried" {
+  type        = object({ restorer_role = string, task_role = string })
+  default     = null
+  description = "By name, the role whose sessions restore here, and the role of the task that does. Null: the directory is only being filled, nobody opens a copy, and there is no place for a restore's records."
+  validation {
+    condition     = var.tried == null ? true : var.tried.restorer_role == "${var.name}-recovery-practice" && var.tried.task_role == "${var.name}-restore-rehearsal"
+    error_message = "Only the role that opens made-up things, and the rehearsal's own task."
+  }
+}

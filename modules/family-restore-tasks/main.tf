@@ -37,7 +37,7 @@ variable "region" {
 }
 
 variable "images" {
-  type        = object({ keys = optional(string), database = optional(string) })
+  type        = object({ keys = optional(string), database = optional(string), rehearsal = optional(string) })
   default     = {}
   description = "Each task's image by its digest, once it is built; a task without one has no definition. A tag could be moved after it was read."
   validation {
@@ -89,6 +89,16 @@ variable "erasure_table" {
   description = "In the backup account: the erasure ledger's table, which the database's restore reads."
 }
 
+variable "rehearsal" {
+  type        = object({ records_bucket = string })
+  default     = null
+  description = "While a whole restore is tried on a key directory of its own (modules/family-rehearsal): a task of its own for it, with its records in that rehearsal's bucket. It has no right to anything of a real restore, nor has a real restore's task to anything of this."
+  validation {
+    condition     = var.rehearsal == null ? true : var.name == "family-stage" && var.rehearsal.records_bucket == "${var.name}-rehearsal-records-${var.account_id}"
+    error_message = "A rehearsal runs on staging, with the records' bucket that says so."
+  }
+}
+
 variable "weekly_test" {
   type        = bool
   default     = false
@@ -97,12 +107,15 @@ variable "weekly_test" {
 
 locals {
   here  = "${var.region}:${var.account_id}"
-  tasks = { keys = "${var.name}-restore-keys", database = "${var.name}-restore-database" }
+  tasks = merge({ keys = "${var.name}-restore-keys", database = "${var.name}-restore-database" }, { for name in ["rehearsal"] : name => "${var.name}-restore-rehearsal" if var.rehearsal != null })
   role  = "arn:aws:iam::${var.account_id}:role/"
   # the task definitions by family, with and without a revision
   definitions = flatten([for f in values(local.tasks) : [for end in ["", ":*"] : "arn:aws:ecs:${local.here}:task-definition/${f}${end}"]])
   records     = "arn:aws:s3:::${var.records_bucket}"
-  environment = { "family-stage" = "staging", "family-prod" = "production", "family-practice" = "practice" }[var.name]
+  # each task's own records, and what its program is told that it restores
+  records_of     = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "arn:aws:s3:::${var.rehearsal.records_bucket}" : local.records }
+  environment_of = { for kind in keys(local.tasks) : kind => kind == "rehearsal" ? "rehearsal" : local.environment }
+  environment    = { "family-stage" = "staging", "family-prod" = "production", "family-practice" = "practice" }[var.name]
 }
 
 resource "aws_ecs_cluster" "restores" {
@@ -219,17 +232,17 @@ resource "aws_iam_role_policy" "task" {
           Sid      = "AddAndReadTheRecord"
           Effect   = "Allow"
           Action   = ["s3:GetObject", "s3:PutObject"]
-          Resource = "${local.records}/restore-reports/*"
+          Resource = "${local.records_of[each.key]}/restore-reports/*"
         },
         {
           Sid       = "ListTheRecord"
           Effect    = "Allow"
           Action    = "s3:ListBucket"
-          Resource  = local.records
+          Resource  = local.records_of[each.key]
           Condition = { StringLike = { "s3:prefix" = "restore-reports/*" } }
         },
       ],
-      [for statement in [{ Sid = "AskForTheSession", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = var.handout_function_arn }] : statement if each.key == "keys"],
+      [for statement in [{ Sid = "AskForTheSession", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = var.handout_function_arn }] : statement if contains(["keys", "rehearsal"], each.key)],
       # the replay reads which accounts and households were erased; nobody may change an entry
       [for statement in [{ Sid = "ReadTheErasureLedger", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan"], Resource = "arn:aws:dynamodb:${local.here}:table/${var.erasure_table}" }] : statement if each.key == "database" && var.erasure_table != ""],
     )
@@ -266,6 +279,7 @@ resource "aws_ecr_repository" "restore" {
   for_each             = local.tasks
   name                 = each.value
   image_tag_mutability = "IMMUTABLE"
+  force_delete         = each.key == "rehearsal" # it goes with its images
   image_scanning_configuration {
     scan_on_push = true
   }
@@ -293,7 +307,7 @@ resource "aws_ecs_task_definition" "restore" {
     linuxParameters = { initProcessEnabled = true }
     ulimits         = [{ name = "core", softLimit = 0, hardLimit = 0 }] # no core file: keys are in memory
     # the one setting the program reads; modules/family-recovery-key refuses a definition with any other
-    environment = [{ name = "RESTORE_ENVIRONMENT", value = local.environment }]
+    environment = [{ name = "RESTORE_ENVIRONMENT", value = local.environment_of[each.key] }]
   }])
 }
 

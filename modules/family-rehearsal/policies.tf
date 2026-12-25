@@ -8,6 +8,12 @@ locals {
   provider_arn = "arn:aws:iam::${var.account_id}:oidc-provider/${local.issuer}"
   role_arns    = { for r in ["key-broker", "key-locks", "copier"] : r => "arn:aws:iam::${var.account_id}:role/${local.prefix}-${r}" }
 
+  # The restore of the rehearsal, while it's being tried: it opens the copies, and writes locks and wrapped keys as the directory does.
+  restorers = var.tried == null ? [] : ["arn:aws:iam::${var.account_id}:role/${var.tried.restorer_role}"]
+
+  records     = "${local.prefix}-records-${var.account_id}"
+  records_arn = "arn:aws:s3:::${local.records}"
+
   table_name = "${local.prefix}-key-locks"
   table_arns = [for r in [var.regions.first, var.regions.second] : "arn:aws:dynamodb:${r}:${var.account_id}:table/${local.table_name}"]
   bucket     = "${local.prefix}-copies-${var.account_id}"
@@ -73,12 +79,13 @@ locals {
   key_read_actions = ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:GetPublicKey", "kms:ListKeyPolicies", "kms:ListKeyRotations", "kms:ListResourceTags"]
   key_uses = {
     wrap = {
+      roles     = concat([local.role_arns.key-broker], local.restorers)
       actions   = ["kms:Decrypt", "kms:Encrypt"]
       condition = { StringLike = { "kms:EncryptionContext:dolphin-identity" = "root/*" }, "ForAllValues:StringEquals" = { "kms:EncryptionContextKeys" = ["dolphin-identity"] } }
     }
-    find = { actions = ["kms:GenerateMac"], condition = { StringEquals = { "kms:MacAlgorithm" = "HMAC_SHA_256" } } }
-    # The copies are sealed with its public half, which needs no right. Nobody opens one until the restore's rights are written.
-    seal = null
+    find = { roles = [local.role_arns.key-broker], actions = ["kms:GenerateMac"], condition = { StringEquals = { "kms:MacAlgorithm" = "HMAC_SHA_256" } } }
+    # The copies are sealed with its public half, which needs no right. Nobody opens one but the restore that is tried.
+    seal = { roles = local.restorers, actions = ["kms:Decrypt"], condition = { StringEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" } } }
   }
   key_policies = { for key, statements in local.key_statements : key => jsonencode({
     Version   = "2012-10-17"
@@ -87,13 +94,13 @@ locals {
   key_statements = { for key, use in local.key_uses : key => concat(
     [{ Sid = "Administer", Effect = "Allow", Principal = { AWS = var.admin_role_arn }, Action = concat(local.key_read_actions, local.key_admin_actions), Resource = "*" }],
     [for u in [use] : {
-      Sid       = "TheDirectoryUsesIt"
+      Sid       = "ItsOwnRolesUseIt"
       Effect    = "Allow"
       Principal = { AWS = "arn:aws:iam::${var.account_id}:root" }
       Action    = u.actions
       Resource  = "*"
-      Condition = merge(u.condition, { ArnEquals = { "aws:PrincipalArn" = local.role_arns.key-broker } })
-    } if u != null],
+      Condition = merge(u.condition, { ArnEquals = { "aws:PrincipalArn" = u.roles } })
+    } if length(u.roles) > 0],
     [
       {
         Sid       = "NobodyElseUsesIt"
@@ -101,7 +108,7 @@ locals {
         Principal = "*"
         Action    = ["kms:Decrypt", "kms:DeriveSharedSecret", "kms:Encrypt", "kms:GenerateDataKey*", "kms:GenerateMac", "kms:ReEncrypt*", "kms:Sign", "kms:VerifyMac"]
         Resource  = "*"
-        Condition = use == null ? null : { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.key-broker } }
+        Condition = length(use.roles) == 0 ? null : { ArnNotEquals = { "aws:PrincipalArn" = use.roles } }
       },
       {
         Sid       = "NobodyElseAdministersIt"
@@ -126,7 +133,7 @@ locals {
         Principal = "*"
         Action    = ["dynamodb:GetItem", "dynamodb:PutItem"]
         Resource  = arn
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.key-locks } }
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([local.role_arns.key-locks], local.restorers) } }
       },
       {
         Sid       = "OneItemAtATimeAndNoHistory"
@@ -160,9 +167,35 @@ locals {
         Principal = "*"
         Action    = "s3:*"
         Resource  = [local.bucket_arn, "${local.bucket_arn}/*"]
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = [var.admin_role_arn, local.role_arns.copier] } }
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([var.admin_role_arn, local.role_arns.copier], local.restorers) } }
       },
       { Sid = "EncryptedOnTheWay", Effect = "Deny", Principal = "*", Action = "s3:*", Resource = [local.bucket_arn, "${local.bucket_arn}/*"], Condition = { Bool = { "aws:SecureTransport" = "false" } } },
+    ]
+  })
+
+  # ---------------------------------------------------------------- the records of a restore that is tried
+  # Each is written once, as a real restore's are (modules/family-restore-tasks). Without their lock: these go with the rest.
+  records_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "NobodyElseAtAll"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [local.records_arn, "${local.records_arn}/*"]
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([var.admin_role_arn], [for tried in [var.tried] : "arn:aws:iam::${var.account_id}:role/${tried.task_role}" if tried != null]) } }
+      },
+      { Sid = "EncryptedOnTheWay", Effect = "Deny", Principal = "*", Action = "s3:*", Resource = [local.records_arn, "${local.records_arn}/*"], Condition = { Bool = { "aws:SecureTransport" = "false" } } },
+      { Sid = "NoLineIsWrittenOver", Effect = "Deny", Principal = "*", Action = "s3:PutObject", Resource = "${local.records_arn}/restore-reports/*", Condition = { Null = { "s3:if-none-match" = "true" } } },
+      {
+        Sid       = "TakenAwayOnlyWithTheRest"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutLifecycleConfiguration"]
+        Resource  = [local.records_arn, "${local.records_arn}/*"]
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
+      },
     ]
   })
 }

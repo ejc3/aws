@@ -23,3 +23,8 @@ output "rehearsal" {
     }
   }
 }
+
+# What modules/family-recovery-key takes as `rehearsal`, but for the task.
+output "restored" {
+  value = { bucket = local.bucket, log_group = local.log_group, lock_tables = local.table_arns, sealing_key = local.key_arns.seal, wrapping_key = local.key_arns.wrap }
+}
