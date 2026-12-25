@@ -29,7 +29,7 @@ DAILY = datetime.datetime(2027, 1, 30, 16, 5, tzinfo=UTC)
 OTHER_HOUR = DAILY.replace(hour=3)
 SITE = {"name": "staging", "job": True, "role": "example-role", "log": "/example/log", "alarms": ["x-not-answering", "x-unwell"]}
 MAILS = {"MailsOn": 1, "MailsNoContact": 0, "MailsLate": 0}
-WELL = {"EndingWaiting": 0, "EndingRunSeconds": 60, "EndingBroken": 0, "EndingStopped": 0, "EndingLate": 0, **MAILS}
+WELL = {"EndingWaiting": 0, "EndingRunSeconds": 60, "EndingBroken": 0, "EndingStopped": 0, "EndingLate": 0, "EndingUnreachedGone": 0, **MAILS}
 UNKNOWN = "How many cases wait isn't known, and that doesn't mean none."
 
 
@@ -209,7 +209,7 @@ class WaitingTests(unittest.TestCase):
     def test_a_missing_number_is_never_none(self):
         for gone, words in (("EndingWaiting", "How many cases wait for a person isn't known"), ("EndingRunSeconds", "still runs isn't known"), ("EndingBroken", "that was promised isn't known"),
                             ("EndingStopped", "has stopped isn't known"), ("EndingLate", "overdue for deletion isn't known"), ("MailsLate", "mails go out isn't known"), ("MailsNoContact", "held back isn't known"),
-                            ("MailsOn", "are switched on isn't known")):
+                            ("MailsOn", "are switched on isn't known"), ("EndingUnreachedGone", "without its owner hearing of it isn't known")):
             for given in ({}, {gone: (0, 16)}, {gone: (0, 600)}):  # it never came, stopped just now, or long ago
                 for job in (True, False):  # also before the job is expected: some of its numbers without the others are a fault
                     with self.subTest(gone=gone, given=given, job=job):
@@ -223,10 +223,16 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual(run(there=off, sites=({**SITE, "job": False},)), ([], True))
         said = run(there=off)[0][0][1]  # the job has to be on there
         self.assertIn("still runs isn't known", said)
-        self.assertNotIn("mails", said)
-        job = {k: v for k, v in WELL.items() if k not in MAILS}
-        self.assertEqual(run({**job, "MailsOn": 0})[0], [], "the mails are off, so nothing is said of them")
+        self.assertIn("The directory's mails are switched off", said)
+        job = {k: v for k, v in WELL.items() if k not in MAILS and k != "EndingUnreachedGone"}
+        said = run({**job, "MailsOn": 0})[0][0][1]  # an end that is carried out needs its mails
+        self.assertIn("The directory's mails are switched off, so whoever asks for a deletion hears nothing.", said)
+        self.assertNotIn("isn't known", said)
         self.assertEqual(run(MAILS, sites=({**SITE, "job": False},))[0], [], "the mails are on and the job isn't")
+        # the job runs and nobody has said that it has to
+        said = run(sites=({**SITE, "job": False},))[0][0][1]
+        self.assertIn("The job that carries out deletions runs there, and the setting that expects it is still off", said)
+        self.assertNotIn("isn't known", said)
 
     def test_a_fault_that_was_said_and_then_nothing_is_still_told(self):
         for since in (WELL, {k: v for k, v in WELL.items() if k not in MAILS} | {"MailsOn": 0}):  # also if the mails went off since

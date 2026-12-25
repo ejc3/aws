@@ -5424,8 +5424,10 @@ Switching it on, each step a reviewed change of the locals in those two files, a
    and the function may read that one log and nothing else there. It doesn't need steps 1 and 2. Run it by hand right after the apply, or
    `family-waiting-silent` speaks until its first run, and **see the test message arrive** by mail and on Telegram (the first run on schedule then shows that it can remember: `family-waiting-silent` stays OK):
    `aws lambda invoke --region us-west-1 --function-name family-waiting --cli-binary-format raw-in-base64-out --payload '{"test": true}' /dev/stdout`
+   **Before this, look at that environment's own line once:** with mails on it has to have `MailsNoContact` and `MailsLate`, or each day says that they aren't known.
    Then tell dolphin-labs: the directory's release lets nobody ask for a deletion before this has rung there.
-4. **`job`** once the job that carries out deletions is on there: from then on "off" is a fault. Before real people can delete anything.
+4. **`job`** once the job that carries out deletions is on there: from then on "off" is a fault, of the mails too, since an end that is carried out needs them. Before real people can delete anything, on production as well. While the job runs
+   and this is off, the daily message says so.
 
 **Two weeks after switching on,** compare the bill with the list prices. All of it is in this account, among other sites' numbers, so compare the days before and after in Cost Explorer: service `AmazonCloudWatch`,
 this account, the quantities of `USW1-CW:MetricMonitorUsage` (4 more a month) and `USW1-CW:AlarmMonitorUsage` (7 more). $2 a month is expected at most.

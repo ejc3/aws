@@ -102,18 +102,25 @@ def by_when(day, now):
 
 def of_the_numbers(found, now, job):
     """What the directory's numbers say: a line for the owner by what it is about, how many cases wait, and by which day. `job`: the job that carries out
-    deletions has to be on there, so that "off" is a fault as well."""
+    deletions has to be on there, and the mails with it, so that "off" is a fault as well."""
     fresh = {name: one for name, one in found.items() if now - one[0] <= RECENT}
     lines, cases, day = {}, None, decide_by(fresh)
     if LINE not in fresh:
         lines["no line"] = "The directory hasn't said for 15 minutes how its deletions and its mails stand. How many cases wait isn't known, and that doesn't mean none."
     else:
-        if job or any(name in fresh for name in OF_THE_JOB):
+        runs = any(name in fresh for name in OF_THE_JOB)
+        if job or runs:
             lines.update({f"no {name}": says for name, says in OF_THE_JOB.items() if name not in fresh})
+        if runs and not job:  # or it could be switched off later by mistake, and nobody would hear it
+            lines["not expected"] = "The job that carries out deletions runs there, and the setting that expects it is still off (job in family-outside-waiting.tf)."
         if MAILS not in fresh:
             lines[f"no {MAILS}"] = "Whether the directory's mails are switched on isn't known."
         elif fresh[MAILS][1] > 0:
             lines.update({f"no {name}": says for name, says in OF_THE_MAILS.items() if name not in fresh})
+            if runs and GONE not in fresh:
+                lines[f"no {GONE}"] = "Whether an account was deleted without its owner hearing of it isn't known."
+        elif job:
+            lines["mails off"] = "The directory's mails are switched off, so whoever asks for a deletion hears nothing."
     if WAITING in fresh:
         cases = math.ceil(fresh[WAITING][1])
         if cases > 0:
