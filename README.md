@@ -2465,6 +2465,29 @@ Secrets Manager, and that change is made before step 1. Until then another accou
 Each service token lasts a year, and the deploy token ends on the date in the file (every plan warns in its last 60 days). Replace one, or the deploy token, with `terraform apply -replace=...` (the file names the
 addresses).
 
+**Who may sign in** is a list of addresses that the owner types: `scripts/family-identity-prod-names.sh`, on a jumpbox, in the
+applied checkout, once the first release has deployed code.
+
+- **Type it in a terminal of your own,** and give the list to no program or chat.
+- **Tell the people first.** Each gets a mail from Amazon with a link to click, unless production's account has that address
+  confirmed already.
+- It asks for the whole list on one line, separated by spaces, twice, and shows neither. It takes up to 20 addresses, and
+  stores them in lower case in the Worker's secret `SIGN_IN_NAMES`. The service reads `Ann@` and `ann@` as one.
+- The list goes in first, then Amazon is asked. If it says `Amazon: N failed, run this again`, the list is in place; run it
+  again for the confirmations.
+- **Afterwards compare:** within minutes the service's `/health` says `named: N`. N is the number you typed.
+- **The first time, type your own address alone,** and make your household; whoever on the list makes one first takes the only
+  place, for good. Only then run it again with everybody's. This machine records how many were put and a salted hash of yours:
+  a list without your address is not put, and before one replaces another both counts are shown and `yes` is asked for. With no
+  record it asks for your own address. After a trial, or if your address changed: `scripts/family-identity-prod-names.sh forget`.
+- **To change the list,** run it again and type the whole new one: it replaces the old one, and those not yet confirmed are
+  asked again.
+- A running or queued release of the key service is waited for, up to 15 minutes. If GitHub doesn't answer, the script goes on
+  only when you type `put-anyway`; the list may then get lost, so look at `/health` and run it again if it does not show it.
+
+The addresses also stand in Amazon's own record of the account's calls (CloudTrail), which this way of doing it cannot avoid.
+The message about a change in the account does not name them.
+
 **What can't be undone.**
 
 - The Worker's name. Another name is another Worker, and the key does not move to it.
