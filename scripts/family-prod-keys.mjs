@@ -29,7 +29,7 @@ export const KEYS = {
     name: "FAMILY_NOTE_KEY",
     // of two runs at once, the later is refused: Secrets Manager takes a second value under one token only if it is the same
     first: "family-prod-note-key-first-value-only",
-    value: () => `family-prod-${new Date().toISOString().slice(0, 10)}:${newPair()}`,
+    value: () => `family-prod-note-${new Date().toISOString().slice(0, 10)}:${newPair()}`,
     says: (value) => {
       const [kid, , half] = value.split(":");
       return `Its public half, for FAMILY_NOTE_KEYS of production in dolphin-labs' services/identity: ${kid}:${half}`;

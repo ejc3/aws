@@ -38,7 +38,7 @@ for (const which of ["note", "token"])
     assert.deepEqual(Object.keys(held), [name]);
     const parts = held[name].split(":");
     const [seed, half] = parts.slice(-2);
-    assert.match(held[name], which === "note" ? /^family-prod-\d{4}-\d\d-\d\d:[0-9a-f]{64}:[0-9a-f]{64}$/ : /^[0-9a-f]{64}:[0-9a-f]{64}$/);
+    assert.match(held[name], which === "note" ? /^family-prod-note-\d{4}-\d\d-\d\d:[0-9a-f]{64}:[0-9a-f]{64}$/ : /^[0-9a-f]{64}:[0-9a-f]{64}$/);
     assert.equal(JSON.stringify([calls[0], args, said]).includes(seed), false);
     assert.equal(said.includes(`${parts[0]}:${half}`), which === "note");
   });
