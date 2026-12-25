@@ -2410,7 +2410,7 @@ sent to an agent or written in a message.
 ## Family production's key service
 
 `family-prod-identity.tf` prepares the first production step of Family's identity service, the Worker `family-identity`
-(dolphin-labs-hq/dolphin-labs#8192). Its switches are off and its list of paths is empty, and like that a plan shows no change. dolphin-labs
+(dolphin-labs-hq/dolphin-labs#8192). The paths that answer without a sign-in are named in the file. dolphin-labs
 releases the Worker's code. **The owner says yes to each step before it is applied.** "The same for every step", under "Family
 production: switching it on, in order", holds here too.
 
@@ -2491,10 +2491,11 @@ script says so and stores nothing), and `scripts/family-prod-directory-access.sh
 `family-web`, which has to be up. The change watch reports that second load, since it isn't a release. Both tokens last a year,
 and every plan warns in the last 60 days.
 
-**The phone app's addresses.** `family_prod_identity_app_paths` is empty. Each path named there, as `v1/app/example-name`, gets
+**The phone app's addresses.** `family_prod_identity_app_paths` names the twelve that a person needs to sign in and to have a
+household. Each path named there, as `v1/app/example-name`, gets
 an Access application of its own with no sign-in. Access also matches whatever is under a path, so name only an address with
 nothing beneath it. A path that isn't one part under `v1/app/`, or that isn't on `family_prod_identity_agreed_paths` (what the owner has
-said yes to for production, empty now), stops the plan. A caller's token passes Cloudflare's sign-in and nothing more.
+said yes to for production; its later groups open in changes of their own), stops the plan. A caller's token passes Cloudflare's sign-in and nothing more.
 
 ## Family production backup and recovery
 
