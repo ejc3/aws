@@ -2453,11 +2453,14 @@ Secrets Manager, and that change is made before step 1. Until then another accou
    `COPIES_SIGNING_KEY` (`family-prod-copies-1`) into the Worker, and a spare copies-signing key (`family-prod-copies-2`),
    for use only after a restore, into the AWS secret `family-production/identity-spare-keys`, which step 1 makes empty.
    **Keep the three public halves that it prints:** the restore program needs them. It refuses if the Worker has either
-   secret, if the spare's secret has a value, if a release is queued or running, or if it can't tell. If it stops half
-   way, or says that a release ran meanwhile, start over, **only while nothing has been signed with these keys:** delete
-   whichever of the two secrets the Worker has, run
-   `aws secretsmanager delete-secret --region us-west-1 --secret-id family-production/identity-spare-keys --force-delete-without-recovery`
-   where that secret has a value, apply again, and run the script again.
+   secret, if the spare's secret has a value, if a release is queued or running, or if it can't tell. The AWS CLI that stores
+   the spare reads no configuration or credentials file, and the script stops if its credentials don't work that way. If it
+   stops half way, or says that a release ran meanwhile, start over: `scripts/family-identity-prod-secrets.sh start-over`.
+   It takes the two secrets out of the Worker after you type `start-over family-identity`, **only while nothing has been
+   signed with these keys,** and refuses once the stage `keys` is released (the live Worker has `AWS_KMS_` settings) or if it
+   can't tell. It doesn't delete the spare: where there is one, it says the command that does. Then apply again and run the
+   script again. The spare lies in the same account as the jumpbox; if that account is lost, a new key is made after a
+   restore and the restore program built anew.
 
 Each service token lasts a year, and the deploy token ends on the date in the file (every plan warns in its last 60 days). Replace one, or the deploy token, with `terraform apply -replace=...` (the file names the
 addresses).
