@@ -2468,8 +2468,8 @@ README "Family staging's visitor key" has the order. Rules:
 `family-identity-stage.dolphin-labs.dev` is the staging identity service's only address. The Worker is dolphin-labs'
 (`deploy-family-identity.yml`). README "Family staging identity" has the order. Rules:
 
-- **Two paths are open, by name:** the federation issuer's `openid-configuration` and `jwks.json`, which AWS reads and
-  which hold public keys only. Opening any other path, or the host, is a separate reviewed change (dolphin-labs#3859): not
+- **Two documents are open, by name:** the federation issuer's `openid-configuration` and `jwks.json`, which AWS reads and
+  which hold public keys only. Beside them only the addresses of the next point. Opening any other path, or the host, is a separate reviewed change (dolphin-labs#3859): not
   before the service refuses every caller with no credential on each route itself, with a test per route.
 - **`local.family_identity_stage_people_paths` names the addresses that answer without the Access sign-in,** since a phone can't sign in
   there: six, for signing in on the iPhone (#1600). The owner agreed on 2026-12-23 (nine addresses) and 2026-12-24 (ten more, among them a household for one person and its

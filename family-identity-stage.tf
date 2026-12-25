@@ -9,12 +9,13 @@
 #     (workers-stage.tf), and a service token of its own for the deploy's check.
 #   - Two documents with no sign-in: the federation issuer's OpenID configuration and its public signing keys. AWS reads
 #     them to verify the broker's tokens (family-key-broker.tf, "The Family key broker" in AGENTS.md) and cannot sign in.
-#     They hold public keys and URLs only. No other path is open, and opening one is another reviewed change: the rest of
-#     the host waits for K2, once the service itself refuses every caller with no credential (decided 2026-12-21,
-#     dolphin-labs#3859).
+#     They hold public keys and URLs only.
+#   - The addresses that Family's iPhone app signs in with, each named by itself in `family_identity_stage_people_paths`. The
+#     service itself refuses there whoever has no sign-in or code. No other path is open, and opening one is another reviewed
+#     change (dolphin-labs#3859).
 #
-# The service is closed as well: it has no account, sign-in or key route until its own setting turns them on, so staging
-# holds nobody's data.
+# Which routes the service answers at all is a setting of its own in dolphin-labs. On staging it lets in only made-up accounts,
+# so it holds nobody's data.
 #
 # ORDER. The Worker exists first (dolphin-labs' first deploy), because a custom domain names it:
 #   1. terraform apply                                       the hostname, protected before it is routed, then the two paths
