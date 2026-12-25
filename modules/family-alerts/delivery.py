@@ -53,7 +53,7 @@ CATEGORIES = {
         ("code-not-sent", "A sign-in code could not be sent"),
         ("push-refused", "Apple is refusing notifications to people's phones"),
         ("directory-wrong", "The sign-in service can't be used. Nobody may be able to sign in or to see their household"),
-        ("keys-missing", "An encrypted household gets none of its keys, so nobody in it sees anything. The server's log says why"),
+        ("keys-missing", "An encrypted household gets no answer for one of its keys, so some or all of it can't be used. The server's log says why"),
         ("household-closed", "An encrypted household is closed, and nobody in it can use it"),
         ("several-closed", "More than one encrypted household is closed, and nobody in them can use it"),
     )},
