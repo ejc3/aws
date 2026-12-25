@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Staging's store for the copies of the keys, the key that opens them and the place for a restore, planned together exactly as they stand, with stand-ins for AWS.
+"""Staging's store for the copies of the keys, the key that opens them and the place for a restore, planned together, off as they stand and switched on, with stand-ins for AWS.
 They come in one apply, as production's do. No credentials, no call. The stand-ins are those of scripts/test-family-production-restores.py."""
 
 import importlib.util
@@ -13,6 +13,8 @@ production = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(production)
 
 PARTS = (*production.PARTS, "family-key-copies.tf", "family-restore-tasks.tf")
+# what switches staging's on
+ON = {"family-key-copies.tf": r'variable "family_key_copies_stage_enabled" \{\n  type        = bool\n  default     = ', "family-recovery-key.tf": r"    stage = \{\n      enabled   = ", "family-restore-tasks.tf": r"    stage = \{\n      enabled         = "}
 BROKER = '''output "broker" {
   value = { oidc_provider_arn = "arn:aws:iam::%s:oidc-provider/stage.example.com/aws-federation", audience = "sts.amazonaws.com", subject = "example-stage:key-broker" }
 }
@@ -45,10 +47,18 @@ class Staging(production.Together):
         (cls.here / "stand-ins/broker/main.tf").write_text(BROKER)
         for name in PARTS:
             text = (ROOT / name).read_text()
+            if not stands and name in ON:
+                text, n = re.subn(ON[name] + "false", lambda m: m[0][:-5] + "true", text, count=1)
+                assert n == 1, name
             (cls.here / name).write_text(text)
         (cls.here / "rest.tf").write_text(rest())
 
-    def test_staging_as_it_stands_is_one_plan(self):
+    def test_off_nothing_is_there(self):
+        good, says = self.plan(stands=True)
+        self.assertTrue(good, says[-3000:])
+        self.assertEqual(self.added(says), set())
+
+    def test_switched_on_it_is_one_plan(self):
         good, says = self.plan()
         self.assertTrue(good, says[-3000:])
         made = self.added(says)

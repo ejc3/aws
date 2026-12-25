@@ -243,7 +243,7 @@ there is no replica, no backup and no legal hold, and nobody lengthens a copy's 
 everyone, the administering role included. That role can still change the bucket's own rules, the length of the lock on
 new copies among them, by a reviewed apply.
 
-It is on for staging (`family_key_copies_stage_enabled`), and it is not switched off again. The owner's yes: dolphin-labs-hq/dolphin-labs#9836, question 13. Production has none yet.
+It is off for staging: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again. It comes in one apply with the recovery key and the place for a restore, below.
 
 Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days. Two sets it keeps longer, up to 20 days: the last
 whole one when no new one arrives, and the last one that was opened, until a newer one was ("Family recovery key", step 7). If it can't read which that is, it ends
@@ -290,8 +290,7 @@ way round: it spends the approval first.)
 **Practice** has a role, a key and a bucket of its own (`family-<env>-recovery-practice`), with made-up copies. It has no right to anything real, so it
 is handed out while the rules are off as well.
 
-It is on for staging, and its two rules are still off: `enabled` and `rules_on` in `family-recovery-key.tf`. The owner's yes: dolphin-labs-hq/dolphin-labs#9836, question 13. It stays: without this key the copies can't be opened.
-Production has none yet.
+It is off for staging: `enabled` and `rules_on` in `family-recovery-key.tf` are false. Once on, it stays: without this key the copies can't be opened.
 
 **What an administrator can't do any more, once the rules are on.** "Administrator" is anybody in the account that holds the copies: its
 root user, its apply role, and the role this repository applies with.
@@ -2304,12 +2303,13 @@ restores"). `family-production-restores.tf` has the settings and the order.
 | | What | Before it |
 | --- | --- | --- |
 | 1 | **The store, the key and the place:** `copies`, `place` and `prod.enabled` in `family_recovery_key`, in one change. Not the owner's sign-in. An administration machine approves and starts | step 1's alarms have arrived |
-| 2 | **The key service writes:** `family_production_copier` | its issuer answers |
-| 3 | **One copy opened by hand** ("Family recovery key"), and closed again. Or, if the image is there by then, step 5 first | everybody in it is made up |
-| 4 | **The owner's household** | one copy was opened and read, the message about the key's use has arrived, and `scripts/family-copies-look.py` says `GOOD.` |
-| 5 | **Within ten days of 4: a practice** with made-up copies, then the rules, then one copy that the service wrote, with a code from the owner's phone. That comes before the first copies end | the image; the mailbox for the codes, in the people's secret (`family_restore_codes`) with `code_mailbox` |
+| 2 | **A practice** with made-up copies, in the practice bucket and with the practice key alone ("Family recovery key", "To practise by hand"). Its programs restore them whole | nothing of anybody's is anywhere yet |
+| 3 | **The key service signs in and writes:** `family_production_copier`, with the keys that lock the data (step 11) | 2 went well, and its issuer answers |
+| 4 | **One copy that the service wrote, opened by hand** ("Family recovery key"), and closed again | everybody in the key service is made up |
+| 5 | **The owner's household** | one copy was opened and read, the message about the key's use has arrived, and `scripts/family-copies-look.py` says `GOOD.` |
+| 6 | **Within ten days of 5: the way with the code.** A practice of the hand-out, then the rules, then one copy that the service wrote, with a code from the owner's phone. That comes before the first copies end | the image; the mailbox for the codes, in the people's secret (`family_restore_codes`) with `code_mailbox` |
 
-**The plan of 1:** 153 to add. Four changes: the backup account's budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in Family's accounts learn of the new parts. **Of 2:** 3 to add.
+**The plan of 1:** 153 to add. Four changes: the backup account's budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in Family's accounts learn of the new parts. **Of 3:** 3 to add, beside step 11's.
 
 **Before anybody else's household:** everything below, with `family-test-phase.tf` back to the design. `scripts/family-recovery-key-say.py` writes what is still loose into the statement that production's release reads.
 
@@ -6606,7 +6606,7 @@ can choose the three roles for a person and do nothing else. **Off.** The order 
 
 ## Family restores: where one runs
 
-`family-restore-tasks.tf`, from `modules/family-restore-tasks`. **For staging step 1 is on, and nothing can run yet.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
+`family-restore-tasks.tf`, from `modules/family-restore-tasks`. **Off for staging.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
 Staging's first; production's will be the same in the backup account under `family-prod`.
 
 In order, each a reviewed change of the locals in that file, applied by the jumpbox:
