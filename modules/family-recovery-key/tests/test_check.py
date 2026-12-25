@@ -386,7 +386,7 @@ class CheckTests(unittest.TestCase):
     def test_the_settings_are_the_modules(self):
         main = (ROOT / "modules/family-recovery-key/main.tf").read_text()
         given = {name: set(re.findall(r"^ +([A-Z_]+)\s+= ", part, re.M)) for name, part in (
-            ("shared", re.search(r"\n  settings = \{(.*?)\n  \}", main, re.S)[1]), ("handout", re.search(r"settings = merge\(local\.settings, \{(.*?)\n      \}\)", main, re.S)[1]),
+            ("shared", re.search(r"\n  settings = \{(.*?)\n  \}", main, re.S)[1]), ("handout", re.search(r"settings = merge\(local\.settings, \{\n(.*?)\n      \}\)", main, re.S)[1]),
             ("phone", re.search(r'"phone\.py".*?settings\s+= (\{.*?\})', main, re.S)[1].replace("{", "\n ").replace(", ", "\n ")),
             ("check", re.search(r'"check\.py".*?settings = \{(.*?)\n      \}', main, re.S)[1]))}
         self.assertIn("settings = merge(local.settings, { CODE_TO = length(var.people) > 0 && !var.code_by_message", main)
