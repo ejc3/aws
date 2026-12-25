@@ -141,6 +141,8 @@ jobs:
         run: python3 -S -B scripts/test-family-staging-alerts.py
       - name: "Family production's alarms: no plan needs a private value, and the bot's secret is filled without anybody seeing it (scripts/family-alerts-secret.sh)"
         run: python3 -S -B scripts/test-family-alerts-secret.py
+      - name: "Family production changed at Cloudflare outside a release is told: off by default, only a release's own calls left out, a run that could not look is an alarm (family-prod-change-watch.tf)"
+        run: python3 -S -B scripts/test-family-prod-change-watch.py
       - name: "Family staging identity: all of its hostname behind Access but the two federation documents AWS reads, and a signing key made once and never shown (family-identity-stage.tf)"
         run: |
           python3 -S -B scripts/test-family-identity-stage.py
@@ -584,7 +586,7 @@ jobs:
           fixture=scripts/fixtures/fcvm-coordinator-log-lines.txt
           revision=$(head -n 1 "$fixture")
           for file in cert.rs hosts.rs mod.rs store.rs text_check.rs; do
-            curl -fsS --retry 2 --max-time 15 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
+            curl -fsS --retry 6 --retry-all-errors --retry-max-time 150 --max-time 20 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
               awk -v file="$file" '{ print file ":" NR ":" $0 }'
           done | grep -Fxf "$fixture" | diff -u <(tail -n +2 "$fixture") -
 
@@ -594,7 +596,7 @@ jobs:
           fixture=scripts/fixtures/fcvm-coordinator-prod-log-lines.txt
           revision=$(head -n 1 "$fixture")
           for file in agents.rs cert.rs hosts.rs live.rs mod.rs store.rs text_check.rs turnstile.rs; do
-            curl -fsS --retry 2 --max-time 15 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
+            curl -fsS --retry 6 --retry-all-errors --retry-max-time 150 --max-time 20 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
               awk -v file="$file" '{ print file ":" NR ":" $0 }'
           done | grep -Fxf "$fixture" | diff -u <(tail -n +2 "$fixture") -
 

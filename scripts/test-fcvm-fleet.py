@@ -1405,11 +1405,39 @@ class PublishedPortsTests(unittest.TestCase):
     """The copy of ejc3/fcvm's port declaration is the one on its main: a mode or a count fcvm changes there reaches the
     security group only through this file, so a stale copy fails here rather than dropping viewers."""
 
-    def test_the_copy_is_fcvm_mains(self):
+    @staticmethod
+    def fetched(url):
+        """GitHub answers 503 for a minute or so now and then ("Backend.max_conn reached"), which says nothing of the copy: asked
+        again for about two minutes, as the workflow's own downloads are. Any other refusal, and a server that stays away, fail."""
+        import time
+        import urllib.error
         import urllib.request
-        url = "https://raw.githubusercontent.com/ejc3/fcvm/main/fleet/published-ports.json"
-        with urllib.request.urlopen(url, timeout=30) as response:
-            upstream = response.read()
+        for wait in (1, 2, 4, 8, 16, 32, 64, None):
+            try:
+                with urllib.request.urlopen(url, timeout=20) as response:
+                    return response.read()
+            except urllib.error.URLError as e:  # an HTTPError is one too
+                if wait is None or getattr(e, "code", 500) < 500:
+                    raise
+            time.sleep(wait)
+
+    def test_a_server_that_is_busy_is_asked_again_and_any_other_refusal_fails_at_once(self):
+        import io
+        import urllib.error
+        from unittest import mock
+        def refused(code):
+            return urllib.error.HTTPError("https://example.com", code, "no", {}, io.BytesIO())
+        for answers, slept in (([refused(503), refused(502), io.BytesIO(b"it")], [1, 2]), ([refused(404)], []), ([refused(503)] * 8, [1, 2, 4, 8, 16, 32, 64])):
+            with mock.patch("urllib.request.urlopen", side_effect=answers), mock.patch("time.sleep") as sleep:
+                if isinstance(answers[-1], io.BytesIO):
+                    self.assertEqual(self.fetched("https://example.com"), b"it")
+                else:
+                    with self.assertRaises(urllib.error.HTTPError):
+                        self.fetched("https://example.com")
+                self.assertEqual([c.args[0] for c in sleep.call_args_list], slept)
+
+    def test_the_copy_is_fcvm_mains(self):
+        upstream = self.fetched("https://raw.githubusercontent.com/ejc3/fcvm/main/fleet/published-ports.json")
         self.assertEqual((ROOT / "fcvm-fleet-published-ports.json").read_bytes(), upstream,
                          "fcvm-fleet-published-ports.json differs from ejc3/fcvm main's fleet/published-ports.json: copy it")
 
