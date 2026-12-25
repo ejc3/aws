@@ -24,7 +24,8 @@ class HandOutTests(unittest.TestCase):
         asked, = self.account.assumed
         self.assertEqual((asked["RoleArn"], asked["DurationSeconds"]), (SETTINGS["role"], 3600))
         self.assertRegex(asked["SourceIdentity"], r"^approval-[0-9a-f]{32}$")
-        self.assertEqual(asked["RoleSessionName"], asked["SourceIdentity"])
+        self.assertRegex(asked["SourceIdentity"], r"^approval-[0-9a-f]{32}$")
+        self.assertRegex(asked["RoleSessionName"], r"^restore-[A-Za-z0-9_-]{1,40}$")  # AWS takes 64 characters of these
         self.assertIn('"2027-01-05T13:00:00Z"', asked["Policy"])
         self.assertIn("being handed out", self.account.messages[-1])
 

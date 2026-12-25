@@ -219,6 +219,16 @@ class KeyCopiesTests(unittest.TestCase):
         for action in ("kms:Decrypt", "sts:AssumeRole", "cloudwatch:PutMetricData", "s3:PutBucketPolicy"):
             self.assertEqual(decide(mine, WATCH, action, resource="*"), "Deny", action)
 
+    def test_both_read_which_set_was_opened_and_neither_says_it(self):
+        there = f"arn:aws:ssm:us-west-1:{ACCOUNT}:parameter/family/family-stage-recovery/"
+        for name, who in (("purge", PURGE), ("watch", WATCH)):
+            mine = self.r["functions"][name]
+            self.assertEqual(decide(mine, who, "ssm:GetParameter", resource=there + "opened-set"), "Allow")
+            for other in ("rules", "ready", "opened-set/x"):
+                self.assertEqual(decide(mine, who, "ssm:GetParameter", resource=there + other), "NoGrant")
+            for action in ("ssm:PutParameter", "ssm:DeleteParameter", "ssm:GetParameters", "ssm:GetParameterHistory"):
+                self.assertEqual(decide(mine, who, action, resource=there + "opened-set"), "Deny", action)
+
     def test_only_lambda_takes_their_roles_and_only_s3_writes_the_inventory(self):
         trust, lists = self.r["function_trust"], f"arn:aws:s3:::family-stage-key-copies-inventory-{ACCOUNT}/x"
         self.assertEqual(decide(trust, "lambda.amazonaws.com", "sts:AssumeRole"), "Allow")

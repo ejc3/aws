@@ -27,6 +27,8 @@ DELETION_LATE = timedelta(hours=1)
 # S3 counts lifecycle days to the next midnight, twice here (the object, then the version behind its marker), and comes some
 # time after: a rule of 21 days that works ends a version when it is 23 to 24 days old, or somewhat older.
 LIFECYCLE_LATE = 28 * DAY
+# the purge comes four times a day, so one that a newer opening let go of may stay that long
+LET_GO = DAY
 LOCKED = 10 * DAY
 INVENTORY_OLD = 3 * DAY
 
@@ -82,6 +84,35 @@ def newest_sets(objects, at):
     return sets
 
 
+def named_sets(ssm, record, now):
+    """The sets that somebody opened, by the record of it, each with when a newer one took its place, or None: at most one of each generation that
+    still stands. And those that were let go of since: S3's list may be some days old, and then it's judged by what stood when it was made."""
+    try:
+        said = json.loads(ssm.get_parameter(Name=record)["Parameter"]["Value"])
+        if said["v"] != 1 or due_time(re.sub("[-:]", "", said["at"])) > now + timedelta(minutes=1):
+            return []
+        named = [(name, None) for generation, name in said["sets"].items() if is_known(name) and name.split("/")[1:3] == [generation, "set"]]
+        gone = [(name, due_time(re.sub("[-:]", "", at))) for name, at in said["before"] if is_known(name)]
+        return named + [(name, at) for name, at in gone if timedelta(0) <= now - at <= LET_GO + INVENTORY_OLD]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
+    except Exception as error:
+        if getattr(error, "response", {}).get("Error", {}).get("Code") == "ParameterNotFound":
+            return []
+        raise CannotTell(f"which set was opened last could not be read ({type(error).__name__})")
+
+
+def in_force(names, at):
+    """The opened sets that the purge still kept at a moment: for a day longer than they stood, which is its time to end them."""
+    return {name for name, gone in names if gone is None or at - gone <= LET_GO}
+
+
+def opened_ones(objects, names):
+    """Of those the ones that are there: generation, date, first number, own part."""
+    return [(name.split("/")[1], date, *(name.split("/")[3].split("-")[i] for i in (0, 2))) for name, _, date, marker in objects
+            if not marker and name in names and name.startswith("copies/") and name.split("/")[2] == "set" and is_known(name)]
+
+
 def still_serving(objects):
     """The purge leaves the newest `serves` of a generation as long as that has a whole set: it holds no key."""
     sets, newest = newest_sets(objects, max((o[2] for o in objects), default=None)), {}
@@ -92,22 +123,26 @@ def still_serving(objects):
     return {version for _, version in newest.values()}
 
 
-def kept_on_purpose(name, own_date, sets, at):
+def kept_on_purpose(name, own_date, sets, at, opened=()):
     parts = name.split("/")
-    if not is_known(name) or parts[0] != "copies" or parts[1] not in sets:
+    if not is_known(name) or parts[0] != "copies" or at - own_date > AT_MOST:
         return False
-    date, first, own = sets[parts[1]]
-    if not STOPPED < at - date <= KEPT_UNTIL or at - own_date > AT_MOST:
-        return False
+    reasons = [(first, own) for generation, date, first, own in opened if generation == parts[1] and at - date <= KEPT_UNTIL]
+    if parts[1] in sets and STOPPED < at - sets[parts[1]][0] <= KEPT_UNTIL:
+        reasons.append(sets[parts[1]][1:])
+    return any(goes_on_from(parts, first, own) for first, own in reasons)
+
+
+def goes_on_from(parts, first, own):
     if parts[2] == "entry":
         return parts[3].split("-")[1] > first
     return parts[2] == "serves" or (parts[2] == "part" and parts[3].endswith("-" + own)) or (parts[2] == "set" and parts[3].endswith("-" + own))
 
 
-def overdue(objects, now):
+def overdue(objects, now, names=()):
     """How many versions and markers should be gone. A new set lets go of an old one, and the purge then has a day for it."""
     reasons = [(newest_sets(known(objects), at), at) for at in (now, now - DAY)]
-    serving, count = still_serving(known(objects)), 0
+    serving, opened, count = still_serving(known(objects)), opened_ones(objects, in_force(names, now)), 0
     for name, version, date, marker in objects:
         if name.startswith("canary/") or version in serving:
             continue
@@ -115,7 +150,7 @@ def overdue(objects, now):
         if name.startswith("deletions/"):
             count += age >= RECORD_OVERDUE
         elif age >= COPY_OVERDUE:
-            count += marker or not any(kept_on_purpose(name, date, sets, at) for sets, at in reasons)
+            count += marker or not any(kept_on_purpose(name, date, sets, at, opened) for sets, at in reasons)
     return count
 
 
@@ -166,28 +201,32 @@ def inventory(s3, bucket, source, now):
     return objects, made
 
 
-def compare(seen, s3, bucket, inventory_bucket, now):
+def compare(seen, s3, bucket, inventory_bucket, now, names=()):
     """How many copies are overdue by S3's own list, once it is sure that this listing lacks nothing."""
     counted, made = inventory(s3, inventory_bucket, bucket, now)
     # Nobody can delete a locked version. One that S3 counted and this didn't see means that this doesn't see everything.
     ids = {version for _, version, _, _ in seen}
     if any(not marker and now - date < LOCKED and version not in ids for _, version, date, marker in counted):
         raise CannotTell("S3's inventory has a locked copy that this listing lacks")
-    return overdue(counted, made)
+    return overdue(counted, made, names)
 
 
-def watch(s3, bucket, inventory_bucket, now):
-    """What it can tell, and what it can't."""
-    seen, problems, counted = listing(s3, bucket), [], 0
+def watch(s3, bucket, inventory_bucket, now, read=lambda: ()):
+    """What it can tell, and what it can't. read: gives the names of the sets that were opened."""
+    seen, problems, counted, names = listing(s3, bucket), [], 0, ()
+    try:
+        names = read()
+    except CannotTell as error:
+        problems.append(str(error))
     clear = known(seen)
     if len(clear) < len(seen):
         problems.append(f"{len(seen) - len(clear)} objects have a name this doesn't know")
     try:
-        counted = compare(seen, s3, bucket, inventory_bucket, now)
+        counted = compare(seen, s3, bucket, inventory_bucket, now, names)
     except Exception as error:
         problems.append(str(error) if isinstance(error, CannotTell) else f"S3's inventory could not be read ({type(error).__name__})")
     return {
-        "OverdueCopies": max(overdue(seen, now), counted),  # either list is enough, each judged at its own moment
+        "OverdueCopies": max(overdue(seen, now, names), counted),  # either list is enough, each judged at its own moment
         "LateDeletions": late_deletions(clear, now),
         "LifecycleLate": sum(name.startswith("canary/") and now - date >= LIFECYCLE_LATE for name, _, date, _ in seen),
         "NewestSetHours": restorable_hours(clear, now),
@@ -215,7 +254,7 @@ def handler(event, context):
     import boto3
 
     s3, now, bucket = boto3.client("s3"), datetime.now(timezone.utc), os.environ["BUCKET"]
-    numbers, problems = watch(s3, bucket, os.environ["INVENTORY_BUCKET"], now)
+    numbers, problems = watch(s3, bucket, os.environ["INVENTORY_BUCKET"], now, lambda: named_sets(boto3.client("ssm"), os.environ["OPENED"], now))
     report(os.environ["ENVIRONMENT"], now, numbers)
     leave_todays_object(s3, bucket, now)
     if problems:

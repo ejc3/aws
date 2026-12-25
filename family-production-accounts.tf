@@ -207,8 +207,7 @@ module "family_prod_account" {
       "dynamodb:PutResourcePolicy", "dynamodb:TagResource", "dynamodb:UntagResource",
     ] : []
   }
-  email_sender = var.family_production_email_enabled ? merge(local.family_email_sender, {
-    manage_mail_from_dns     = false
+  email_sender = var.family_production_email_enabled ? merge(local.family_production_sender, {
     configuration_set        = module.family_production_email[0].configuration_set
     email_forwarding_enabled = false
   }) : null

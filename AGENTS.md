@@ -1770,7 +1770,8 @@ Available if a task needs them; neither needs a key on disk.
   the SHA-256 of the body, `/` and this key). The secret's own policy, in `family/telegram-bot`'s shape, admits
   administration, the metal boxes (read) and the owner's nextjs-ct container session (read and put); every member
   container is refused. Fetch it at use time as `LIGHTS_TRACKING_API_KEY` and send it to `curl` on stdin (`-H @-`, header
-  `17token`), never on a command line. Terraform owns only the container and its policy.
+  `17token`), never on a command line. Terraform owns only the container and its policy. Only the site named in
+  `scripts/lights-tracking-site.txt` is loaded with it (README, "Lights package tracking").
 - **Suno offline utility** (optional unofficial adapter). games/suno-cookie in us-west-1
   uses the same admin/dev-role read boundary as ElevenLabs and Stability. Fetch as
   SUNO_COOKIE at use time only. It is a full website session: never in files, command
