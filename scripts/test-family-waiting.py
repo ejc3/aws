@@ -157,7 +157,12 @@ class WaitingTests(unittest.TestCase):
         # a number that is missing for a while doesn't count as none
         memory = Memory()
         self.assertEqual([bool(run({**WELL, **given}, now=DAILY + hours(hour), memory=memory)[0]) for hour, given in ((1, {"EndingAgain": 1}), (2, {}), (3, {"EndingAgain": 1}))], [True, False, False])
-        self.assertIn("seven days after that it's carried out by itself", run({**WELL, "EndingAgain": 1})[0][0][1])
+        said = run({**WELL, "EndingAgain": 1})[0][0][1]
+        self.assertIn("carried out by itself, seven days after it was made at the earliest", said)
+        self.assertIn("hold.mjs seen <what> <id>", said)
+
+    def test_how_many_locks_are_wrong_is_said(self):
+        self.assertIn("3 of them aren't as they should be in the two tables", run({**WELL, "LocksWrong": 3})[0][0][1])
 
     def test_a_run_that_fails_is_made_up_for(self):
         for wrong in ({"sends": False}, {}):
@@ -354,7 +359,7 @@ class WaitingTests(unittest.TestCase):
     def test_what_else_calls_for_a_person(self):
         for name, value, words in (("EndingBroken", 1, "wasn't deleted in time"), ("MailsNoContact", 1, "Mails are being held back"), ("EndingUnreachedGone", 2, "nobody had decided"), ("EndingStopped", 1, "has stopped by itself"),
                                    ("EndingLate", 1, "due for deletion for more than a day"), ("MailsLate", 1, "mails don't go out"),
-                                   ("LocksLacking", 1, "has lost most of them"), ("LocksWrong", 1, "don't agree, or nobody has compared them"),
+                                   ("LocksLacking", 1, "has lost most of them"), ("LocksWrong", 1, "in the two tables, or nobody has compared them"),
                                    ("EndingRunSeconds", 24 * 3600 + 1, "hasn't run to its end")):
             self.assertIn(words, run({**WELL, name: value})[0][0][1], name)
             self.assertIn(words, run({**WELL, name: value}, now=DAILY + hours(2), memory=told())[0][0][1], name)

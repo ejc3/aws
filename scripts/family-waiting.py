@@ -39,7 +39,7 @@ OTHERS = {
     HELD: (1, "Mails are being held back because the address that a person reads is missing."),
     MAILS_LATE: (1, "The directory's mails don't go out: one has been due for more than an hour. Whoever asked for a deletion may not know of it, and the days to stop it run."),
     LACKING: (1, "One of the two tables with the locks on Family's keys has lost most of them. Everything still opens by the other one, but it has to be filled again: somebody has to start that (README, \"Family key locks\")."),
-    WRONG: (1, "The two tables with the locks on Family's keys don't agree, or nobody has compared them for two days. A person has to look; the key service's log says where."),
+    WRONG: (1, "Something is wrong with the locks on Family's keys: {} of them aren't as they should be in the two tables, or nobody has compared them for two days. A person has to look; the key service's log says where."),
 }
 # There as long as the job is on, and as long as the mails are, so one that is missing is a fault. EndingDecideDays is missing if no case has a day.
 OF_THE_JOB = {
@@ -148,13 +148,14 @@ def of_the_numbers(found, now, job):
         counts["again"] = again = math.ceil(fresh[AGAIN][1])
         if again > 0:
             lines["again"] = (f"{again} {'request that one of us had held was' if again == 1 else 'requests that one of us had held were'} made once more. Whoever asked may only have wanted the hold to end, so please look today. "
-                              "It doesn't wait for anybody: seven days after that it's carried out by itself.")
+                              "It doesn't wait for anybody: it's carried out by itself, seven days after it was made at the earliest. "
+                              "This comes every day until one of us has said that they've looked: node scripts/hold.mjs seen <what> <id>, in dolphin-labs' services/identity. Which one it is stands in the log.")
     if RAN in fresh and fresh[RAN][1] > STILL:
         lines["still"] = "The job that carries out deletions hasn't run to its end for more than a day."
     for name, (from_, says) in OTHERS.items():
         if name in found and found[name][1] >= from_:
             at = found[name][0].astimezone(UTC)
-            lines[name] = says + ("" if name in fresh else f" That was last said on {at.day} {at:%B at %H:%M} UTC, and nothing since.")
+            lines[name] = says.format(math.ceil(found[name][1])) + ("" if name in fresh else f" That was last said on {at.day} {at:%B at %H:%M} UTC, and nothing since.")
     return lines, counts, day
 
 
