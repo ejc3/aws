@@ -203,7 +203,7 @@ def result(s3, name, key, restore):
     held = versions(s3, place["Bucket"], place["Key"])
     if not held:
         raise No("the run wrote nothing down of its reading")
-    first = min(held, key=lambda one: one["LastModified"])
+    first = min(reversed(held), key=lambda one: one["LastModified"])  # S3 gives whole seconds, and the newest first
     said = json.loads(s3.get_object(**place, VersionId=first["VersionId"])["Body"].read(10_000))
     if not isinstance(said, dict) or not isinstance(said.get("why"), list) or said.get("v") != 1 or said.get("restore") != restore or said.get("opened") not in ("whole", "older", "keys-missing", "none") or \
             not re.fullmatch(r"[0-9a-f]{32}", str(said.get("approval"))):

@@ -41,7 +41,7 @@ class Aws:
     def __init__(self):
         self.said, self.on, self.wrong, self.refusal, self.events, self.broken, self.entries = {}, dict(ALL), {}, BY_A_RULE, [], None, {"entries": 0}
         self.order, self.starts, self.runs, self.settings = [], BY_A_RULE_OF_IAM, BY_A_RULE, [{"name": "containerInsights", "value": "enabled"}]
-        self.objects, self.over, self.sets, self.broken_s3 = {}, {}, set(), None
+        self.objects, self.over, self.over_at, self.sets, self.broken_s3 = {}, {}, HOUR_LATER, set(), None
 
     # organizations
     def list_policies_for_target(self, TargetId, Filter, NextToken=None):
@@ -89,7 +89,7 @@ class Aws:
         if self.broken_s3:
             raise self.broken_s3
         if KeyMarker is None:  # the newest first, as AWS has it, and an object whose name only begins so
-            newest = [{"Key": Prefix, "VersionId": "second", "LastModified": HOUR_LATER}] if Prefix in self.over else []
+            newest = [{"Key": Prefix, "VersionId": "second", "LastModified": self.over_at}] if Prefix in self.over else []
             return {"Versions": [{"Key": Prefix + "2", "VersionId": "x", "LastModified": NOW}, *newest], "DeleteMarkers": [{"Key": Prefix}], "IsTruncated": True, "NextKeyMarker": "k", "NextVersionIdMarker": "v"}
         there = {"family-stage-key-copies-111122223333": self.sets, "family-stage-restore-records-111122223333": self.objects}[Bucket]
         return {"Versions": [{"Key": Prefix, "VersionId": "first", "LastModified": NOW}] if Prefix in there else [], "IsTruncated": False}
@@ -285,7 +285,7 @@ class SayTests(unittest.TestCase):
         self.aws.read_whole("r_1", SET(10))
         whole = self.aws.objects[place]
         self.aws.sets.add(SET(60))
-        for over in ({"opened": "none"}, {"set": SET(60)}, {"approval": "x"}):
+        for self.aws.over_at, over in ((HOUR_LATER, {"opened": "none"}), (HOUR_LATER, {"set": SET(60)}), (HOUR_LATER, {"approval": "x"}), (NOW, {"opened": "none"})):  # the last in the same second
             self.aws.over[place] = json.dumps({**json.loads(whole), **over})
             self.assertEqual(self.aws.run("opened", "#1234", "r_1", now=HOUR_LATER)[0], 0)
             self.assertEqual(self.aws.kept()["sets"], {"g000001": SET(10)})
