@@ -106,7 +106,7 @@ class HourlyTests(unittest.TestCase):
                 found = self.aws.look(now=begins + hour * 3600 + 600)[1]
                 told += [(hour, found)] if found else []
             with self.subTest(ready=str(ready)):
-                self.assertEqual(told, [(24 * days, [f"no copy of the keys was opened for {days} days"]) for days in (8, 9, 10)])
+                self.assertEqual(told, [(24 * days + more, [f"no copy of the keys was opened for {days} days"]) for days in (8, 9, 10) for more in (0, 1)])
 
     def test_a_look_that_comes_late_misses_no_day(self):
         begins = check.at("2027-01-07T09:00:00Z")
@@ -114,8 +114,7 @@ class HourlyTests(unittest.TestCase):
         for offset in (0, 1799, 3590):  # when in the hour the opening was, and a schedule that is up to four minutes late
             ages = [hour * 3600 + offset + (hour * 97) % 240 for hour in range(3, 24 * 10 - 1)]
             days = [age // (24 * 3600) for age in ages if self.aws.look(now=begins + age)[1]]
-            self.assertEqual(sorted(set(days)), [8, 9], offset)
-            self.assertLessEqual(len(days), 4)  # once a day, or twice
+            self.assertTrue(all(days.count(day) in (2, 3) for day in (8, 9)) and set(days) == {8, 9}, (offset, days))  # so one look may fail
 
     def test_a_statement_from_the_future_keeps_it_quiet_for_no_longer(self):
         now = check.at("2027-01-13T10:00:05Z")  # eight days after the rules went on

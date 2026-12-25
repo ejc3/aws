@@ -4,7 +4,7 @@ It asks for one harmless change that its own rights allow and the rules refuse: 
 already kept. If AWS refuses because of an organization rule, the rules are on. It also reads the statement that the functions go by, and looks
 in the tables for entries that no function could have written yet.
 
-And while the rules are on, it looks when a copy was last opened. After eight days without one it says so, and then once a day.
+And while the rules are on, it looks when a copy was last opened. After eight days without one it says so, and then daily.
 
 It knows one rule of the two: the account's. The one on the key itself can't be tried from in here, since the account's refuses first; that
 one of them was taken off is told by family-watch.tf.
@@ -86,10 +86,10 @@ def last_opened(ssm, settings, now):
 
 
 def unopened(ssm, settings, now):
-    """Told in the first look after eight days without an opening, and then once a day: a copy that can't be opened shows only when somebody opens
+    """Told in the first two looks after eight days without an opening, and then in two each day: a copy that can't be opened shows only when somebody opens
     one, and the last good one is deleted after 11 days."""
     late = now - last_opened(ssm, settings, now) - OPENED_EVERY
-    if late < 0 or late % DAY >= HOUR + 5 * SLACK:  # one look a day, and rather two than none if the schedule comes a little late
+    if late < 0 or late % DAY >= 2 * HOUR + 5 * SLACK:  # two looks a day, so that one may fail
         return []
     return [f"no copy of the keys was opened for {int((late + OPENED_EVERY) // DAY)} days"]
 

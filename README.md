@@ -375,8 +375,8 @@ which reads staging's records from the moment this is on and tells the owner of 
    Stop the restore's task first: the check above runs again here, and AWS's record stays. The script finds AWS's own record that the key opened something in such a session; that it was the service's copy is in the
    results. Until that is said, the identity service's release lets nobody but listed accounts sign in.
 7. **From then on, open a copy every week,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days. After
-   8 days without an opening that was said, the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then once a day. If saying it fails, say it again soon: until it's
-   said, the release's statement is gone too.
+   8 days without an opening that was said, the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. If saying it fails, say it again soon: until it's
+   said, the release's statement is gone too. The 8 days begin anew when the rules go on again, so after a lift open a copy soon.
 
 An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through
 `family-<env>-recovery-phone`. A code that comes after its 15 minutes isn't shown there. Try both ways, and how long each takes, in step 2. **The code counts, and
