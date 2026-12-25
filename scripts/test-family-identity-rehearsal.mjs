@@ -32,14 +32,14 @@ function aws(stored = {}) {
 }
 
 /** Cloudflare with these Workers. `asked`: method, path and body of each request. */
-function cloudflare(workers, { stores = [], deletes = true } = {}) {
+function cloudflare(workers, { stores = [], deletes = true, more = 0 } = {}) {
   const asked = [];
   const answer = (status, body) => Response.json({ success: status < 300, errors: [], ...body }, { status });
   const send = async (url, { method, body }) => {
     const { pathname } = new URL(url);
     asked.push([method, pathname.split("/workers")[1], body && JSON.parse(body)]);
     const [, name, what] = /\/scripts\/([^/]+)(?:\/(\w+))?$/.exec(pathname) ?? [];
-    if (pathname.endsWith("/namespaces")) return answer(200, { result: stores });
+    if (pathname.endsWith("/namespaces")) return answer(200, { result: stores, ...(more !== null && { result_info: { total_count: stores.length + more } }) });
     if (!workers[name]) return answer(404, { errors: [{ code: 10007 }] });
     if (method === "DELETE") return deletes && delete workers[name], answer(200, { result: null });
     return answer(200, { result: what === "settings" ? { bindings: workers[name] } : {} });
@@ -117,6 +117,15 @@ test("what it asks of Cloudflare is about this one Worker, and no argument chang
   const o = { aws: a.run, send: cf.send };
   assert.match(await load(o), /APP_TOKEN_KEY, .*REVIEW_ADDRESS/);
   assert.match(await next("2", o), /family-rehearsal-copies-2:[0-9a-f]{64}/);
+  // loaded again, in the middle of a try: the key in use, and none that has signed before
+  const signs = () => cf.asked.findLast(([, , body]) => body?.name === "COPIES_SIGNING_KEY")[2].text;
+  const ready = JSON.parse(a.stored["family-rehearsal/identity"]).next;
+  await load(o);
+  assert.equal(signs(), ready[1]);
+  await assert.rejects(next("1", o), /key 1 has signed before/);
+  // the same again does what was left, and changes nothing else
+  await next("2", o);
+  assert.equal(signs(), ready[1]);
   for (const no of ["", "0", "4", "family-identity-stage"]) await assert.rejects(next(no, o), /1 to 3/);
   for (const no of [undefined, "", "family-identity-stage", `${WORKER} `]) await assert.rejects(remove(no, o), /type the Worker's name/);
   assert.match(await remove(WORKER, o), /is gone, with its stores/);
@@ -128,12 +137,24 @@ test("what it asks of Cloudflare is about this one Worker, and no argument chang
   assert.deepEqual(last, { name: "COPIES_SIGNING_KEY", text: own.next[1], type: "secret_text" });
 });
 
+test("a key that can't be noted as in use isn't loaded", async () => {
+  const a = await filled();
+  const cf = cloudflare({ [WORKER]: shut });
+  const run = (args, more) => (args[1] === "put-secret-value" ? { status: 254, stdout: "", stderr: "Throttling" } : a.run(args, more));
+  await assert.rejects(next("1", { aws: run, send: cf.send }), /nothing was changed/);
+  assert.deepEqual(changes(cf.asked), []);
+});
+
 test("a deletion that isn't whole is said, and one that was done already is no fault", async () => {
   const a = await filled();
   const kept = cloudflare({ [WORKER]: shut }, { deletes: false });
   await assert.rejects(remove(WORKER, { aws: a.run, send: kept.send }), /it is still there/);
   const stores = cloudflare({ [WORKER]: shut }, { stores: [{ script: WORKER, class: "Ledger" }] });
   await assert.rejects(remove(WORKER, { aws: a.run, send: stores.send }), /a store of its is still there/);
+  for (const more of [1, null]) {
+    const many = cloudflare({ [WORKER]: shut }, { stores: [{ script: "another", class: "Ledger" }], more });
+    await assert.rejects(remove(WORKER, { aws: a.run, send: many.send }), /isn't known/);
+  }
   assert.match(await remove(WORKER, { aws: a.run, send: cloudflare({}).send }), /any more$/);
   await assert.rejects(load({ aws: a.run, send: cloudflare({}).send }), /there is no Worker/);
 });

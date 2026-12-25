@@ -123,7 +123,7 @@ function cloudflare({ aws, send }) {
   return async (method, path, body) => {
     const r = await send(`${base}${path}`, { method, headers, redirect: "error", ...(body && { body: JSON.stringify(body) }) });
     const answer = await r.json().catch(() => null);
-    return { status: r.status, ok: r.ok && answer?.success === true, result: answer?.result, errors: (answer?.errors ?? []).map((e) => e.code) };
+    return { status: r.status, ok: r.ok && answer?.success === true, result: answer?.result, total: answer?.result_info?.total_count, errors: (answer?.errors ?? []).map((e) => e.code) };
   };
 }
 
@@ -161,10 +161,24 @@ export async function load({ aws = cli, send = fetch } = {}) {
   return `loaded into ${WORKER}: ${await put(cloudflare({ aws, send }), held(aws).worker)}`;
 }
 
+/**
+ * Gives it one of the keys that lie ready. The container is told first which one is in use, so that a later `load` gives this one
+ * and never one that has signed before. If the Worker then can't be reached, the same call again does the rest.
+ */
 export async function next(which, { aws = cli, send = fetch } = {}) {
   if (!/^[1-9]$/.test(which) || Number(which) > RESTORES) throw new Error(`which of the ${RESTORES} keys that lie ready: 1 to ${RESTORES}`);
-  const key = held(aws).next[Number(which) - 1];
-  await put(cloudflare({ aws, send }), { COPIES_SIGNING_KEY: key });
+  const value = held(aws);
+  const key = value.next[Number(which) - 1];
+  const now = value.next.indexOf(value.worker.COPIES_SIGNING_KEY) + 1; // 0: the one it began with
+  if (Number(which) < now) throw new Error(`key ${now} is in use, and key ${which} has signed before: it is never used again`);
+  const cf = cloudflare({ aws, send });
+  if (!(await ours(cf))) throw new Error(`there is no Worker ${WORKER} yet; nothing was changed`);
+  if (Number(which) > now) {
+    value.worker.COPIES_SIGNING_KEY = key;
+    const kept = aws(["secretsmanager", "put-secret-value", ...inOwn(OWN), "--secret-string", "file:///dev/stdin", "--query", "Name"], { input: JSON.stringify(value) });
+    if (kept.status !== 0) throw new Error(`could not note which key is in use: ${said(kept)}; nothing was changed`);
+  }
+  await put(cf, { COPIES_SIGNING_KEY: key });
   return `${WORKER} signs its copies with ${publicHalf(key)} from now on. The restore's image has to name this one as its next`;
 }
 
@@ -179,6 +193,7 @@ export async function remove(sure, { aws = cli, send = fetch } = {}) {
   const stores = await cf("GET", "/durable_objects/namespaces?per_page=1000");
   if (!stores.ok || !Array.isArray(stores.result)) throw new Error("the Worker is gone. Whether its stores are, Cloudflare didn't say: look again");
   if (stores.result.some((s) => s.script === WORKER)) throw new Error("the Worker is gone, and a store of its is still there");
+  if (!(stores.total <= stores.result.length)) throw new Error("the Worker is gone. Whether its stores are isn't known: Cloudflare has more than it listed");
   return `${WORKER} is gone, with its stores. Next: switch off family-identity-rehearsal.tf`;
 }
 

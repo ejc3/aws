@@ -29,7 +29,8 @@ resource "cloudflare_zero_trust_access_service_token" "family_identity_rehearsal
   count      = local.family_identity_rehearsal_on
   account_id = var.cloudflare_account_id
   name       = "dolphin-labs-family-identity-rehearsal"
-  duration   = "8760h"
+  # 41 days: longer than the rehearsal, and over by itself if somebody forgets it
+  duration = "1000h"
 }
 
 resource "cloudflare_zero_trust_access_policy" "family_identity_rehearsal" {
