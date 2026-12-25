@@ -136,8 +136,15 @@ class SecretTests(unittest.TestCase):
 
     def test_the_container_is_the_production_ones_and_holds_the_eight_names(self):
         self.assertIn('"lights-mcp/terraform"   = "Runtime secrets of the lights-mcp-prod Worker', SECRETS)
+        pol = block("aws_secretsmanager_secret_policy", "workers_prod", SECRETS)
+        self.assertIn("block_public_policy = true", pol)
+        self.assertIn('Effect    = "Deny"', pol)
+        self.assertIn('"secretsmanager:GetSecretValue"', pol)
+        self.assertIn('"secretsmanager:BatchGetSecretValue"', pol)
+        self.assertIn('"aws:PrincipalArn" = local.games_mp_admin_principals', pol)
         version = block("aws_secretsmanager_secret_version", "lights_mcp_prod")
         self.assertIn('secret_id = aws_secretsmanager_secret.workers_prod["lights-mcp/terraform"].id', version)
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.workers_prod]", version)
         values = dict(re.findall(r"(?m)^    ([A-Z_]+)\s+= (.+)$", version))
         self.assertEqual(set(values), self.NAMES)
         for name, value in values.items():  # a reference, or a string built only from references

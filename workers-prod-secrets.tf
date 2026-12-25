@@ -84,14 +84,15 @@ resource "aws_secretsmanager_secret" "workers_prod" {
 resource "aws_secretsmanager_secret_policy" "workers_prod" {
   for_each = local.workers_prod_secret_containers
 
-  secret_arn = aws_secretsmanager_secret.workers_prod[each.key].arn
+  secret_arn          = aws_secretsmanager_secret.workers_prod[each.key].arn
+  block_public_policy = true
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Sid       = "OnlyAdministrationCanRead"
       Effect    = "Deny"
       Principal = "*"
-      Action    = "secretsmanager:GetSecretValue"
+      Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
       Resource  = aws_secretsmanager_secret.workers_prod[each.key].arn
       Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
     }]

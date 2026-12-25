@@ -110,6 +110,7 @@ resource "aws_secretsmanager_secret_version" "lights_mcp_prod" {
     LIGHTS_SITE              = "https://${local.lights_prod_hostname}"
     LIGHTS_SERVICE_SECRET    = random_password.lights_mcp_prod_service[0].result
   })
+  depends_on = [aws_secretsmanager_secret_policy.workers_prod]
 }
 
 # The deploy job's KV namespace id, beside staging's in dolphin-labs' main-only cloudflare-deploy environment
