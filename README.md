@@ -236,7 +236,7 @@ same, so the service fills a new one from the other. **Not tried yet:** the rehe
 
 1. **Look first** what happened, before anything is made: as the administering role, `aws dynamodb describe-table` in both Regions, and the organization's trail for `DeleteTable`. The rules refuse a deletion to
    everybody in the account. So if somebody did delete it, one of those rules was off: put that right first.
-2. **Announce it** (`scripts/family-announce.sh`), then `terraform plan`. It has to show the one table and its policy to add, and nothing else. No rule has to come off: the guard lets the administering role make the
+2. **Announce it** (`scripts/family-announce.sh`), then `terraform plan`. It has to show the one table and its policy to add, and nothing else. **If it shows more, stop and ask,** and don't apply a part of it. No rule has to come off: the guard lets the administering role make the
    table and set its policy, and refuses everything else as before.
 3. **Apply, and check that one Region** as in step 3 above, before the filling: deletion protection, no stream, recovery `DISABLED`, no backup (`list-backups`), the policy there, and `get-item` refused to the
    administering role. Write the answers into the pull request. **Never restore one from anywhere:** an old table brings destroyed keys back.
