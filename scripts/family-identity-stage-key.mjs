@@ -75,18 +75,18 @@ export function checkAccounts(old) {
 /** Where our own agents read the shown addresses (family-identity-stage.tf): whoever may already open the service through Access. */
 export const AGENTS = "workers-stage-agents/family-identity-review";
 
-const MADE_UP = /^(review\+[a-z0-9]{32}@family-mail\.dolphin-labs\.dev) (review\+[a-z0-9]{32}-second@family-mail\.dolphin-labs\.dev)$/;
+const MADE_UP = /^(check\+[a-z0-9]{32}@family-test\.dolphin-labs\.dev) (check\+[a-z0-9]{32}-second@family-test\.dolphin-labs\.dev)$/;
 const ours = (v) => {
   const [, one, two] = MADE_UP.exec(v) ?? [];
   return one !== undefined && two === one.replace("@", "-second@") ? { first: one, second: two } : null;
 };
 
 /**
- * Two addresses at a name of ours, whose code the service shows to whoever asks (dolphin-labs services/identity/src/stage-codes.ts). So they
- * are drawn here, and nobody types or picks them. No mail comes in at that name, and none is needed to sign in.
+ * Two addresses whose code the service shows to whoever asks (dolphin-labs services/identity/src/stage-codes.ts). So they are drawn here,
+ * and nobody types or picks them. What the service mails them goes to Family's test inbox (family-stage-test-inbox.tf), and never to a person.
  */
 export function shownAddresses() {
-  const one = `review+${drawn(32, "abcdefghijklmnopqrstuvwxyz0123456789")}@family-mail.dolphin-labs.dev`;
+  const one = `check+${drawn(32, "abcdefghijklmnopqrstuvwxyz0123456789")}@family-test.dolphin-labs.dev`;
   return `${one} ${one.replace("@", "-second@")}`;
 }
 
@@ -140,16 +140,20 @@ export function tooEarly(name, ask = gh) {
 const LOADER = "scripts/workers-stage-secrets.sh";
 const loader = () => spawnSync(LOADER, ["family-identity"], { cwd: new URL("..", import.meta.url), stdio: "inherit" });
 
-/** Gives our agents the two shown addresses, if the container has any. */
-function tell(run) {
-  const got = run(["get-secret-value", ...AT, "--query", "SecretString", "--output", "text"]);
-  let two;
+/** What the container holds now, and which version that is. */
+function held(run) {
+  const got = run(["get-secret-value", ...AT, "--query", "[VersionId, SecretString]", "--output", "json"]);
+  if (got.status !== 0) return { why: got.stderr.trim() };
   try {
-    if (got.status === 0) two = JSON.parse(got.stdout).REVIEW_ADDRESS;
+    const [version, value] = JSON.parse(got.stdout);
+    return { version, two: JSON.parse(value).REVIEW_ADDRESS };
   } catch {
-    return `${CONTAINER} could not be read as JSON`; // without what was read
+    return { why: `${CONTAINER} could not be read as JSON` }; // without what was read
   }
-  if (got.status !== 0) return got.stderr.trim();
+}
+
+/** Gives our agents the two shown addresses, if there are any. */
+function tell(run, two) {
   if (two === undefined) return null;
   if (!ours(two)) return "REVIEW_ADDRESS wasn't made here";
   const put = run(["put-secret-value", "--region", "us-west-1", "--secret-id", AGENTS, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], JSON.stringify(ours(two)));
@@ -159,11 +163,13 @@ function tell(run) {
 /**
  * Loads the container into the Worker. A deploy that uploads meanwhile can lose the new values, and the Worker's list of names would not
  * show it, since an old value has the same name. So none may be running before, and none may have moved since. Our agents get the shown
- * addresses last, so never two that the Worker doesn't have yet.
+ * addresses last, so never two that the Worker doesn't have yet: the container is the same before the load and after it.
  */
 export function load(run = loader, ask = gh, now = Date.now, secrets = aws) {
   const why = deploying(ask);
   if (why) throw new Error(`${why}; nothing was loaded`);
+  const before = held(secrets);
+  if (before.why) throw new Error(`could not read ${CONTAINER}: ${before.why}; nothing was loaded`);
   // GitHub's clock and this one may differ
   const began = new Date(now() - 60_000).toISOString().replace(/\.\d+/, "");
   if (run().status !== 0) throw new Error("the load failed: the Worker has what it had, or some of the new values. Run this again");
@@ -171,7 +177,9 @@ export function load(run = loader, ask = gh, now = Date.now, secrets = aws) {
   const moved = ask([`${REPO}/actions/workflows/${DEPLOY}.yml/runs?per_page=100`, "--paginate", "--jq", `.workflow_runs[] | select(.updated_at >= "${began}") | .id`]);
   if (moved.status !== 0 || moved.stdout.trim() !== "" || deploying(ask))
     throw new Error(`a ${DEPLOY} run moved meanwhile, or GitHub didn't say whether one did, so the new values may be lost. Once it has ended, run this again`);
-  const untold = tell(secrets);
+  const after = held(secrets);
+  if (after.why || after.version !== before.version) throw new Error(`${CONTAINER} was changed meanwhile, or could not be read again, so the Worker may have either value. Run this again${after.why ? `: ${after.why}` : ""}`);
+  const untold = tell(secrets, after.two);
   if (untold) throw new Error(`the Worker has the new values, but ${AGENTS} may not have the shown addresses. Run this again: ${untold}`);
   return "loaded, and no deploy came in between";
 }

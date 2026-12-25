@@ -232,7 +232,7 @@ if sys.argv[1] == "family-identity":
     seed = (r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", "a name and an Ed25519 seed")
     check = r"[a-z]+-[a-z0-9]{32}@family-smoke\.invalid [2-9A-HJKMNP-TV-Z]{16}"
     # drawn, never typed or picked: the code of either is shown to whoever asks
-    review = r"(?P<box>review\+[a-z0-9]{32})@family-mail\.dolphin-labs\.dev (?P=box)-second@family-mail\.dolphin-labs\.dev"
+    review = r"(?P<box>check\+[a-z0-9]{32})@family-test\.dolphin-labs\.dev (?P=box)-second@family-test\.dolphin-labs\.dev"
     added = {
         "APP_TOKEN_KEY": ("app-token", *seed),
         "COPIES_SIGNING_KEY": ("copies", *seed),

@@ -630,9 +630,9 @@ node scripts/family-identity-stage-key.mjs checks &&
 
 - **`checks`** makes two accounts, a parent and somebody who isn't one: addresses where no mail can come, each with a code that doesn't change. Nobody types or
   sees either.
-- **`review`** draws two addresses at a name of ours, for a made-up household of two. Whoever knows one of them can sign in with it, since its code is shown in
-  the app, so the accounts behind both are a made-up household's and nobody's. Nobody types or picks them. No mail comes
-  in at that name. Asked again, `review` makes nothing, and it fails where the container has an address that it didn't draw.
+- **`review`** draws two addresses of Family's test inbox (above), for a made-up household of two. Whoever knows one of them can sign in with it, since its code is shown in
+  the app, so the accounts behind both are a made-up household's and nobody's. Nobody types or picks them. What
+  the service mails them stays in that inbox for a day and reaches nobody. Asked again, `review` makes nothing, and it fails where the container has an address that it didn't draw.
 - **`load`** runs `scripts/workers-stage-secrets.sh family-identity`, and refuses while a deploy of the service is running. If one moved in between, it says that the new
   values may be lost: run it again then. The Worker's list of names wouldn't show that, since an old value has the same name.
   Once the Worker has them, it puts the two shown addresses into `workers-stage-agents/family-identity-review` (`first`, `second`), where our agents read them. The

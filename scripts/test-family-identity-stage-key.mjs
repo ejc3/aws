@@ -240,7 +240,7 @@ test("new codes keep the two addresses, whose accounts they are, and replace not
   await assert.rejects(add("app-token", over({ ...FEDERATION, APP_TOKEN_KEY: newSeedKey() }).run, NOW, true), /is not replaced here/);
 });
 
-const SHOWN = /^(review\+([a-z0-9]{32}))@family-mail\.dolphin-labs\.dev \1-second@family-mail\.dolphin-labs\.dev$/;
+const SHOWN = /^(check\+([a-z0-9]{32}))@family-test\.dolphin-labs\.dev \1-second@family-test\.dolphin-labs\.dev$/;
 
 test("the two shown addresses are drawn, and are shown nowhere", async () => {
   for (const [again, held] of [[false, FEDERATION], [true, { ...FEDERATION, REVIEW_ADDRESS: "typed@example.com typed+second@example.com" }]]) {
@@ -267,7 +267,7 @@ test("asked again it makes nothing; one that was typed is no such thing", async 
     const aws = over({ ...FEDERATION, REVIEW_ADDRESS: typed });
     const why = await add("review", aws.run, NOW).then(assert.fail, (e) => e.message);
     assert.match(why, /has a REVIEW_ADDRESS that wasn't made here: run `review anew`, then `load`; nothing was made/);
-    for (const secret of ["typed", first.slice(7, 39)]) assert.equal(why.includes(secret), false);
+    for (const secret of ["typed", first.slice(6, 38)]) assert.equal(why.includes(secret), false);
     assert.deepEqual(aws.calls.map(([args]) => args[0]), ["get-secret-value"]);
   }
 });
@@ -275,43 +275,67 @@ test("asked again it makes nothing; one that was typed is no such thing", async 
 test("a load gives our agents the shown addresses once the Worker has them, and says so if it can't", () => {
   const now = shownAddresses();
   const [first, second] = now.split(" ");
-  const value = (v) => ok(`${typeof v === "string" ? v : JSON.stringify(v)}\n`);
-  const asked = (held, put = ok()) => {
+  const value = (v, version) => current(typeof v === "string" ? v : JSON.stringify(v), version);
+  /** `reads`: what the container says, one time after the other. */
+  const asked = (reads, put = ok()) => {
     const calls = [];
-    return { calls, secrets: (args, input) => (calls.push([args, input]), args[0] === "get-secret-value" ? held : put) };
+    const left = [...reads];
+    return { calls, secrets: (args, input) => (calls.push([args, input]), args[0] === "get-secret-value" ? left.shift() : put) };
   };
-  const good = asked(value({ ...FEDERATION, REVIEW_ADDRESS: now }));
+  const both = value({ ...FEDERATION, REVIEW_ADDRESS: now });
+  const good = asked([both, both]);
   const h = hub();
-  assert.match(load(() => (assert.equal(good.calls.length, 0), h.run(0)()), h.ask, Date.now, good.secrets), /^loaded/);
-  const [args, input] = good.calls[1];
+  assert.match(load(() => (assert.equal(good.calls.length, 1), h.run(0)()), h.ask, Date.now, good.secrets), /^loaded/);
+  assert.equal(good.calls.length, 3);
+  const [args, input] = good.calls[2];
   assert.ok(args.includes(AGENTS) && args.includes("file:///dev/stdin"));
   assert.deepEqual(JSON.parse(input), { first, second });
-  assert.equal(JSON.stringify(good.calls.map(([a]) => a)).includes(first.slice(7, 39)), false);
+  assert.equal(JSON.stringify(good.calls.map(([a]) => a)).includes(first.slice(6, 38)), false);
+  const wrote = (x) => x.calls.some(([a]) => a[0] === "put-secret-value");
   // where there are none yet, there is nothing to give
-  const none = asked(value(FEDERATION));
-  assert.match(load(hub().run(0), hub().ask, Date.now, none.secrets), /^loaded/);
-  assert.equal(none.calls.length, 1);
+  const none = asked([value(FEDERATION), value(FEDERATION)]);
+  const plain = hub();
+  assert.match(load(plain.run(0), plain.ask, Date.now, none.secrets), /^loaded/);
+  assert.equal(wrote(none), false);
   // nor after a load that failed, or that a deploy may have undone
   for (const [status, more] of [[1, {}], [0, { moved: "12345\n" }], [0, { before: { queued: 1 } }]]) {
-    const never = asked(value({ ...FEDERATION, REVIEW_ADDRESS: now }));
+    const never = asked([both, both]);
     const at = hub(more);
     assert.throws(() => load(at.run(status), at.ask, Date.now, never.secrets));
-    assert.equal(never.calls.length, 0);
+    assert.equal(wrote(never), false);
   }
-  for (const [held, put, why] of [
-    [failed("AccessDeniedException"), ok(), /AccessDenied/],
-    [value(`not json ${first}`), ok(), /could not be read as JSON/],
-    [value({ ...FEDERATION, REVIEW_ADDRESS: `${first} typed@example.com` }), ok(), /wasn't made here/],
-    [value({ ...FEDERATION, REVIEW_ADDRESS: now }), failed("ThrottlingException"), /Throttling/],
-  ]) {
-    const bad = asked(held, put);
+  // nor if somebody drew others while it ran: the Worker may have either
+  const other = asked([both, value({ ...FEDERATION, REVIEW_ADDRESS: shownAddresses() }, "example-version-2")]);
+  const meanwhile = hub();
+  assert.throws(() => load(meanwhile.run(0), meanwhile.ask, Date.now, other.secrets), (e) => /was changed meanwhile.*Run this again$/.test(e.message) && !e.message.includes("@"));
+  assert.equal(wrote(other), false);
+  // a container that can't be read is loaded nowhere
+  for (const [read, why] of [[failed("AccessDeniedException"), /could not read .*AccessDenied.*nothing was loaded/], [value(`not json ${first}`), /could not be read as JSON; nothing was loaded/]]) {
     const at = hub();
-    assert.throws(
-      () => load(at.run(0), at.ask, Date.now, bad.secrets),
-      (e) => why.test(e.message) && /the Worker has the new values, but .*family-identity-review may not.*Run this again/.test(e.message) && !/@|typed/.test(e.message),
-    );
+    assert.throws(() => load(at.run(0), at.ask, Date.now, asked([read]).secrets), (e) => why.test(e.message) && !e.message.includes("@"));
+    assert.equal(at.state.loaded, false);
+  }
+  const typed = value({ ...FEDERATION, REVIEW_ADDRESS: `${first} typed@example.com` });
+  for (const [reads, put, why] of [
+    [[typed, typed], ok(), /the Worker has the new values, but .*family-identity-review may not.*Run this again: .*wasn't made here/],
+    [[both, both], failed("ThrottlingException"), /the Worker has the new values, but .*family-identity-review may not.*Run this again: Throttling/],
+    [[both, failed("AccessDeniedException")], ok(), /could not be read again.*Run this again: AccessDenied/],
+  ]) {
+    const at = hub();
+    assert.throws(() => load(at.run(0), at.ask, Date.now, asked(reads, put).secrets), (e) => why.test(e.message) && !/@|typed/.test(e.message));
   }
 });
+
+test("our agents' addresses are ones that the test inbox takes", async () => {
+  const { ours } = await import("../family-test-inbox/inbox.mjs");
+  const tf = fs.readFileSync(fileURLToPath(new URL("../family-stage-test-inbox.tf", import.meta.url)), "utf8");
+  const [, LOCAL_PART] = /local_part\s*= "([a-z]+)"/.exec(tf);
+  const DOMAIN = `${/domain\s*= "([a-z-]+)\./.exec(tf)[1]}.dolphin-labs.dev`;
+  for (const a of shownAddresses().split(" ")) assert.equal(ours(a, { DOMAIN, LOCAL_PART }), true);
+});
+
+/** A container that nobody changes. */
+const still = () => current(JSON.stringify(FEDERATION));
 
 /** GitHub, with runs in these states before the load and after it, and how many moved since. */
 const hub = ({ before = {}, after = {}, moved = "", fails } = {}) => {
@@ -337,7 +361,7 @@ test("a deploy between two of its jobs, back from running to waiting, is seen by
   let loaded = false;
   // running whenever a waiting one is asked for, and waiting whenever a running one is
   const ask = ([url, , query]) => (asked.push(url), ok(query.includes('"completed"') ? "1\n" : "0\n"));
-  assert.throws(() => load(() => ((loaded = true), { status: 0 }), ask), /run is going on.*nothing was loaded/);
+  assert.throws(() => load(() => ((loaded = true), { status: 0 }), ask, Date.now, still), /run is going on.*nothing was loaded/);
   assert.equal(loaded, false);
   assert.equal(asked.length, 1);
 });
@@ -352,7 +376,7 @@ test("a deploy that moves on while it is asked for is not missed", () => {
       return ok(`${here ? 1 : 0}\n`);
     };
     let loaded = false;
-    assert.throws(() => load(() => ((loaded = true), { status: 0 }), ask), /run is going on/);
+    assert.throws(() => load(() => ((loaded = true), { status: 0 }), ask, Date.now, still), /run is going on/);
     assert.equal(loaded, false);
   }
 });
@@ -360,25 +384,25 @@ test("a deploy that moves on while it is asked for is not missed", () => {
 test("a load says that it may be lost if a deploy ran before it or moved meanwhile", () => {
   const at = Date.parse("2026-01-02T03:04:05.678Z");
   const good = hub();
-  assert.match(load(good.run(0), good.ask, () => at, () => ok(JSON.stringify(FEDERATION))), /^loaded/);
+  assert.match(load(good.run(0), good.ask, () => at, still), /^loaded/);
   // everything that moved from a minute before it on
   assert.ok(good.asked.some((a) => a.includes('.updated_at >= "2026-01-02T03:03:05Z"')));
   // in whichever state it is, also one that was started again and stands far down the list
   for (const state of STATES) {
     const busy = hub({ before: { [state]: 1 } });
-    assert.throws(() => load(busy.run(0), busy.ask), /run is going on.*nothing was loaded/);
+    assert.throws(() => load(busy.run(0), busy.ask, Date.now, still), /run is going on.*nothing was loaded/);
     assert.equal(busy.state.loaded, false);
     const late = hub({ after: { [state]: 1 } });
-    assert.throws(() => load(late.run(0), late.ask), /may be lost.*run this again/);
+    assert.throws(() => load(late.run(0), late.ask, Date.now, still), /may be lost.*run this again/);
   }
   const silent = hub({ fails: "status=queued" });
-  assert.throws(() => load(silent.run(0), silent.ask), /could not see.*example 403.*nothing was loaded/);
+  assert.throws(() => load(silent.run(0), silent.ask, Date.now, still), /could not see.*example 403.*nothing was loaded/);
   assert.equal(silent.state.loaded, false);
   const mute = hub({ fails: '"completed"' });
-  assert.throws(() => load(mute.run(0), mute.ask), /could not see.*nothing was loaded/);
-  for (const h of [hub({ moved: "12345\n" }), hub({ moved: "12345\n67890\n" }), hub({ fails: "updated_at" })]) assert.throws(() => load(h.run(0), h.ask), /may be lost/);
+  assert.throws(() => load(mute.run(0), mute.ask, Date.now, still), /could not see.*nothing was loaded/);
+  for (const h of [hub({ moved: "12345\n" }), hub({ moved: "12345\n67890\n" }), hub({ fails: "updated_at" })]) assert.throws(() => load(h.run(0), h.ask, Date.now, still), /may be lost/);
   const broken = hub();
-  assert.throws(() => load(broken.run(1), broken.ask), /the load failed/);
+  assert.throws(() => load(broken.run(1), broken.ask, Date.now, still), /the load failed/);
 });
 
 test("the loader takes what is drawn here", () => {

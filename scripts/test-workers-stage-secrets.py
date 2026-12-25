@@ -229,7 +229,7 @@ class LoaderTests(unittest.TestCase):
         account = "parent-" + "a1" * 16 + "@family-smoke.invalid SAMPTE23SAMPTE23"
         accounts = account + "\n" + account.replace("parent", "other").replace("a1", "b2")
         drawn = "ab" * 16
-        one, two = (f"review+{drawn}{more}@family-mail.dolphin-labs.dev" for more in ("", "-second"))
+        one, two = (f"check+{drawn}{more}@family-test.dolphin-labs.dev" for more in ("", "-second"))
         for bad, why in (
             ({**whole, "SERVICE": "on"}, "nothing else"),
             ({**whole, "KEY_WRAP_KEY": "example:00"}, "nothing else"),
@@ -252,7 +252,7 @@ class LoaderTests(unittest.TestCase):
             ({**whole, "REVIEW_ADDRESS": f"{one}, {two}"}, "not two addresses drawn by the script"),
             ({**whole, "REVIEW_ADDRESS": f"{one} {two} {two}"}, "not two addresses drawn by the script"),
             ({**whole, "REVIEW_ADDRESS": f"{one} {two}\n"}, "not two addresses drawn by the script"),
-            ({**whole, "REVIEW_ADDRESS": f"{one} {two}".replace("family-mail", "example")}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two}".replace("family-test", "example")}, "not two addresses drawn by the script"),
             ({**whole, "REVIEW_ADDRESS": f"{one} {two.replace(drawn, 'cd' * 16)}"}, "not two addresses drawn by the script"),
             ({**whole, "REVIEW_ADDRESS": f"{one} {two}".replace(drawn, drawn[1:])}, "not two addresses drawn by the script"),
             ({**whole, "REVIEW_ADDRESS": f"{one} {two}".replace(drawn, "example")}, "not two addresses drawn by the script"),
