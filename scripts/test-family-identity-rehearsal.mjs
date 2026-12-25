@@ -126,7 +126,7 @@ test("what it asks of Cloudflare is about this one Worker, and no argument chang
   // the same again does what was left, and changes nothing else
   await next("2", o);
   assert.equal(signs(), ready[1]);
-  for (const no of ["", "0", "4", "family-identity-stage"]) await assert.rejects(next(no, o), /1 to 3/);
+  for (const no of ["", "0", "9", "family-identity-stage"]) await assert.rejects(next(no, o), /1 to 8/);
   for (const no of [undefined, "", "family-identity-stage", `${WORKER} `]) await assert.rejects(remove(no, o), /type the Worker's name/);
   assert.match(await remove(WORKER, o), /is gone, with its stores/);
   assert.deepEqual(Object.keys(workers), ["family-identity-stage"]);
