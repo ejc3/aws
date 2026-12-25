@@ -85,6 +85,19 @@ class ApproverTests(unittest.TestCase):
         self.account.approve()
         self.assertIn("accepted 2 hours ago", self.account.messages[-1])
 
+    def test_the_phone_says_first_whether_it_is_real(self):
+        """The function writes this itself, so that it holds against whoever sends the owner a command."""
+        self.assertEqual(set(approver.OPENS), set(approver.PURPOSES))
+        for purpose in approver.PURPOSES:
+            self.assertEqual("REAL" in approver.OPENS[purpose], purpose not in approver.MADE_UP, purpose)
+            self.assertEqual("MADE-UP" in approver.OPENS[purpose], purpose in approver.MADE_UP, purpose)
+        self.account.owner({"op": "accept", "program": "runner", "definition": DEFINITION, "digest": DIGEST, "why": "ejc3/aws#1"}, NOW)
+        for purpose in ("practice", "trial"):
+            self.account.approve(purpose=purpose)
+            said = self.account.messages[-1]
+            self.assertIn(approver.OPENS[purpose], said.split("\n")[0])
+            self.assertLess(said.index("If nobody has asked you to do this just now, give the code to nobody"), said.index("CODE: "))
+
     def test_a_program_accepted_today_is_said_first_except_for_practice(self):
         words = "accepted only 2 hours ago. If that wasn't you, don't type the code."
         self.account.accept(now=NOW - 7200)

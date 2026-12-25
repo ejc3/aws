@@ -10,7 +10,9 @@ locals {
 
   # The restore of the rehearsal, while it's being tried: it opens the copies, and writes locks and wrapped keys as the directory does.
   family_writers = var.family_writes == null ? [] : [for file in ["list", "removed"] : "arn:aws:iam::${var.account_id}:role/${local.prefix}-restore-${file}"]
-  restorers      = var.tried == null ? [] : ["arn:aws:iam::${var.account_id}:role/${var.tried.restorer_role}"]
+  # a condition needs a value also while nothing is tried
+  restorers_or_nobody = coalescelist(local.restorers, ["arn:aws:iam::${var.account_id}:role/nobody"])
+  restorers           = var.tried == null ? [] : ["arn:aws:iam::${var.account_id}:role/${var.tried.restorer_role}"]
 
   records     = "${local.prefix}-records-${var.account_id}"
   records_arn = "arn:aws:s3:::${local.records}"
@@ -143,6 +145,40 @@ locals {
         Action    = "dynamodb:GetItem"
         Resource  = arn
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([local.role_arns.key-locks], local.restorers, var.reader_role_arn[*]) } }
+      },
+      {
+        # As production's tables have it (modules/family-key-locks): a restore writes only the locks of a new pair, whose names begin with lr.
+        Sid       = "NoRestoreWritesOverALockInUse"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:PutItem"
+        Resource  = arn
+        Condition = { ArnEquals = { "aws:PrincipalArn" = local.restorers_or_nobody }, "ForAnyValue:StringNotLike" = { "dynamodb:LeadingKeys" = "lr*" } }
+      },
+      {
+        # And reads whole rows only of those. Of any other lock it asks by name for whether it was wiped.
+        Sid       = "NorReadsAWholeOne"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:GetItem"
+        Resource  = arn
+        Condition = {
+          ArnEquals                   = { "aws:PrincipalArn" = local.restorers_or_nobody }
+          "ForAnyValue:StringNotLike" = { "dynamodb:LeadingKeys" = "lr*" }
+          StringNotEquals             = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+        }
+      },
+      {
+        Sid       = "NorItsLockByName"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:GetItem"
+        Resource  = arn
+        Condition = {
+          ArnEquals                     = { "aws:PrincipalArn" = local.restorers_or_nobody }
+          "ForAnyValue:StringNotLike"   = { "dynamodb:LeadingKeys" = "lr*" }
+          "ForAnyValue:StringNotEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }
+        }
       },
       {
         Sid       = "NoLockFromAnyoneElse"
