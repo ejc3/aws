@@ -57,7 +57,8 @@ variable "program" {
     error_message = "One of the two brings the program: `program`, or `release_environment` once family_prod_dump_image_enabled is on."
   }
   validation {
-    condition     = var.program == null ? true : can(regex("^sha256:[0-9a-f]{64}$", var.program.digest))
+    # Without a digest it isn't refused here but where the image is put together, so that `terraform validate` passes while the restore is off and no digest is chosen yet.
+    condition     = var.program == null ? true : var.program.digest == null || can(regex("^sha256:[0-9a-f]{64}$", var.program.digest))
     error_message = "program.digest is sha256: and 64 hex digits, never a tag: it is what publish-dump-image.sh printed."
   }
 }
