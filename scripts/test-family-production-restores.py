@@ -49,12 +49,21 @@ module "family_key_copies_stage" {{
   for_each = {{}}
   source   = "./stand-ins/alerts"
 }}
+module "family_key_broker_prod" {{
+  for_each = local.service_keys ? {{ prod = true }} : {{}}
+  source   = "./stand-ins/service"
+}}
+module "family_key_locks_prod" {{
+  for_each = module.family_key_broker_prod
+  source   = "./stand-ins/service"
+}}
 module "family_staging_alerts" {{
   count  = 0
   source = "./stand-ins/alerts"
 }}
 locals {{
   alerts                         = true
+  service_keys                   = true
   family_primary_region          = "us-west-1"
   family_rehearsal_tried         = {{}}
   family_weekly_restore_enabled  = false
@@ -70,6 +79,7 @@ output "made" {{
     restores = {{ for env, one in module.family_restore_prod : env => one.restores }}
     people   = local.family_owner_people.prod
     rules    = {{ for env, one in module.family_restore_prod : env => one.rule_inputs }}
+    whole    = {{ there = local.family_prod_whole_restore, serves = local.family_prod_whole_serves }}
   }}
 }}
 '''
@@ -84,6 +94,10 @@ output "restored" {{ value = {{}} }}
 output "rehearsal_runner" {{ value = null }}
 output "roles" {{ value = {{}} }}
 output "people" {{ value = [] }}
+'''
+SERVICE = '''
+output "broker" { value = { key_arns = ["arn:aws:kms:us-west-1:777788889999:key/mrk-0123456789abcdef", "arn:aws:kms:us-west-2:777788889999:key/mrk-0123456789abcdef"] } }
+output "locks" { value = { table_arns = [for region in ["us-west-1", "us-west-2"] : "arn:aws:dynamodb:${region}:777788889999:table/family-prod-key-locks"] } }
 '''
 MOCK = ''.join(f'''
 mock_provider "aws" {{
@@ -107,7 +121,7 @@ class Together(unittest.TestCase):
         for script in (ROOT / "scripts").glob("family-*.py"):
             (cls.here / "scripts").mkdir(exist_ok=True)
             shutil.copy(script, cls.here / "scripts")
-        for name, text in (("account", ACCOUNT), ("alerts", ALERTS)):
+        for name, text in (("account", ACCOUNT), ("alerts", ALERTS), ("service", SERVICE)):
             (cls.here / "stand-ins" / name).mkdir(parents=True)
             (cls.here / "stand-ins" / name / "main.tf").write_text(text)
         (cls.here / "tests").mkdir()
@@ -117,7 +131,7 @@ class Together(unittest.TestCase):
         assert ran.returncode == 0, ran.stderr[-3000:]
 
     @classmethod
-    def set(cls, alerts=True, **changes):
+    def set(cls, alerts=True, service_keys=True, **changes):
         """The files as they stand, with some of production's settings changed: {"place": "true"}, and "sign_in.enabled" or "key.enabled" for the other two."""
         texts = {name: (ROOT / name).read_text() for name in PARTS}
         for setting, value in changes.items():
@@ -130,11 +144,14 @@ class Together(unittest.TestCase):
             texts[file] = texts[file][:start] + rest
         for name, text in texts.items():
             (cls.here / name).write_text(text)
-        (cls.here / "rest.tf").write_text(REST if alerts else REST.replace("alerts                         = true", "alerts                         = false"))
+        rest = REST
+        for name, on in (("alerts", alerts), ("service_keys", service_keys)):
+            rest = rest if on else re.sub(r"(  %s +)= true" % name, r"\1= false", rest)
+        (cls.here / "rest.tf").write_text(rest)
 
-    def plan(self, checks=(), alerts=True, **changes):
+    def plan(self, checks=(), alerts=True, service_keys=True, **changes):
         """What Terraform says, and whether it went through. It stops at the plan."""
-        self.set(alerts, **changes)
+        self.set(alerts, service_keys, **changes)
         (self.here / "tests/none.tftest.hcl").write_text(MOCK + 'run "it" {\n  command = plan\n' + "".join('  assert {\n    condition = %s\n    error_message = "no"\n  }\n' % c for c in checks) + "}\n")
         ran = subprocess.run(["terraform", "test", "-no-color", "-verbose"], cwd=self.here, capture_output=True, text=True, timeout=170)
         return ran.returncode == 0, ran.stdout + ran.stderr
@@ -182,6 +199,19 @@ class Together(unittest.TestCase):
         self.assertFalse(self.plan(top__family_production_copier=self.COPIER)[0], "not before the store")
         self.assertFalse(self.plan(top__family_production_copier=self.COPIER.replace("//prod.", "//stage."), **self.FIRST)[0], "never staging's")
         self.assertFalse(self.plan(armed="true", **self.FIRST)[0], "no alarm about a missing copy before anybody can write one, and the service's sign-in doesn't go while it's armed")
+
+    def test_what_a_whole_restore_needs_in_the_other_account_is_a_change_of_its_own_after_the_safe(self):
+        before = self.added(self.plan(**self.FIRST)[1])
+        good, says = self.plan(checks=(
+            'output.made.whole.there.role_arn == "arn:aws:iam::%s:role/family-prod-key-copies-restore"' % BACKUP,
+            'output.made.whole.serves.wrapping_key == "arn:aws:kms:us-west-1:777788889999:key/mrk-0123456789abcdef" && length(output.made.whole.serves.lock_tables) == 2',
+        ), whole="true", **self.FIRST)
+        self.assertTrue(good, says[-3000:])
+        self.assertEqual(self.added(says) - before, {"terraform_data.family_prod_whole_restore[0]", 'module.family_restore_prod["prod"].aws_vpc_endpoint.tables[0]'})
+        self.assertFalse(before - self.added(says))
+        self.assertTrue(self.plan(checks=("output.made.whole.there == null && output.made.whole.serves == null",), **self.FIRST)[0])
+        self.assertFalse(self.plan(whole="true", service_keys=False, **self.FIRST)[0], "after production's own keys")
+        self.assertFalse(self.plan(whole="true")[0], "after the safe")
 
     def test_the_rules_come_last(self):
         practised = dict(key__practised='{ on = "2027-02-01", in = "#1234" }', key__rules_on="true")

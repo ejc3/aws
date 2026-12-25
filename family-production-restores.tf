@@ -8,6 +8,7 @@
 # B. The owner sets the password and registers the keys, and tries the three roles (family-owner-sign-in.tf, steps 2 to 4).
 # C. The key service writes: issuer and subject below, once it answers with its issuer's two documents. ONLY MADE-UP PEOPLE ARE IN IT until F is done and a
 #    whole restore was tried in production, and its address lets nobody else reach it.
+#    Then whole, in a change of its own: what a whole restore needs in the production account. Its side here is guarded by the rules, so it comes before them.
 # D. The image for practice, its digest here. The owner accepts the program and practises once on made-up copies. Nobody approves a trial or a restore yet.
 # E. The rules, first the one on who may start a restore (family-restore-rules.tf), then the key's two, then the one on the owner's sign-in. Then the look back, and everything that has to be refused is tried on
 #    the real key (README, step 11a).
@@ -21,11 +22,35 @@ locals {
     place           = false # A. The cluster, its network, the roles, the record and the store for the image
     image           = null  # D. and F. "sha256:..."
     endpoints_until = null  # before a run: "2027-01-08T20:00:00Z", 24 hours ahead at most
+    whole           = false # C. What a whole restore needs in the production account: its own new locks and the wrapping key. A change of its own, after C and before the rules
     armed           = false # F. once a copy was opened, and S3's first list is there
   }
   # C. The identity service's sign-in to the backup account: { issuer_url, audience, subject }, the subject the copier's own. AWS reads the issuer's two documents when it
   # makes the provider. Not decided yet, and never staging's.
   family_production_copier = null
+}
+
+# What a whole restore reaches in the production account, for the two modules there (family-key-broker.tf, family-key-locks.tf) and the one here (family-recovery-key.tf). Each side says the same, and either alone opens
+# nothing. KMS wants the role to be there when its key names it, and the rules guard that role: so after A and before E.
+locals {
+  family_prod_whole_restore = one([for env, place in module.family_restore_prod : {
+    role_arn = "arn:aws:iam::${module.family_backup_account.account_id}:role/family-prod-key-copies-restore"
+    vpc      = place.restores.vpc
+  } if local.family_production_restores.whole])
+  family_prod_whole_serves = one([for env, broker in module.family_key_broker_prod : {
+    wrapping_key = broker.broker.key_arns[0] # the first Region's: there is no way to the other from the restores' network
+    lock_tables  = module.family_key_locks_prod[env].locks.table_arns
+  } if local.family_production_restores.whole])
+}
+
+resource "terraform_data" "family_prod_whole_restore" {
+  count = local.family_production_restores.whole ? 1 : 0
+  lifecycle {
+    precondition {
+      condition     = local.family_production_restores.place && local.family_production_restores.copies && local.family_recovery_key.prod.enabled && length(module.family_key_broker_prod) > 0
+      error_message = "After the safe with its key and place, and after production's own keys and lock tables: it names all of them."
+    }
+  }
 }
 
 resource "aws_iam_openid_connect_provider" "family_prod_copier" {
@@ -81,6 +106,7 @@ module "family_restore_prod" {
   records_bucket       = "family-prod-restore-records-${module.family_backup_account.account_id}"
   erasure_table        = local.family_erasure_ledger_name
   weekly_test          = local.family_weekly_restore_enabled
+  whole                = local.family_production_restores.whole
   alert_email          = local.browser_manager_owner
   depends_on           = [module.family_backup_account]
 }

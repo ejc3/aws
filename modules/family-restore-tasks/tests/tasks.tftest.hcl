@@ -345,3 +345,28 @@ run "the_check_is_told_each_role_as_it_is" {
     error_message = "what is compared is what Terraform writes"
   }
 }
+
+run "a_whole_restore_has_a_way_to_both_lock_tables" {
+  command = plan
+  variables {
+    whole           = true
+    endpoints_until = timeadd(timestamp(), "2h")
+  }
+  assert {
+    condition     = length(aws_vpc_endpoint.tables) == 1 && length(aws_vpc_endpoint.second_table) == 1 && length(aws_route53_zone.second_table) == 1
+    error_message = "One by a gateway, the other by an endpoint to its Region with a name of its own here."
+  }
+  assert {
+    condition     = length(aws_vpc_endpoint.private) == 4
+    error_message = "And the four as before: five by the hour."
+  }
+}
+
+run "without_it_there_is_none" {
+  command = plan
+  variables { endpoints_until = timeadd(timestamp(), "2h") }
+  assert {
+    condition     = length(aws_vpc_endpoint.tables) == 0 && length(aws_vpc_endpoint.second_table) == 0
+    error_message = "Nobody writes a lock from here until then."
+  }
+}

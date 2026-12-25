@@ -547,7 +547,7 @@ class KeyCopies(Base):
         subject, text = self.one(aws)
         self.assertEqual(subject, "Family: something done in staging. Nobody announced this")
         self.assertIn(f'"{RESTORE}"', text)
-        self.assertIn("OPENED copies of Family's encryption keys, with an approval (700 times)", text)
+        self.assertIn("OPENED copies of Family's encryption keys, with the approval 0123 (700 times)", text)
 
     def test_a_use_without_an_approval_is_serious_and_held_back_by_nothing(self):
         aws = Aws()
@@ -556,7 +556,37 @@ class KeyCopies(Base):
             self.assertTrue(send(aws))
         self.assertEqual(len(aws.sent), 7)
         self.assertEqual(aws.sent[0]["Subject"], "Family: something SERIOUS done in staging. Nobody announced this")
-        self.assertNotIn("with an approval", texts(aws)[0])
+        self.assertNotIn("with the approval", texts(aws)[0])
+
+    def test_each_use_of_a_whole_restore_is_told_with_its_approval(self):
+        """Its locks and its wrapping key are in the account of the key service, and AWS writes the use into this account's record too."""
+        wraps, table = f"arn:aws:kms:us-west-1:{PROD}:key/mrk-0123456789abcdef", f"arn:aws:dynamodb:us-west-1:{PROD}:table/family-stage-key-locks"
+        lock = lambda name, who, **more: record(name, "dynamodb", who, asked={"tableName": table, "key": {"id": "lr3_x"}}, resources=[{"type": "AWS::DynamoDB::Table", "ARN": table}], eventCategory="Data", **more)
+        def one_hour(who, made="2026-12-28T20:00:00Z"):
+            who["sessionContext"]["attributes"] = {"creationDate": made}
+            return who
+        uses = {"the key that wraps Family's encryption keys": lambda who, **more: on_key("Encrypt", who, key=wraps, readOnly=True, **more), "the locks on Family's encryption keys": lambda who, **more: lock("PutItem", who, **more)}
+        with mock.patch.dict(acc.KEY_COPIES["staging"], serves={"key": wraps, "tables": [table]}):
+            for says, use in uses.items():
+                aws = Aws()
+                arrive(aws, *(use(one_hour(restoring()), eid=f"w-{n}") for n in range(300)), account=STAGE)
+                send(aws)
+                subject, text = self.one(aws)
+                self.assertNotIn("SERIOUS", subject)
+                self.assertIn(f"used {says}, for a whole restore, with the approval 0123 (300 times)", text)
+                # a try that AWS refuses is told as well, at once
+                aws = Aws()
+                arrive(aws, use(one_hour(restoring()), errorCode="AccessDeniedException"), account=STAGE)
+                send(aws)
+                self.assertIn(f"tried to use {says}", self.one(aws)[1])
+                # without an approval, by another role, or after the approval's hour
+                for who in (one_hour(restoring(None)), one_hour(role("example-other", STAGE)), one_hour(restoring(), "2026-12-28T19:04:59Z"), restoring()):
+                    aws = Aws()
+                    arrive(aws, use(who), account=STAGE)
+                    send(aws)
+                    self.assertIn("SERIOUS", self.one(aws)[0], who)
+        for use in uses.values():  # nothing of it before a whole restore may run
+            self.assertEqual(self.staging(use(one_hour(restoring()))), [])
 
     def test_another_role_s_use_is_not_approved_whatever_it_calls_its_session(self):
         who = role("example-other", STAGE)
@@ -566,7 +596,7 @@ class KeyCopies(Base):
         send(aws)
         subject, text = self.one(aws)
         self.assertIn("SERIOUS", subject)
-        self.assertNotIn("with an approval", text)
+        self.assertNotIn("with the approval", text)
 
     def test_muting_the_alarms_and_touching_the_records_is_told(self):
         for one, says in ((record("DeleteAlarms", "monitoring", asked={"alarmNames": ["example", "family-stage-key-copies-overdue"]}), '"family-stage-key-copies-overdue" (DeleteAlarms)'),

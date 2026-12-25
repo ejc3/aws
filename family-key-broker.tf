@@ -179,6 +179,7 @@ module "family_key_broker_prod" {
   }
   person_token_issuers = each.value.person_token_issuers
   alarm_topic_arn      = local.family_prod_key_alarm_arn
+  restore              = local.family_prod_whole_restore # null but for the time when a whole restore may use it (family-production-restores.tf)
   depends_on           = [module.family_prod_account, aws_sns_topic.family_prod_key_alarm]
 }
 

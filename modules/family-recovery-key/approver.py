@@ -224,6 +224,7 @@ def approve(event, settings, clients, now):
         + (f"This program was accepted only {age} hours ago. If that wasn't you, don't type the code.\n"
            if age < WAIT // 3600 and purpose not in MADE_UP else "") +
         f"This is approval {number} for this step.{replaces}\n"
+        f"approval: {approval[:8]}\n"
         f"The program was last accepted {age} hours ago.\n"
         f"environment: {environment}\nrestore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"
         + (f"CODE: {code}\n" if settings["code_to"] == "message" else "The code is shown in the window in which this was approved.\n") +

@@ -39,6 +39,8 @@ output "watched" {
     look = { roles = [local.roles.check, local.roles.handout], log = "/aws/lambda/${local.roles.handout}", days = local.log_days }
     # what the names of all roles, functions, alarms, schedules, logs, tables and buckets of the two modules begin with
     prefixes = ["${var.name}-key-copies", local.prefix]
+    # what a whole restore uses in the account of the key service, once it may
+    serves = var.serves == null ? null : { key = var.serves.wrapping_key, tables = var.serves.lock_tables }
   }
 }
 

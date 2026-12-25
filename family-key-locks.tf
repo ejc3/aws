@@ -62,6 +62,7 @@ module "family_key_locks_prod" {
     audience          = each.value.broker.audience
     subject           = each.value.broker.subject
   }
+  restore    = local.family_prod_whole_restore
   depends_on = [module.family_prod_account, aws_organizations_organization.security]
 }
 

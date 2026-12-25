@@ -121,6 +121,7 @@ module "family_recovery_key_prod" {
   rules_on          = local.family_recovery_key.prod.rules_on
   practised         = local.family_recovery_key.prod.practised != null
   restores          = local.family_recovery_key_restores.prod
+  serves            = local.family_prod_whole_serves
   owner_mail        = local.browser_manager_owner # as the alarms'
   alarm_topic_arn   = one(module.family_backup_alerts[*].ingress_topic_arn)
   depends_on        = [module.family_backup_account, aws_organizations_organization.security, terraform_data.family_recovery_key_gate]

@@ -2255,6 +2255,7 @@ restores"). `family-production-restores.tf` has the settings and the order.
 | **A. What everything stands on** | in one change: `copies` and `place` in `family_production_restores`, `prod.enabled` in `family_owner_sign_in` and in `family_recovery_key` | the owner passes on the mail's link within two days, and the jumpbox confirms with it |
 | **B. The owner's sign-in** | `keys` (step 4 there) | the owner sets the password and registers two keys, and tries the three roles |
 | **C. The key service writes** | `family_production_copier`, once production's issuer answers | nothing for the owner. **Only our made-up people are in it until a whole restore was tried here** |
+| **C2. What a whole restore reaches** | `whole`, in a change of its own | nothing for the owner |
 | **D. The practice** | `image`, and `endpoints_until` before each run | the owner accepts the program and practises on made-up copies |
 | **E. The rules** | three changes: `family_restores` with `family_restore_records`, then `practised` with `rules_on`, then `rule_on` | the owner tries with each role what has to be refused (below) |
 | **F. The first real opening** | `image`, the one that knows the real key. Afterwards `armed` | the owner accepts that image after the rules, and a day later opens a copy that the service locked after them |
@@ -2272,6 +2273,19 @@ restores"). `family-production-restores.tf` has the settings and the order.
 - **The plan of A:** 162 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
   Family's accounts learn of the new parts. **Of C:** 3 to add, the service's sign-in and its one role with its policy.
 - **After A's apply look once who may take `family-prod-recovery-operator`:** the owner's user and nobody else. The plan can't show it, since that user isn't there yet. The check before the rules compares it again.
+- **C2 lets a whole restore into the production account,** and only as far as it has to go. The restore's one role, in a session that an approval made, from the restores' own network:
+  - **on the two lock tables** reads and writes single locks of the new pair, whose names begin with its number (`lr3_`), and sees of every other lock only whether it was wiped. It can't write over a lock in use, by the table's
+    policy and by a rule of the organization;
+  - **on the wrapping key** of the first Region wraps and unwraps root keys. The key that people are found by, and the replica, stay shut;
+  - **the number comes from the owner's approval.** The hand-out gives it to one restore and for 24 hours. After that it answers `number`: go on with a new pair and the next number;
+  - **a number from 900001 on is a try of the way:** its session reaches the tables and the key and opens no copy, and its messages say so. No real restore ever has such a number. The first one is made right after E, with
+    only made-up people in production, and it's also the first step of a real restore. The lock that it writes stays there: note its name;
+  - **the new pair is opened only after the session's end,** which the message names. A stopped task's credentials last until then;
+  - each use is told with its approval's number, also from the production account, and a refused try at once. A number that the owner has never seen is the alarm.
+
+  Both sides say the same, and one alone opens nothing. The plan: two things to add, one of them only a check, and five changes: the key's policy, the two tables' and their rule, and the restore's role with its hand-out.
+  It comes after A, since the key's policy names the restore's role, which has to be there, and before E, since the rules guard that role. **A role that was deleted and made again is another one to AWS:** if a restore is
+  refused for no visible reason, look there first.
 - **Until C no role that is there can write a copy,** the one that applies included. That one could make the role that writes, as it can make any here, and the owner is told of it.
 - **Only the owner approves here.** Staging may be practised with a machine's role, production not: the plan refuses it. The code goes by mail and to Telegram, and neither may be open on a machine
   that a program drives. Whether the owner has a device of their own for it, and the window shows the code instead (`clean_device`), is decided in B.

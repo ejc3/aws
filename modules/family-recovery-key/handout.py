@@ -246,6 +246,7 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
         raise Refused("the organization's rules do not hold: the change they refuse went through")
     # told before anything is written: a use that nobody hears of doesn't happen
     clients.publish(f"{approver.headline(purpose, settings, int(pair))}: the session is being handed out.\n"
+                    f"approval: {number[:8]}\n"
                     f"environment: {approval['environment']['S']}\nrestore: {approval['restore']['S']}\nnew pair: {pair}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}"
                     + ("\nOpen the new pair only after that time: until then this session can still write its locks." if purpose == "restore" else ""))
     write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end, given if purpose == "restore" else None)

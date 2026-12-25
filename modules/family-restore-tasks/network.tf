@@ -13,6 +13,12 @@ variable "cidr" {
   default = "10.90.0.0/24"
 }
 
+variable "whole" {
+  type        = bool
+  default     = false
+  description = "Whether a whole restore may reach the key service's two lock tables from here (modules/family-recovery-key, serves). Then there is a way to each, and one private endpoint more by the hour."
+}
+
 variable "endpoints_until" {
   type        = string
   default     = null
@@ -28,7 +34,8 @@ locals {
   endpoints_on = var.endpoints_until == null ? false : timecmp(var.endpoints_until, timeadd(plantimestamp(), "15m")) > 0
   # The rehearsal's budget counts by this tag (family-rehearsal.tf).
   endpoint_tags = var.rehearsal == null ? {} : { Purpose = "${var.name}-rehearsal" }
-  # The second lock table is in another Region, which the endpoint reaches from here. Only for the rehearsal: a real restore has no right to a lock yet.
+  # The second lock table is in another Region, which the endpoint reaches from here. For the rehearsal, and for a whole restore once it may write locks (var.whole).
+  to_tables     = var.rehearsal != null || var.whole
   second_region = "us-west-2"
 }
 
@@ -107,7 +114,7 @@ resource "aws_vpc_endpoint" "private" {
 
 # The lock tables. The first by a gateway, which is free.
 resource "aws_vpc_endpoint" "tables" {
-  count             = var.rehearsal == null ? 0 : 1
+  count             = local.to_tables ? 1 : 0
   vpc_id            = aws_vpc.restores.id
   service_name      = "com.amazonaws.${var.region}.dynamodb"
   vpc_endpoint_type = "Gateway"
@@ -117,7 +124,7 @@ resource "aws_vpc_endpoint" "tables" {
 # The second by an endpoint to the other Region. DynamoDB offers no private name for one, so this network has its own: the program asks for the
 # ordinary address and is led inside. Without the endpoint that address leads nowhere from here, and the write is refused, never sent around.
 resource "aws_vpc_endpoint" "second_table" {
-  count               = var.rehearsal != null && local.endpoints_on ? 1 : 0
+  count               = local.to_tables && local.endpoints_on ? 1 : 0
   vpc_id              = aws_vpc.restores.id
   service_name        = "com.amazonaws.${local.second_region}.dynamodb"
   service_region      = local.second_region
@@ -129,7 +136,7 @@ resource "aws_vpc_endpoint" "second_table" {
 }
 
 resource "aws_route53_zone" "second_table" {
-  count         = var.rehearsal != null && local.endpoints_on ? 1 : 0
+  count         = local.to_tables && local.endpoints_on ? 1 : 0
   name          = "dynamodb.${local.second_region}.amazonaws.com"
   comment       = "Only inside the restores' network: the second lock table by its private endpoint (ejc3/aws modules/family-restore-tasks)."
   force_destroy = true
@@ -140,7 +147,7 @@ resource "aws_route53_zone" "second_table" {
 }
 
 resource "aws_route53_record" "second_table" {
-  count   = var.rehearsal != null && local.endpoints_on ? 1 : 0
+  count   = local.to_tables && local.endpoints_on ? 1 : 0
   zone_id = aws_route53_zone.second_table[0].zone_id
   name    = "dynamodb.${local.second_region}.amazonaws.com"
   type    = "A"
