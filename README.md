@@ -672,6 +672,10 @@ has a signing key of its own that lay ready, since a used one is never used agai
 looks afterwards whether a store is left. Then `family_identity_rehearsal.enabled = false`, applied: the plan shows the same 20 to destroy. Then the rest of the AWS
 side. The Worker goes before its address, or the reminder takes it for gone.
 
+**Its mails** go to a stand-in, dolphin-labs' Worker `family-rehearsal-mail`, over a service binding: no real address is ever mailed. `family-rehearsal-mail.tf` gives it an
+address behind Access, for the program that plays the made-up people. **Off.** It is switched on once the Worker exists and the rehearsal's own address is on: the plan shows
+8 to add. At the end it goes first: `enabled = false`, applied, then the Worker is deleted by hand.
+
 **If it costs more than it should** ($10 in all): the same end, started with the pull request that lies ready for it.
 
 ### Family's note key (staging)
