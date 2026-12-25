@@ -284,7 +284,7 @@ class WaitingTests(unittest.TestCase):
         self.assertIn("isn't known", run(there=Log(lines=[(1, off)]))[0][0][1])
         memory = told()
         said = run(there=Log(lines=[(1, late)]), now=DAILY + hours(2), memory=memory)[0]
-        self.assertEqual(said[0][1].count("\n"), 1)  # that one fault, and that it comes every day
+        self.assertEqual(said[0][1].count("\n"), 2)  # that one fault, that it comes every day, and when it was sent
         self.assertIn("The directory's mails don't go out: one has been due for more than an hour.", said[0][1])
         self.assertEqual(run(there=Log(lines=[(1, late)]), now=DAILY + hours(3), memory=memory)[0], [])
         self.assertEqual(len(run(there=Log(lines=[(1, late)]), now=DAILY + hours(24), memory=memory)[0]), 1)
@@ -358,6 +358,26 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual(memory.held, told(DAILY - hours(24)).held)  # the real one still comes
         for event in ({"test": "true"}, None, []):
             self.assertEqual(run(event=event)[0], [])
+
+    def test_a_line_given_for_a_test_goes_the_whole_way_but_for_the_log(self):
+        line = json.dumps({"at": 1, "g": 1, "ending": {**WELL, "EndingWaiting": 1, "EndingStopped": 1, "example-secret": 1}})
+        memory, sites = told(), (SITE, {**SITE, "name": "production"})
+        sent, clean = run(event={"test": True, "site": "staging", "line": line}, there=Log(fails=True), memory=memory, sites=sites, now=OTHER_HOUR)
+        self.assertTrue(clean)
+        ((subject, message),) = sent  # that environment alone
+        self.assertEqual(subject, "TEST: Family staging: something needs a person")
+        for words in ("This is a test of the daily message. What follows is made up.", "1 case waits for a person.", "has stopped by itself", "Sent at 03:05 UTC on 30 January.", 'Please answer when you see it: "It came, at 03:05 UTC."'):
+            self.assertIn(words, message)
+        self.assertNotIn("example-secret", message + run.log)
+        self.assertNotIn("comes every day", message)
+        self.assertEqual(memory.held, told().held)
+        # never without the word "test", nor for an environment that isn't there
+        self.assertEqual(run(event={"site": "staging", "line": line}, memory=told(), now=DAILY + hours(1))[0], [])
+        for wrong in ({"line": line}, {"site": "example", "line": line}, {"site": "staging", "line": {"ending": {}}}):
+            with self.assertRaises(ValueError):
+                run(event={"test": True, **wrong})
+        self.assertIn("Sent at 16:05 UTC on 30 January.", run({**WELL, "MailsLate": 1})[0][0][1])  # and a real one says when as well
+        self.assertNotIn("Please answer", run({**WELL, "MailsLate": 1})[0][0][1])
 
     def test_everything_is_off_and_hangs_on_a_switch(self):
         self.assertEqual(re.findall(r"^\s+enabled\s+= (\w+)", IDENTITY, re.M), ["false", "false"])

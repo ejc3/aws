@@ -14,6 +14,8 @@ role that can read that log and nothing else. The line has the numbers under "en
 of it is sent or logged. What can't be read is said, and never counts as none. No message names a household, a person or an id.
 
   {"test": true}  sends one message whatever it finds, marked as a test.
+  {"test": true, "site": "staging", "line": "<a line as the directory writes it>"}  takes that line in place of the log's, for that environment alone. So what can't be made to happen yet, such as a
+                  case that waits, is still seen to arrive once. Nobody but the directory may write into its log. Nothing of a test is remembered.
 """
 
 import datetime
@@ -158,6 +160,16 @@ def of_the_alarms(cloudwatch, names):
     return ([f"Still on: {', '.join(on)}."] if on else []) + ([f"Can't be told: {', '.join(unknown)}."] if unknown else [])
 
 
+class Given:
+    """One line in place of the log, for a test: as if it had come a minute ago."""
+
+    def __init__(self, line, now):
+        self.event = {"timestamp": 0, "ingestionTime": int((now - datetime.timedelta(minutes=1)).timestamp() * 1000), "message": line}
+
+    def get_log_events(self, nextToken=None, **_):
+        return {"events": [] if nextToken else [self.event], "nextBackwardToken": "end"}
+
+
 def look(site, here, there, now):
     """For one environment: what the numbers say, how many cases, by which day, what the alarms say, and whether everything could be read."""
     lines, cases, day, alarms, read = {}, None, None, [], True
@@ -201,6 +213,10 @@ def is_new(told, lines, cases, day):
 def run(event, sites, daily_at, now, here, there, send, memory):
     """memory: how to read what was told, and how to write it."""
     test, unread = isinstance(event, dict) and event.get("test") is True, []
+    if test and "line" in event:
+        if not isinstance(event["line"], str) or event.get("site") not in [site["name"] for site in sites]:
+            raise ValueError("a line for a test needs its environment, by its name")
+        sites, there = [site for site in sites if site["name"] == event["site"]], lambda _site: Given(event["line"], now)
     try:
         state = memory[0]()
         state = state if isinstance(state, dict) else {}
@@ -218,8 +234,9 @@ def run(event, sites, daily_at, now, here, there, send, memory):
         tell = bool(said) and daily or is_new(told, lines, cases, day)
         if test or tell:
             send(f"{'TEST: ' if test else ''}Family {name}: {'something needs a person' if said else 'nothing needs a person'}",
-                 "\n".join([*(["This is a test of the daily message. What follows is what is there now."] if test else []), *(said or ["Nothing waits for a person."]),
-                            *(["This comes every day until it's settled."] if said else [])]))
+                 "\n".join([*([f"This is a test of the daily message. What follows is {'made up' if 'line' in event else 'what is there now'}."] if test else []), *(said or ["Nothing waits for a person."]),
+                            *(["This comes every day until it's settled."] if said and not test else []), f"Sent at {now:%H:%M} UTC on {now.day} {now:%B}.",
+                            *([f'Please answer when you see it: "It came, at {now:%H:%M} UTC."'] if test else [])]))
         if test:  # and the real one still comes
             continue
         before = [] if daily else told.get("about", [])

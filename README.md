@@ -5426,6 +5426,8 @@ Switching it on, each step a reviewed change of the locals in those two files, a
    `aws lambda invoke --region us-west-1 --function-name family-waiting --cli-binary-format raw-in-base64-out --payload '{"test": true}' /dev/stdout`
    **Before this, look at that environment's own line once:** it has to have `LocksLacking` and `LocksWrong`, and with mails on `MailsNoContact` and `MailsLate`, or each day says that they aren't known.
    Then tell dolphin-labs: the directory's release lets nobody ask for a deletion before this has rung there.
+   **What can't be made to happen yet is shown with a line of its own,** as the directory writes it: `--payload '{"test": true, "site": "staging", "line": "<that line>"}'`. It goes the whole way but for the log, into which only the
+   directory can write. Each test message asks for the answer "It came, at ...", and every message says when it was sent.
 4. **`job`** once the job that carries out deletions is on there: from then on "off" is a fault, of the mails too, since an end that is carried out needs them. Before real people can delete anything, on production as well. While the job runs
    and this is off, the daily message says so.
 
