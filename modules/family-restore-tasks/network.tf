@@ -155,7 +155,9 @@ resource "aws_route53_record" "second_table" {
 # AWS's scheduler deletes the endpoints itself at that time: no program of ours has to be awake, and a run that hangs or breaks off changes nothing.
 # It asks again for a day if it's refused. The next apply finds them gone, and the time passed.
 locals {
-  hourly = concat([for endpoint in aws_vpc_endpoint.private : endpoint.id], aws_vpc_endpoint.second_table[*].id)
+  hourly = merge({ for name, endpoint in aws_vpc_endpoint.private : name => endpoint.id }, { for i, endpoint in aws_vpc_endpoint.second_table : "second-table" => endpoint.id })
+  # All at once, and half an hour later each by itself: AWS says "done" also when it could not delete one of them, and may refuse a call that names one already gone.
+  endpoints_ends = merge({ end = { after = "0m", ids = values(local.hourly) } }, { for name, id in local.hourly : "again-${name}" => { after = "30m", ids = [id] } })
 }
 
 resource "aws_iam_role" "endpoints_end" {
@@ -178,16 +180,15 @@ resource "aws_iam_role_policy" "endpoints_end" {
   role  = aws_iam_role.endpoints_end[0].id
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = [{ Effect = "Allow", Action = "ec2:DeleteVpcEndpoints", Resource = [for id in local.hourly : "arn:aws:ec2:${local.here}:vpc-endpoint/${id}"] }]
+    Statement = [{ Effect = "Allow", Action = "ec2:DeleteVpcEndpoints", Resource = [for id in values(local.hourly) : "arn:aws:ec2:${local.here}:vpc-endpoint/${id}"] }]
   })
 }
 
-# Twice, half an hour apart: AWS says "done" also when it could not delete one of them, and only lists it. The second time finds nothing, which harms nothing.
 resource "aws_scheduler_schedule" "endpoints_end" {
-  for_each                     = local.endpoints_on ? { end = "0m", again = "30m" } : {}
+  for_each                     = { for name, end in local.endpoints_ends : name => end if local.endpoints_on }
   name                         = "${var.name}-restore-endpoints-${each.key}"
   description                  = "Deletes the restores' private endpoints, which are charged by the hour."
-  schedule_expression          = "at(${trimsuffix(timeadd(var.endpoints_until, each.value), "Z")})"
+  schedule_expression          = "at(${trimsuffix(timeadd(var.endpoints_until, each.value.after), "Z")})"
   schedule_expression_timezone = "UTC"
   flexible_time_window {
     mode = "OFF"
@@ -195,7 +196,7 @@ resource "aws_scheduler_schedule" "endpoints_end" {
   target {
     arn      = "arn:aws:scheduler:::aws-sdk:ec2:deleteVpcEndpoints"
     role_arn = aws_iam_role.endpoints_end[0].arn
-    input    = jsonencode({ VpcEndpointIds = local.hourly })
+    input    = jsonencode({ VpcEndpointIds = each.value.ids })
     retry_policy {
       maximum_event_age_in_seconds = 86400
       maximum_retry_attempts       = 185

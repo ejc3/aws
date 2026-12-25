@@ -165,8 +165,8 @@ run "before_a_run_keys_the_log_sts_and_the_hand_out_are_reached_inside" {
   assert {
     condition = (
       aws_scheduler_schedule.endpoints_end["end"].schedule_expression == "at(${trimsuffix(var.endpoints_until, "Z")})" &&
-      aws_scheduler_schedule.endpoints_end["again"].schedule_expression == "at(${trimsuffix(timeadd(var.endpoints_until, "30m"), "Z")})" &&
-      aws_scheduler_schedule.endpoints_end["again"].target[0].input == aws_scheduler_schedule.endpoints_end["end"].target[0].input &&
+      aws_scheduler_schedule.endpoints_end["again-kms"].schedule_expression == "at(${trimsuffix(timeadd(var.endpoints_until, "30m"), "Z")})" &&
+      alltrue([for name, e in aws_vpc_endpoint.private : jsondecode(aws_scheduler_schedule.endpoints_end["again-${name}"].target[0].input).VpcEndpointIds == [e.id]]) &&
       aws_scheduler_schedule.endpoints_end["end"].target[0].arn == "arn:aws:scheduler:::aws-sdk:ec2:deleteVpcEndpoints" &&
       toset(jsondecode(aws_scheduler_schedule.endpoints_end["end"].target[0].input).VpcEndpointIds) == toset([for e in aws_vpc_endpoint.private : e.id]) &&
       jsondecode(aws_iam_role_policy.endpoints_end[0].policy).Statement[0].Action == "ec2:DeleteVpcEndpoints" && length(jsondecode(aws_iam_role_policy.endpoints_end[0].policy).Statement[0].Resource) == 4

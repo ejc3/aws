@@ -25,6 +25,7 @@ locals {
       practised = null # { on = "2027-01-05", in = "#1234" }
       rules_on  = false
       # Whether a rehearsal is tried (family-rehearsal.tf, tried) at the time the rules go on. What it adds is under the rules then, and a plan that changes only one of the two is refused.
+      # Never in the same change as tried: a plan can't see that, and the apply would stop half way.
       rules_with_a_rehearsal = false
       lifted                 = null # "#1234", only while the rules are off for a reviewed change
     }
@@ -53,7 +54,7 @@ resource "terraform_data" "family_recovery_key_gate" {
     }
     precondition {
       condition     = !each.value.rules_on || each.value.rules_with_a_rehearsal == contains(keys(local.family_rehearsal_tried), each.key)
-      error_message = "While the rules are on, nothing of a rehearsal comes or goes in the recovery key: the rules refuse it, in the middle of the apply. Three applies, as above: rules off, then tried, then rules on with rules_with_a_rehearsal."
+      error_message = "The order is: the place for restores, the key and the rehearsal (tried) together; the practice, on made-up copies alone; then the rules, with rules_with_a_rehearsal as tried is; and only then the real key is used. While the rules are on they refuse what tried changes, in the middle of an apply. So the rehearsal comes or goes in three applies: rules off, then tried, then rules on again."
     }
     precondition {
       condition     = !each.value.rules_on || (each.value.enabled && each.value.practised != null)

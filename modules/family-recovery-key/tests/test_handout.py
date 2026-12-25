@@ -129,6 +129,11 @@ class HandOutTests(unittest.TestCase):
         self.assertTrue(self.account.messages[-1].startswith("Family recovery key (stage), REHEARSAL with made-up households: the session"))
         self.assertEqual([one[0] for one in self.account.dynamodb.items["uses"] if one[0].startswith("restore#")], ["restore#rehearsal#rehearsal#r_example"])
 
+    def test_a_message_begins_by_saying_when_nothing_real_is_opened(self):
+        for purpose, words in (("practice", "Family recovery key (stage), PRACTICE with made-up copies: approve"), ("trial", "Family recovery key (stage): approve")):
+            self.account.approve(purpose=purpose)
+            self.assertTrue(self.account.messages[-1].startswith(words), purpose)
+
     def test_the_rehearsals_task_gets_nothing_else(self):
         settings = self.rehearse()
         for purpose in ("practice", "trial", "restore"):
