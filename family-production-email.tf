@@ -1,6 +1,6 @@
 variable "family_production_email_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Provision SES in the Family production account after its Family alerts topic is ready."
 
   validation {
