@@ -239,7 +239,18 @@ class SayTests(unittest.TestCase):
         self.aws.opened(NOW + timedelta(minutes=10))
         self.assertEqual(self.aws.run("opened", "#1234", "r_1", now=NOW + timedelta(hours=1))[0], 0)
         self.assertEqual(self.aws.read("opened"), {"v": 1, "environment": "stage", "account": "111122223333", "key": KEY["arn"], "opened": "2027-01-05T12:30:00Z",
-                                                   "opened_in": "ejc3/aws#1234", "rules_since": "2027-01-05T12:00:00Z", "written_at": "2027-01-05T13:00:00Z"})
+                                                   "opened_in": "ejc3/aws#1234", "rules_since": "2027-01-05T12:00:00Z", "written_at": "2027-01-05T13:00:00Z", "program": "0" * 40})
+
+    def test_a_program_that_names_no_whole_version_is_said_as_none(self):
+        self.aws.run("rules", "on")
+        self.aws.read_whole("r_1", SET(10), False)
+        self.aws.opened(NOW + timedelta(minutes=10))
+        place = "restore-reports/r_1/opening"
+        whole = json.loads(self.aws.objects[place])
+        for commit in ("0" * 39, "0" * 41, "main", "", None, 5, "A" * 40, "0" * 40 + "\n"):
+            self.aws.objects[place] = json.dumps({**whole, "commit": commit})
+            self.assertEqual(self.aws.run("opened", "#1234", "r_1", now=NOW + timedelta(hours=1))[0], 0, commit)
+            self.assertIsNone(self.aws.read("opened")["program"], commit)
 
     def test_one_that_was_let_go_of_stays_in_the_record_for_the_oldest_list_the_watcher_takes(self):
         self.aws.run("rules", "on")
