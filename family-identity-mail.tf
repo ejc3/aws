@@ -12,8 +12,10 @@
 # While it is off SES refuses each of these mails, the codes to sign in with included, and the service sends what waits later.
 
 locals {
-  # On and off with the broker, whose federation provider the role trusts, and with staging's alarms, which these mails need.
-  family_identity_mail = var.family_staging_alerts_enabled ? module.family_key_broker_stage : {}
+  # On and off with the broker, whose federation provider the role trusts, with staging's alarms, which these mails need, and with the
+  # address's own set (family-staging-alerts.tf). Without that one a mail that names no set would need a right on the address alone, which
+  # this role has, and the switch wouldn't stop it.
+  family_identity_mail = var.family_staging_alerts_enabled && var.family_staging_sign_in_events_enabled ? module.family_key_broker_stage : {}
   family_identity_mail_alarms = {
     complained = { metric = "Complaint", count = 1, minutes = 5, says = "Somebody marked a mail of the identity service's as unwanted" }
     bounced    = { metric = "Bounce", count = 2, minutes = 60, says = "2 mails of the identity service's or more bounced within an hour" }

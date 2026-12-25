@@ -34,6 +34,9 @@ class Sending(unittest.TestCase):
         self.assertRegex(used, r"configuration_set_arn = aws_sesv2_configuration_set\.family_identity_stage\[each\.key\]\.arn\n")
         self.assertRegex(used, r"only_to\s+= local\.family_stage_test_inbox\.domain\n")
 
+    def test_there_is_no_such_role_where_a_mail_that_names_no_set_would_go(self):
+        self.assertIn("family_identity_mail = var.family_staging_alerts_enabled && var.family_staging_sign_in_events_enabled ? module.family_key_broker_stage : {}\n", TF)
+
     def test_each_plan_asks_aws_what_the_role_may_send(self):
         asks = dict(re.findall(r"^    (\w+)\s+= \{ may = (true|false),", TF, re.M))
         self.assertEqual(asks, {"test_inbox": "true", "stranger": "false", "both": "false", "lookalike": "false", "nobody": "false", "other_set": "false"})
