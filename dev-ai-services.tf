@@ -457,7 +457,7 @@ resource "aws_iam_role_policy" "dev_server_app_store_connect" {
       Effect    = "Allow"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.app_store_connect.arn
-      Condition = { StringEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } }
+      Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn } }
     }]
   })
 }

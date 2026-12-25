@@ -610,6 +610,26 @@ class LambdaTests(unittest.TestCase):
         self.assertEqual({i for d, i, _ in w.log if d == cr.DOC_SIGN}, {"i-srv"})
         self.assertNotIn("i-srv", {i for d, i, _ in w.log if d != cr.DOC_SIGN})
 
+    def test_a_client_in_another_region_renews_against_the_home_region_server(self):
+        home = FakeWorld(days(25, 25), NOW, instances={"claude-master-server": "i-srv", "nextjs-dev": "i-nx"})
+        ohio = FakeWorld(days(25, 4), NOW, instances={"fcvm-metal-arm": "i-arm-ohio"})
+        clients = dict(home.clients(), regions={"us-east-2": {"ec2": ohio, "ssm": ohio}})
+        old_clients = cr.CLIENTS
+        try:
+            cr.CLIENTS = [
+                {"name": "nextjs-colton", "instance": "nextjs-dev", "account": "colton", "region": "us-west-1"},
+                {"name": "fcvm-arm", "instance": "fcvm-metal-arm", "account": "ubuntu", "region": "us-east-2"},
+            ]
+            out = cr.lambda_handler({}, None, clients=clients, now=NOW, sleep=NO_SLEEP)
+        finally:
+            cr.CLIENTS = old_clients
+        self.assertEqual([(d, i) for d, i, _ in ohio.log],
+                         [(cr.DOC_STATUS, "i-arm-ohio"), (cr.DOC_REQUEST, "i-arm-ohio"),
+                          (cr.DOC_INSTALL, "i-arm-ohio"), (cr.DOC_STATUS, "i-arm-ohio")])
+        self.assertIn((cr.DOC_SIGN, "i-srv"), [(d, i) for d, i, _ in home.log])
+        self.assertNotIn(cr.DOC_SIGN, [d for d, _, _ in ohio.log])
+        self.assertTrue(any("fcvm-arm:" in line and "RENEWED" in line for line in out["report"]))
+
     def test_a_step_that_never_finishes_is_an_error_not_a_hang(self):
         class Stuck(FakeWorld):
             def get_command_invocation(self, CommandId, InstanceId):

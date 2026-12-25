@@ -137,9 +137,32 @@ if [[ "$SITE" == lights ]]; then
   rm -f "$TKERR"
 fi
 
+# Lights' Apple key (lights-apple-key.tf): in THIS account, read with the caller's own credentials, and made into the
+# Worker's four APNS_ names by scripts/lights-apple-key.py. With no value yet the site is loaded without it (messages stay
+# off); any other failure refuses the whole load.
+APPLE_KEY=""
+if [[ "$SITE" == lights ]]; then
+  AKERR=$(mktemp)
+  if ! APPLE_KEY=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id lights/apple-key --query SecretString --output text 2>"$AKERR"); then
+    APPLE_KEY=""
+    if grep -q ResourceNotFoundException "$AKERR"; then
+      echo "lights/apple-key has no value yet: loading without Apple's key (messages to phones stay off)" >&2
+    else
+      echo "could not read lights/apple-key in this account:" >&2
+      sed 's/^/  /' "$AKERR" >&2
+      rm -f "$AKERR"
+      exit 1
+    fi
+  fi
+  rm -f "$AKERR"
+  if [[ -n "$APPLE_KEY" ]]; then
+    APPLE_KEY=$(APPLE_KEY_JSON="$APPLE_KEY" MANAGED="$MANAGED" python3 "$(dirname "${BASH_SOURCE[0]}")/lights-apple-key.py") || exit 1
+  fi
+fi
+
 # Refuse anything that is not a plain {NAME: non-empty string} object, or that is Vercel's placeholder for a hidden value,
 # and a name in both containers; the merged object goes to stdout, names and refusals to stderr.
-JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" python3 -c '
+JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" APPLE_KEY="$APPLE_KEY" python3 -c '
 import json, os, re, sys
 merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
@@ -234,6 +257,10 @@ if sys.argv[1] == "lights" and tracking:
     if "LIGHTS_TRACKING_API_KEY" in merged:
         sys.exit("LIGHTS_TRACKING_API_KEY is in both containers: each name has one owner (lights/tracking-api-key)")
     merged["LIGHTS_TRACKING_API_KEY"] = tracking
+for k, v in json.loads(os.environ.get("APPLE_KEY") or "{}").items():
+    if k in merged:
+        sys.exit("%s is in two containers: each name has one owner (lights-apple-key.tf)" % k)
+    merged[k] = v
 musickit = os.environ.get("MUSICKIT", "")
 if musickit:
     try:
@@ -258,7 +285,7 @@ if musickit:
 print("workers-stage/%s: loading %d names into %s: %s" % (sys.argv[1], len(merged), sys.argv[2], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$SITE" "$WORKER")
-unset OUT_OF_BAND MANAGED MUSICKIT TRACKING
+unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY TRACKING
 
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 CLOUDFLARE_API_TOKEN=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id cloudflare-workers-deploy-token --query SecretString --output text | tr -d '\n')

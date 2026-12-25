@@ -351,9 +351,9 @@ esac
 
 
 class AdminKeyTests(unittest.TestCase):
-    """Reprovisioning keeps the exact instance public key only for the three accounts the owner uses."""
+    """Reprovisioning keeps the exact instance public key only for the four accounts the owner uses."""
 
-    def test_owner_key_is_declared_only_for_ejc3_colton_and_connor(self):
+    def test_owner_key_is_declared_only_for_ejc3_colton_connor_and_colin(self):
         user_data = (ROOT / "nextjs-user-data.tf").read_text()
         key = re.search(r'echo "(ssh-ed25519 \S+ fcvm-ec2)" >> /home/ubuntu/.ssh/authorized_keys',
                         (ROOT / "runner-autoscale.tf").read_text()).group(1)
@@ -362,11 +362,12 @@ class AdminKeyTests(unittest.TestCase):
         reference = "local.nextjs_owner_phone_ssh_key"
         users = dict(re.findall(r'(?ms)^    (\w+) = \[(.*?)^    \]', keys))
         self.assertEqual({user for user, entries in users.items() if reference in entries},
-                         {"ejc3", "colton", "connor"})
-        self.assertEqual(keys.count(reference), 3)
+                         {"ejc3", "colton", "connor", "colin"})
+        self.assertEqual(keys.count(reference), 4)
         restricted = '"no-agent-forwarding ${' + reference + '}"'
         self.assertIn(restricted, users["colton"])
         self.assertIn(restricted, users["connor"])
+        self.assertIn(restricted, users["colin"])
         self.assertNotIn(restricted, users["ejc3"])
         self.assertRegex(users["colton"], r'"ssh-ed25519 \S+ colton"')
         machine = (SCRIPTS / "host" / "nextjs-ct-machine").read_text()
@@ -429,50 +430,93 @@ class EternalTerminalTests(unittest.TestCase):
     def test_the_build_is_pinned_and_checked_and_each_listed_account_gets_its_own_port(self):
         self.assertRegex(CT_USER_DATA, r'eternal_terminal = \{ url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7\.x/et-aarch64\.tar\.gz", sha256 = local\.et_release\.sha256\.aarch64, ports = local\.nextjs_ct_et_ports \}')
         self.assertRegex((ROOT / "jumpbox2-user-data.tf").read_text(), r'aarch64 = "[0-9a-f]{64}"\n\s+x86_64  = "[0-9a-f]{64}"')
-        self.assertIn("nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023 }", CT_USER_DATA)
+        self.assertIn("nextjs_ct_et_ports = { ejc3 = 2022, connor = 2023, colin = 2024, colton = 2025 }", CT_USER_DATA)
         provision = (SCRIPTS / "ct" / "provision").read_text()
         self.assertIn('echo "$ET_SHA  $ET_TMP/et.tgz" | sha256sum -c -', provision)
         self.assertIn(".eternal_terminal.ports[$u]", provision)
 
-    def run_provision_et(self, installed_sha=None):
-        """Run provision's Eternal Terminal block with fake cfg, curl and systemctl in a temp root."""
+    def run_provision_et(self, installed_sha=None, missing_pkgs=(), apt_install_exit=0):
+        """Run provision's Eternal Terminal block with fake cfg, dpkg-query, apt-get, curl and systemctl in a temp root."""
         import subprocess, tempfile, hashlib
         provision = (SCRIPTS / "ct" / "provision").read_text()
         block = "ET_PORT=" + provision.split("ET_PORT=", 1)[1].split("\n\n# Network", 1)[0]
-        tmp = Path(tempfile.mkdtemp())
-        root, stubs, dist = tmp / "root", tmp / "stubs", tmp / "dist"
-        for d in (root / "usr/bin", root / "usr/local/lib", root / "etc/systemd/system", stubs, dist):
-            d.mkdir(parents=True)
-        for name in ("et", "etserver", "etterminal"):
-            (dist / name).write_text("#!/bin/sh\n")
-        subprocess.run(["tar", "czf", str(tmp / "et.tgz"), "-C", str(dist), "et", "etserver", "etterminal"], check=True)
-        sha = hashlib.sha256((tmp / "et.tgz").read_bytes()).hexdigest()
-        if installed_sha:
-            (root / "usr/local/lib/et-installed").write_text(installed_sha.replace("SAME", sha) + "\n")
-        for name, body in (("curl", f'while [ $# -gt 0 ]; do [ "$1" = -o ] && cp {tmp}/et.tgz "$2"; shift; done\n'),
-                           ("apt-get", "exit 0\n"), ("systemctl", f'echo "$*" >> {tmp}/systemctl.log\n')):
-            (stubs / name).write_text("#!/bin/bash\n" + body)
-            (stubs / name).chmod(0o755)
-        for path in ("/usr/bin/", "/usr/local/lib/", "/etc/systemd/system/"):
-            block = block.replace(path, f"{root}{path}")
-        prelude = (f'U=connor\nwarn() {{ echo "WARN $*"; }}\n'
-                   f'cfg() {{ case "$*" in *ports*) echo 2023;; *.url*) echo https://example.org/et.tgz;; '
-                   f'*sha256*) echo {sha};; esac; }}\n')
-        r = subprocess.run(["bash", "-c", prelude + block], env={"PATH": f"{stubs}:/usr/bin:/bin"},
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        log = tmp / "systemctl.log"
-        return root, log.read_text() if log.exists() else "", r.stdout
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            root, stubs, dist = tmp / "root", tmp / "stubs", tmp / "dist"
+            for d in (root / "usr/bin", root / "usr/local/lib", root / "etc/systemd/system", stubs, dist):
+                d.mkdir(parents=True)
+            for name in ("et", "etserver", "etterminal"):
+                (dist / name).write_text("#!/bin/sh\n")
+            subprocess.run(["tar", "czf", str(tmp / "et.tgz"), "-C", str(dist), "et", "etserver", "etterminal"], check=True)
+            sha = hashlib.sha256((tmp / "et.tgz").read_bytes()).hexdigest()
+            if installed_sha:
+                (root / "usr/local/lib/et-installed").write_text(installed_sha.replace("SAME", sha) + "\n")
+            missing_case = "|".join(missing_pkgs)
+            dpkg_body = (
+                f'case "$3" in {missing_case}) exit 1 ;; *) echo "install ok installed" ;; esac\n'
+                if missing_case else 'echo "install ok installed"\n'
+            )
+            apt_body = (
+                f'echo "$*" >> {tmp}/apt.log\n'
+                f'case "$1" in install) exit {apt_install_exit} ;; *) exit 0 ;; esac\n'
+            )
+            for name, body in (("curl", f'while [ $# -gt 0 ]; do [ "$1" = -o ] && cp {tmp}/et.tgz "$2"; shift; done\n'),
+                               ("dpkg-query", dpkg_body),
+                               ("apt-get", apt_body),
+                               ("systemctl", f'echo "$*" >> {tmp}/systemctl.log\n')):
+                (stubs / name).write_text("#!/bin/bash\n" + body)
+                (stubs / name).chmod(0o755)
+            for path in ("/usr/bin/", "/usr/local/lib/", "/etc/systemd/system/"):
+                block = block.replace(path, f"{root}{path}")
+            prelude = (f'U=connor\nwarn() {{ echo "WARN $*"; }}\n'
+                       f'cfg() {{ case "$*" in *ports*) echo 2023;; *.url*) echo https://example.org/et.tgz;; '
+                       f'*sha256*) echo {sha};; esac; }}\n')
+            r = subprocess.run(["bash", "-c", prelude + block], env={"PATH": f"{stubs}:/usr/bin:/bin"},
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            log = tmp / "systemctl.log"
+            apt_log = tmp / "apt.log"
+            return (
+                (root / "usr/bin/etserver").exists(),
+                log.read_text() if log.exists() else "",
+                apt_log.read_text().splitlines() if apt_log.exists() else [],
+                r.stdout,
+            )
 
     def test_a_new_build_is_installed_and_the_running_etserver_restarted(self):
-        root, systemctl, out = self.run_provision_et(installed_sha="0" * 64)
-        self.assertTrue((root / "usr/bin/etserver").exists())
+        installed, systemctl, apt_calls, out = self.run_provision_et(installed_sha="0" * 64)
+        self.assertTrue(installed)
+        self.assertEqual(apt_calls, [])
         self.assertIn("enable --now etserver.service", systemctl)
         self.assertEqual(systemctl.count("restart etserver.service"), 1, out)
 
     def test_the_installed_build_is_not_restarted(self):
-        root, systemctl, _ = self.run_provision_et(installed_sha="SAME")
-        self.assertFalse((root / "usr/bin/etserver").exists())
+        installed, systemctl, apt_calls, _ = self.run_provision_et(installed_sha="SAME")
+        self.assertFalse(installed)
+        self.assertEqual(apt_calls, [])
+        self.assertNotIn("restart", systemctl)
+
+    def test_missing_runtime_libs_refresh_apt_before_install_and_restart_etserver(self):
+        installed, systemctl, apt_calls, out = self.run_provision_et(
+            installed_sha="SAME", missing_pkgs=("libprotobuf32t64",)
+        )
+        self.assertFalse(installed)
+        self.assertEqual(apt_calls, [
+            "update -q",
+            "install -y -q --no-install-recommends libprotobuf32t64",
+        ])
+        self.assertEqual(systemctl.count("restart etserver.service"), 1, out)
+        self.assertNotIn("WARN", out)
+
+    def test_failed_runtime_lib_install_warns_without_restarting(self):
+        _, systemctl, apt_calls, out = self.run_provision_et(
+            installed_sha="SAME", missing_pkgs=("libprotobuf32t64",), apt_install_exit=100
+        )
+        self.assertEqual(apt_calls, [
+            "update -q",
+            "install -y -q --no-install-recommends libprotobuf32t64",
+        ])
+        self.assertIn("WARN Eternal Terminal runtime libraries failed", out)
         self.assertNotIn("restart", systemctl)
 
     def test_the_ports_cannot_take_ssh_or_the_credential_server(self):
@@ -481,7 +525,7 @@ class EternalTerminalTests(unittest.TestCase):
 
     def test_each_port_is_open_in_the_security_group(self):
         sg = (ROOT / "nextjs-dev.tf").read_text()
-        for port in (2022, 2023):
+        for port in (2022, 2023, 2024, 2025):
             self.assertRegex(sg, r"from_port\s+= %d\n\s+to_port\s+= %d\n\s+protocol\s+= \"tcp\"" % (port, port))
 
     def test_the_firewall_forwards_the_port_from_outside_to_that_container_only(self):

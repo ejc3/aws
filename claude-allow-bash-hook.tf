@@ -64,3 +64,41 @@ resource "aws_ssm_association" "claude_allow_bash_hook" {
     EOT
   }
 }
+
+resource "aws_ssm_association" "claude_allow_bash_hook_ohio" {
+  provider = aws.ohio
+  count    = var.enable_firecracker_ohio_instance ? 1 : 0
+
+  name                = "AWS-RunShellScript"
+  association_name    = "claude-allow-bash-hook-fcvm-metal-arm-ubuntu"
+  schedule_expression = "rate(1 day)"
+  max_concurrency     = "1"
+  max_errors          = "1"
+
+  targets {
+    key    = "InstanceIds"
+    values = [aws_instance.firecracker_dev_ohio[0].id]
+  }
+
+  parameters = {
+    executionTimeout = "120"
+    commands         = <<-EOT
+      set -eu
+      user='ubuntu'
+      home=$(getent passwd "$user" | cut -d: -f6)
+      [ -d "$home" ]
+      cd /
+      files=$(mktemp -d)
+      trap 'rm -rf "$files"' EXIT
+      chmod 0755 "$files"
+      cat > "$files/claude-allow-bash-hook.pl" <<'PERL'
+      ${chomp(file("${path.module}/scripts/claude-allow-bash-hook.pl"))}
+      PERL
+      cat > "$files/claude-allow-bash-hook.py" <<'PYTHON'
+      ${chomp(file("${path.module}/scripts/claude-allow-bash-hook.py"))}
+      PYTHON
+      chmod 0644 "$files"/*
+      runuser -u "$user" -- env HOME="$home" python3 -I "$files/claude-allow-bash-hook.py"
+    EOT
+  }
+}

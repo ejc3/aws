@@ -7,7 +7,8 @@
 # Applying dolphin-aws happens on nextjs-dev and fcvm-metal-arm, never in CI: nextjs-dev's instance role, and dev-server-role
 # from fcvm-arm's instance only (owner, 2026-10-22: "i want fcvm to have rights and ejc3 on dolphin"), may assume
 # `dolphin-terraform` (AdministratorAccess inside the Dolphin account, one-hour sessions). nextjs-dev's may also take
-# `dolphin-ci-controller-read`, which dolphin-aws owns and which only reads. Neither may take anything else there.
+# `dolphin-ci-controller-read` and `dolphin-read`, which dolphin-aws owns and which only read. Neither may take anything
+# else there.
 #
 # BOX-WIDE GRANT. An instance-role grant is a grant to the whole box. Every account on nextjs-dev has full passwordless
 # sudo and agents run there, so ANYONE ON THAT BOX CAN APPLY IN THE DOLPHIN ACCOUNT (the member containers' session policies
@@ -150,8 +151,9 @@ resource "aws_iam_role_policy_attachment" "dolphin_terraform_admin" {
 }
 
 # The one grant on the management-account side: nextjs-dev may assume exactly that role, for reviewed applies, and
-# dolphin-aws's reader of the CI controller's logs (its ci-controller-read.tf, read-only), so that looking at a log never
-# takes an administrator's session.
+# dolphin-aws's two readers, so that looking never takes an administrator's session: the CI controller's logs (its
+# ci-controller-read.tf), and dolphin-labs' functions, services and jobs' logs (its dolphin-read.tf). What each may read, and
+# which session of nextjs-dev's role may take it, is said there.
 resource "aws_iam_role_policy" "nextjs_dev_dolphin_terraform" {
   name = "assume-dolphin-terraform"
   role = aws_iam_role.nextjs_dev.id
@@ -163,10 +165,14 @@ resource "aws_iam_role_policy" "nextjs_dev_dolphin_terraform" {
       Action   = "sts:AssumeRole"
       Resource = aws_iam_role.dolphin_terraform.arn
       }, {
-      Sid      = "ReadTheDolphinCiController"
-      Effect   = "Allow"
-      Action   = "sts:AssumeRole"
-      Resource = "arn:aws:iam::${local.dolphin_account_id}:role/dolphin-ci-controller-read"
+      # One statement for both: this role's inline policies are near IAM's 10,240-character total.
+      Sid    = "LookAtDolphin"
+      Effect = "Allow"
+      Action = "sts:AssumeRole"
+      Resource = [
+        "arn:aws:iam::${local.dolphin_account_id}:role/dolphin-ci-controller-read",
+        "arn:aws:iam::${local.dolphin_account_id}:role/dolphin-read",
+      ]
     }]
   })
 }

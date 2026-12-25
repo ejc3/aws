@@ -33,17 +33,18 @@ class BrowserRunTests(unittest.TestCase):
             ('resource "cloudflare_account_token"', "browser_run"),
             ('resource "aws_secretsmanager_secret_version"', "cloudflare_browser_run"),
         ):
-            self.assertRegex(block(kind, name), r"count\s*= var\.enable_firecracker_instance \? 1 : 0")
+            self.assertRegex(block(kind, name), r"count\s*= var\.enable_firecracker_ohio_instance \? 1 : 0")
 
     def test_token_is_pinned_to_the_exact_primary_arm_host_addresses(self):
         token = block('resource "cloudflare_account_token"', "browser_run")
         self.assertIn("request_ip = { in = concat(local.browser_run_arm_ipv4, local.browser_run_arm_ipv6) }", token)
-        self.assertIn('for eip in aws_eip.firecracker_dev_next : "${eip.public_ip}/32"', TF)
+        self.assertIn('for eip in aws_eip.firecracker_dev_ohio : "${eip.public_ip}/32"', TF)
         self.assertIn('for ip in eni.ipv6_addresses : "${ip}/128"', TF)
         self.assertIn('for eni in data.aws_network_interface.browser_run_arm :', TF)
         eni = block('data "aws_network_interface"', "browser_run_arm")
-        self.assertIn("id    = aws_network_interface.firecracker_dev[count.index].id", eni)
-        self.assertIn("depends_on = [terraform_data.firecracker_dev_host_ipv6]", eni)
+        self.assertIn("provider = aws.ohio", eni)
+        self.assertIn("id       = aws_network_interface.firecracker_dev_ohio[count.index].id", eni)
+        self.assertIn("depends_on = [terraform_data.firecracker_dev_ohio_host_ipv6]", eni)
         self.assertIn('length(local.browser_run_arm_ipv4) == 1 && length(local.browser_run_arm_ipv6) == 1', token)
         self.assertNotRegex(TF, r"aws_eip\.(jumpbox|x86_dev)|ipv6_prefixes|local\.dev_fleet_subnets")
 
@@ -65,7 +66,7 @@ class BrowserRunTests(unittest.TestCase):
 
     def test_the_dev_grant_requires_credentials_issued_to_the_managed_primary_arm(self):
         self.assertIn("browser_run_dev_role = aws_iam_role.dev_server.arn", TF)
-        self.assertIn('for instance in aws_instance.firecracker_dev : "${aws_iam_role.dev_server.unique_id}:${instance.id}"', TF)
+        self.assertIn('for instance in aws_instance.firecracker_dev_ohio : "${aws_iam_role.dev_server.unique_id}:${instance.id}"', TF)
         trust = block('resource "aws_iam_role"', "dev_server", (ROOT / "dev-instance-common.tf").read_text())
         self.assertIn('Principal = { Service = "ec2.amazonaws.com" }', trust)
         self.assertEqual(trust.count("Principal"), 1)

@@ -150,8 +150,31 @@ if [[ "$SITE" == dolphin-maps ]]; then
   rm -f "$MKERR"
 fi
 
+# Lights' Apple key (lights-apple-key.tf): in THIS account, read with the caller's own credentials, and made into the
+# Worker's four APNS_ names by scripts/lights-apple-key.py. With no value yet the site is loaded without it (messages stay
+# off); any other failure refuses the whole load.
+APPLE_KEY=""
+if [[ "$SITE" == lights ]]; then
+  AKERR=$(mktemp)
+  if ! APPLE_KEY=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id lights/apple-key --query SecretString --output text 2>"$AKERR"); then
+    APPLE_KEY=""
+    if grep -q ResourceNotFoundException "$AKERR"; then
+      echo "lights/apple-key has no value yet: loading without Apple's key (messages to phones stay off)" >&2
+    else
+      echo "could not read lights/apple-key in this account:" >&2
+      sed 's/^/  /' "$AKERR" >&2
+      rm -f "$AKERR"
+      exit 1
+    fi
+  fi
+  rm -f "$AKERR"
+  if [[ -n "$APPLE_KEY" ]]; then
+    APPLE_KEY=$(APPLE_KEY_JSON="$APPLE_KEY" MANAGED="$MANAGED" python3 "$(dirname "${BASH_SOURCE[0]}")/lights-apple-key.py") || exit 1
+  fi
+fi
+
 # Merge and check in one place; the merged object goes to stdout, names and refusals to stderr.
-JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" MANAGED_CONTAINER="$MANAGED_CONTAINER" OUT_OF_BAND_NAMES="$OUT_OF_BAND_NAMES" python3 -c '
+JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" APPLE_KEY="$APPLE_KEY" MANAGED_CONTAINER="$MANAGED_CONTAINER" OUT_OF_BAND_NAMES="$OUT_OF_BAND_NAMES" python3 -c '
 import json, os, re, sys
 merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
@@ -188,6 +211,10 @@ if required:
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
+for k, v in json.loads(os.environ.get("APPLE_KEY") or "{}").items():
+    if k in merged:
+        sys.exit("%s is in two containers: each name has one owner (lights-apple-key.tf)" % k)
+    merged[k] = v
 musickit = os.environ.get("MUSICKIT", "")
 if musickit:
     try:
@@ -213,7 +240,7 @@ source = {"dolphin-labs": "Dolphin news", "lights": "browserbase/credentials and
 print("%s: loading %d names into %s: %s" % (source, len(merged), sys.argv[2], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$SITE" "$WORKER")
-unset OUT_OF_BAND MANAGED MUSICKIT
+unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY
 
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 CLOUDFLARE_API_TOKEN=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id cloudflare-workers-deploy-token --query SecretString --output text | tr -d '\n')
