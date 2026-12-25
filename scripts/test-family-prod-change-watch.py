@@ -148,9 +148,29 @@ class Telling(unittest.TestCase):
                   entry("POST", "access/apps", resource={"request": {"domain": "preview.example.com"}})):
             self.assertTrue(self.later(e), e)
             self.assertFalse(self.later(e, NO_LISTS), e)
-        for path in ("access/apps/x", "access/policies/x", "access/groups/x", "access/apps/x/policies/y"):
+        for path in ("access/policies/x", "access/groups/x", "access/apps/x/policies/y"):
             self.assertTrue(self.later(entry("PUT", path), where="Access"), path)
             self.assertFalse(self.later(entry("PUT", path), NO_LISTS, "Access"), path)
+
+    def test_a_name_under_or_above_productions_is_productions_and_one_beside_is_not(self):
+        def made(name):
+            return self.later(zone_entry("POST", "dns_records", name=name))
+        self.assertFalse(made("deeper.api.example.com"), "under")
+        self.assertFalse(made("example.com"), "above")
+        self.assertTrue(made("other.example.com"), "beside")
+        self.assertTrue(made("otherapi.example.com"), "beside")
+
+    def test_a_change_to_an_application_waits_only_with_another_name(self):
+        def app(method, **body):
+            return self.later(entry(method, "access/apps/x", resource={"request": body} if body else {}), where="Access")
+        for method in ("PUT", "PATCH", "POST"):
+            self.assertFalse(app(method), method)
+            self.assertFalse(app(method, name="no hostname"), method)
+            self.assertTrue(app(method, domain="preview.example.com"), method)
+            self.assertFalse(app(method, domain="api.example.com"), method)
+        self.assertTrue(app("DELETE"))
+        self.assertFalse(self.later(entry("DELETE", "access/apps/app"), where="Access"))
+        self.assertFalse(self.later(entry("DELETE", "access/apps/x"), NO_LISTS, "Access"))
 
     def test_what_names_production_or_does_not_show_is_told_at_once(self):
         for e in (zone_entry("POST", "dns_records", name="api.example.com"), zone_entry("POST", "dns_records", name="api"),
@@ -271,18 +291,18 @@ class Run(unittest.TestCase):
         late["action"]["time"] = "2025-12-31T01:00:00Z"
         daily = self.run_it(page([entry(id="1"), late]), run="daily")
         self.assertIn("since=2025-12-30T12%3A30%3A00Z", daily.seen[0].full_url)
-        self.assertEqual(daily.metrics, [{"Changes": 1}])
+        self.assertEqual(daily.metrics, [{"Changes": 1, "DailyLooked": 1}])
         self.assertIn("1 change(s)", daily.mail[0])
 
     def test_the_rest_of_the_zone_and_access_is_one_mail_a_day_with_nothing_left_out(self):
-        other = [entry("PUT", "access/apps/x", id=f"o{n}") for n in range(30)]
+        other = [entry("PUT", "access/apps/x/policies/y", id=f"o{n}") for n in range(30)]
         other.append(entry("POST", uri=f"/zones/{ZONE}/dns_records", id="dns", resource={"request": {"name": "p.example.com"}}))
         recent = self.run_it(page(other))
         self.assertEqual((recent.mail, recent.telegram, recent.metrics), ([], [], [{"Changes": 0, "Looked": 1}]))
         daily = self.run_it(page(other), run="daily")
-        self.assertEqual((len(daily.mail), daily.telegram, daily.metrics), (1, [], [{"Changes": 0}]))
+        self.assertEqual((len(daily.mail), daily.telegram, daily.metrics), (1, [], [{"Changes": 0, "DailyLooked": 1}]))
         self.assertIn("31 other change(s)", daily.mail[0])
-        self.assertIn("- 30 x Access: application update, by a token", daily.mail[0])
+        self.assertIn("- 30 x Access: policy update, by a token", daily.mail[0])
         self.assertIn("- 1 x a zone: DNS, routes, rules, certificates, scripts, mail or settings: DNS record update, by a token", daily.mail[0])
         self.assertEqual(self.run_it(page(other), run="daily").mail, [])
 
@@ -306,6 +326,8 @@ class Run(unittest.TestCase):
         ran = self.run_it(page([]), env={"WORKERS": "[]"})
         self.assertIsInstance(ran.result, ValueError)
         self.assertEqual(ran.metrics, [])
+        ran = self.run_it(OSError("down"), run="daily")
+        self.assertEqual(ran.metrics, [])
 
 
 def variable(name):
@@ -322,7 +344,7 @@ class Terraform(unittest.TestCase):
         self.assertIn("family_prod_change_watch         = var.family_prod_change_watch_enabled ? 1 : 0", TF)
         self.assertRegex(TF, r"(?s)family_prod_change_watch_runs = var\.family_prod_change_watch_enabled \? \{.*?\n  \} : \{\}\n")
         blocks = re.findall(r'^(resource|data|module|output|import|ephemeral|provider|check) "(\w+)".*?\{\n(.*?)^\}', TF, re.M | re.S)
-        self.assertEqual(len(blocks), 18)
+        self.assertEqual(len(blocks), 19)
         gates = (r"count\s+= local\.family_prod_change_watch",
                  r"for_each\s+= local\.family_prod_change_watch_runs",
                  r"for_each\s+= aws_cloudwatch_event_rule\.family_prod_change_watch")
@@ -341,15 +363,15 @@ class Terraform(unittest.TestCase):
                               ("access_app_ids", r"\[\]"), ("access_policy_ids", r"\[\]"), ("access_group_ids", r"\[\]"),
                               ("admin_token_id", "null")):
             self.assertRegex(variable(f"family_prod_change_watch_{name}"), rf"default\s+= {default}\n")
-        self.assertIn("[local.family_production_api_host, local.family_production_sync_host]", TF)
+        self.assertIn("[local.family_production_api_host, local.family_production_sync_host, local.family_email_sender.domain]", TF)
         self.assertIn("endpoint  = local.browser_manager_owner", TF)
         self.assertIn("permission_groups = [{ id = local.account_settings_read }]", TF)
         self.assertNotIn("aws.family", TF)
         for run, rate in (("recent", "5 minutes"), ("daily", "1 day")):
             self.assertRegex(TF, rf'{run}\s+= \{{ name = "[a-z-]+", rate = "rate\({rate}\)"')
 
-    def test_the_three_alarms(self):
-        self.assertEqual(TF.count('resource "aws_cloudwatch_metric_alarm"'), 3)
+    def test_the_four_alarms(self):
+        self.assertEqual(TF.count('resource "aws_cloudwatch_metric_alarm"'), 4)
         changed = resource("aws_cloudwatch_metric_alarm", "family_prod_cloudflare_changed")
         self.assertRegex(changed, r'metric_name\s+= "Changes"')
         self.assertRegex(changed, r"threshold\s+= 1\n")
@@ -362,7 +384,11 @@ class Terraform(unittest.TestCase):
         errors = resource("aws_cloudwatch_metric_alarm", "family_prod_cloudflare_watch_errors")
         self.assertIn('"FILL(notsent, 0) + FILL(daily, 0)"', errors)
         self.assertIn('family_prod_change_watch["daily"].function_name', errors)
-        for alarm in (blind, errors):
+        daily = resource("aws_cloudwatch_metric_alarm", "family_prod_cloudflare_watch_daily")
+        self.assertRegex(daily, r'metric_name\s+= "DailyLooked"')
+        self.assertRegex(daily, r'treat_missing_data\s+= "breaching"')
+        self.assertRegex(daily, r"period\s+= 3600\n\s+evaluation_periods\s+= 25\n\s+datapoints_to_alarm = 25\n")
+        for alarm in (blind, errors, daily):
             self.assertRegex(alarm, r"alarm_actions\s+= local\.family_prod_change_watch_notify")
 
     def test_nothing_else_is_given_a_part_in_it(self):

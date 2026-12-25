@@ -13,8 +13,8 @@ Each entry it counts is told once, and what was told is kept in the table STATE_
     by number and kind.
 A message has the area, what was done, when and whether a person or a token did it. The rest goes to this function's log.
 
-A run that read its whole window puts Changes (what is told at once) in the namespace Family/ProdChangeWatch, and the
-5-minute run Looked (1) too. A message that could not be sent puts NotSent. A read that fails or is partial raises, and
+A run that read its whole window puts Changes (what is told at once) in the namespace Family/ProdChangeWatch, and with it
+Looked (1) from the 5-minute run or DailyLooked (1) from the daily one. A message that could not be sent puts NotSent. A read that fails or is partial raises, and
 so does a message that could not be sent.
 """
 import fnmatch
@@ -210,8 +210,10 @@ def not_productions(entry, area, prod):
         shown = hostnames(entry, segments)
     except (AttributeError, TypeError, ValueError):
         return False
-    # A record's name may be given without its zone, and a name with "*" covers others.
-    if any(fnmatch.fnmatchcase(p, h) or p.startswith(h + ".") for h in shown for p in prod["hosts"]):
+    # A name is production's when it is one of production's, is under one or has one under it. A record's name may be
+    # given without its zone, and a name with "*" covers others.
+    if any(h == p or h.endswith("." + p) or p.endswith("." + h) or fnmatch.fnmatchcase(p, h) or p.startswith(h + ".")
+           for h in shown for p in prod["hosts"]):
         return False
     another_name = bool(shown and prod["hosts"])
     if "access" in segments:
@@ -220,6 +222,9 @@ def not_productions(entry, area, prod):
             return False
         if rest[:1] not in (["apps"], ["policies"], ["groups"]):
             return False
+        # A change to an application itself may give it another name: it waits only if it shows one that is not production's.
+        if rest[:1] == ["apps"] and len(rest) == 2 and method != "DELETE":
+            return method in ("PUT", "PATCH", "POST") and another_name and bool(prod["apps"])
         if len(rest) > 1:
             return bool(prod[rest[0]])
         return rest == ["apps"] and method == "POST" and another_name
@@ -375,7 +380,7 @@ def watch(run, secrets, cloudwatch, db, sns, now=None, opener=urllib.request.url
 
     # A daily run tells what came late; the alarm has had the rest.
     changes = len({entry_id(e) for name, some, _ in ways if name != "daily" for e, _ in some}) if run == "daily" else len(at_once)
-    put(("Changes", changes), *([("Looked", 1)] if run == "recent" else []))
+    put(("Changes", changes), ("Looked" if run == "recent" else "DailyLooked", 1))
 
     failed = []
     for name, some, send in ways:

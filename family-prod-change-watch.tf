@@ -20,17 +20,21 @@
 # TWO KINDS OF TELLING. At once, by mail and Telegram: all of the above, except a change in a zone or in Access that shows
 # it is not production's. It shows that when it is about an Access application, policy or group that is not in the lists of
 # production's (given that list has any), or it makes a DNS record, route or application for a name that is none of
-# production's. Those go once a day in one mail, by number and kind. What does not show either way is told at once.
+# production's. A change to an application that stays (not its deletion) must also show such a name. A name is production's
+# when it is one of family_prod_change_watch_hostnames, is under one or has one under it. Those that wait go once a day in
+# one mail, by number and kind. What does not show either way is told at once.
 #
 # HOW: two functions in the main account, one for the last hour every 5 minutes and one for the last 48 hours once a day.
 # Each entry is told once: mail to the function's own topic (to the address of production's other alarms), Telegram with
 # alerts/telegram; what was told is kept in a table. Who and what: their logs, /aws/lambda/family-prod-change-watch and
-# -daily, change_outside_release. Three alarms stand behind them:
+# -daily, change_outside_release. Four alarms stand behind them:
 #   family-prod-cloudflare-changed       something was to be told at once. To the topic of this file only, and no OK.
 #   family-prod-cloudflare-watch-blind   the 5-minute run read nothing whole for 15 minutes. Missing data breaches. It may
 #                                        go off once when it is made.
 #   family-prod-cloudflare-watch-errors  a message could not be sent, or the daily run failed.
-# The last two go to the topic of this file and to cost-alerts. Releases have no part in it and no permission on it.
+#   family-prod-cloudflare-watch-daily   a day passed with no daily run that read its whole window. Missing data breaches.
+#                                        It may go off once when it is made.
+# The last three go to the topic of this file and to cost-alerts. Releases have no part in it and no permission on it.
 #
 # AT THE FIRST APPLY the topic sends one confirmation mail: announce it, and confirm it as for Family staging's alarms
 # (README.md, "Family staging's alarms"). No mail arrives before that.
@@ -57,9 +61,12 @@
 #  10. A real release (dolphin-labs' deploy-family-identity.yml) with
 #      -var 'family_prod_change_watch_release_tokens={"family-identity-stage":"<the staging deploy token's id>"}': nothing
 #      is told. A call of the release's that is told belongs in RELEASE_CALLS.
+#  11. The request body: see that the entry for a changed Access application has it, with the application's names.
+# On the day it is switched on: compare the lists of production's applications, policies and groups with what Cloudflare
+# shows, and set the variables for any that are missing.
 # Then once in production: an Access or DNS change applied from the jumpbox is told.
 #
-# COST while on: about $1.70 a month (three alarms, one reading two metrics, $0.40; three custom metrics, $0.90; one
+# COST while on: about $2.10 a month (four alarms, one reading two metrics, $0.50; four custom metrics, $1.20; one
 # secret, $0.40). The invocations, the table, the messages and the logs are pennies.
 
 variable "family_prod_change_watch_enabled" {
@@ -126,7 +133,7 @@ variable "family_prod_change_watch_durable_object_namespace_ids" {
 variable "family_prod_change_watch_hostnames" {
   type        = set(string)
   default     = null
-  description = "Production's hostnames. Null is those of the API and the sync connection; add the website's when it has one."
+  description = "Production's hostnames. Null is those of the API, the sync connection and the mail; add the website's when it has one."
 }
 
 variable "family_prod_change_watch_access_app_ids" {
@@ -167,7 +174,7 @@ locals {
     try(module.family_prod_account.production_tunnels.sync, ""),
   ])
   family_prod_change_watch_notify = concat(aws_sns_topic.family_prod_change_watch[*].arn, var.family_prod_change_watch_enabled ? [aws_sns_topic.cost_alerts.arn] : [])
-  family_prod_change_watch_hosts  = var.family_prod_change_watch_hostnames == null ? [local.family_production_api_host, local.family_production_sync_host] : tolist(var.family_prod_change_watch_hostnames)
+  family_prod_change_watch_hosts  = var.family_prod_change_watch_hostnames == null ? [local.family_production_api_host, local.family_production_sync_host, local.family_email_sender.domain] : tolist(var.family_prod_change_watch_hostnames)
   family_prod_change_watch_apps = concat(tolist(var.family_prod_change_watch_access_app_ids),
   [for app in values(cloudflare_zero_trust_access_application.family_production_public) : app.id])
   family_prod_change_watch_policies = concat(tolist(var.family_prod_change_watch_access_policy_ids),
@@ -435,4 +442,22 @@ resource "aws_cloudwatch_metric_alarm" "family_prod_cloudflare_watch_errors" {
   }
   alarm_actions = local.family_prod_change_watch_notify
   ok_actions    = local.family_prod_change_watch_notify
+}
+
+# Hours, not one period of a day, so that a run a little later than the last day's does not set it off.
+resource "aws_cloudwatch_metric_alarm" "family_prod_cloudflare_watch_daily" {
+  count               = local.family_prod_change_watch
+  alarm_name          = "family-prod-cloudflare-watch-daily"
+  alarm_description   = "No daily run of family-prod-change-watch-daily has read its whole window for over a day. Read /aws/lambda/family-prod-change-watch-daily."
+  namespace           = "Family/ProdChangeWatch"
+  metric_name         = "DailyLooked"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 25
+  datapoints_to_alarm = 25
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  treat_missing_data  = "breaching"
+  alarm_actions       = local.family_prod_change_watch_notify
+  ok_actions          = local.family_prod_change_watch_notify
 }
