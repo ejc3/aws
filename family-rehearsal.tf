@@ -19,7 +19,7 @@
 # Telegram): what is still there, at AWS and at the address. It deletes nothing, and a day later says it again.
 #
 # COST by the price list: $1 a month for each of the three keys, by the hour, and cents for the rest: about $3 for the four weeks.
-# The budget tells at $5 and at $10. IT STOPS NOTHING, and AWS's figures come hours late.
+# The budget tells the owner at $5 and at $10, in a sentence of our own that says what to do. IT STOPS NOTHING, and AWS's figures come hours late.
 
 variable "family_rehearsal" {
   type        = object({ from = string, until = string, aws = optional(string, "all") })
@@ -188,14 +188,51 @@ resource "aws_budgets_budget" "family_rehearsal" {
     values = [format("user:Purpose$%s", "family-stage-rehearsal")]
   }
   dynamic "notification" {
-    for_each = [50, 100]
+    for_each = [5, 10]
     content {
       comparison_operator       = "GREATER_THAN"
       threshold                 = notification.value
-      threshold_type            = "PERCENTAGE"
+      threshold_type            = "ABSOLUTE_VALUE"
       notification_type         = "ACTUAL"
-      subscriber_sns_topic_arns = [aws_sns_topic.cost_alerts.arn]
+      subscriber_sns_topic_arns = [aws_sns_topic.family_rehearsal[each.key].arn]
     }
   }
-  depends_on = [aws_ce_cost_allocation_tag.purpose]
+  depends_on = [aws_ce_cost_allocation_tag.purpose, aws_sns_topic_policy.family_rehearsal]
+}
+
+# AWS's own text names a budget and an account. This one goes to the reminder's function instead, which tells the owner what is running and what to do.
+resource "aws_sns_topic" "family_rehearsal" {
+  for_each = local.family_rehearsal_there
+  name     = "family-rehearsal-cost"
+}
+
+resource "aws_sns_topic_policy" "family_rehearsal" {
+  for_each = local.family_rehearsal_there
+  arn      = aws_sns_topic.family_rehearsal[each.key].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "budgets.amazonaws.com" }
+      Action    = "SNS:Publish"
+      Resource  = aws_sns_topic.family_rehearsal[each.key].arn
+      Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id } }
+    }]
+  })
+}
+
+resource "aws_lambda_permission" "family_rehearsal_cost" {
+  for_each      = local.family_rehearsal_there
+  statement_id  = "AllowSNS"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.family_rehearsal[each.key].function_name
+  principal     = "sns.amazonaws.com"
+  source_arn    = aws_sns_topic.family_rehearsal[each.key].arn
+}
+
+resource "aws_sns_topic_subscription" "family_rehearsal" {
+  for_each  = local.family_rehearsal_there
+  topic_arn = aws_sns_topic.family_rehearsal[each.key].arn
+  protocol  = "lambda"
+  endpoint  = aws_lambda_function.family_rehearsal[each.key].arn
 }
