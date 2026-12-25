@@ -107,11 +107,12 @@ def definition_is(registered, program, settings, digest, role):
     if role is not None and registered.get("taskRoleArn") != role:
         return "it has another task role"
     containers = registered.get("containerDefinitions") or []
-    if len(containers) != 1 or containers[0].get("name") != "restore":
+    named = settings["programs"][program]["containers"]
+    if len(containers) != 1 or [c.get("name") for c in containers] != named:
         return "it has other containers than the one"
     c = containers[0]
     expected = {
-        "name": "restore", "essential": True, "command": COMMANDS.get(program), "cpu": 0,
+        "name": named[0], "essential": True, "command": COMMANDS.get(program), "cpu": 0,
         "linuxParameters": {"initProcessEnabled": True, "capabilities": {"drop": ["ALL"]}}, "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
         "environment": [{"name": "RESTORE_ENVIRONMENT", "value": ENVIRONMENT_NAME[environment_of(program, settings)]}]}
     if not str(c.get("image", "")).endswith("@" + digest):

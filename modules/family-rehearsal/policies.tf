@@ -9,7 +9,8 @@ locals {
   role_arns    = { for r in ["key-broker", "key-locks", "copier"] : r => "arn:aws:iam::${var.account_id}:role/${local.prefix}-${r}" }
 
   # The restore of the rehearsal, while it's being tried: it opens the copies, and writes locks and wrapped keys as the directory does.
-  restorers = var.tried == null ? [] : ["arn:aws:iam::${var.account_id}:role/${var.tried.restorer_role}"]
+  family_writers = var.family_writes == null ? [] : [for file in ["list", "removed"] : "arn:aws:iam::${var.account_id}:role/${local.prefix}-restore-${file}"]
+  restorers      = var.tried == null ? [] : ["arn:aws:iam::${var.account_id}:role/${var.tried.restorer_role}"]
 
   records     = "${local.prefix}-records-${var.account_id}"
   records_arn = "arn:aws:s3:::${local.records}"
@@ -60,12 +61,20 @@ locals {
     # It sends numbers for alarms too, and is refused: their name says nothing of the environment, so they would count as staging's.
     copier = jsonencode({
       Version = "2012-10-17"
-      Statement = [
+      Statement = concat([
         { Sid = "NewObjectsOnly", Effect = "Allow", Action = "s3:PutObject", Resource = local.copy_paths, Condition = { Null = { "s3:if-none-match" = "false" } } },
         { Sid = "TheMinutesLine", Effect = "Allow", Action = "logs:PutLogEvents", Resource = local.log_arn },
         { Sid = "NothingElse", Effect = "Deny", NotAction = ["logs:PutLogEvents", "s3:PutObject"], Resource = "*" },
         { Sid = "NowhereElse", Effect = "Deny", Action = ["logs:PutLogEvents", "s3:PutObject"], NotResource = concat(local.copy_paths, [local.log_arn]) },
-      ]
+        # The copies and the minute's line stop together and to the second, also for a session that the service has already. The times stand here long before, so nothing has to be done in that minute, and it
+        # opens again by itself.
+        ], [for i, shut in var.copier_shut : {
+          Sid       = "Shut${i}"
+          Effect    = "Deny"
+          Action    = "*"
+          Resource  = "*"
+          Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = shut.from }, DateLessThan = { "aws:CurrentTime" = shut.until } }
+      }])
     })
   }
 
@@ -131,9 +140,46 @@ locals {
         Sid       = "NoLockToAnyoneElse"
         Effect    = "Deny"
         Principal = "*"
-        Action    = ["dynamodb:GetItem", "dynamodb:PutItem"]
+        Action    = "dynamodb:GetItem"
+        Resource  = arn
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([local.role_arns.key-locks], local.restorers, var.reader_role_arn[*]) } }
+      },
+      {
+        Sid       = "NoLockFromAnyoneElse"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:PutItem"
         Resource  = arn
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([local.role_arns.key-locks], local.restorers) } }
+      },
+      {
+        # The reader sees whether a row is there and when it was wiped, never the lock in it: it has to name what it asks for, and may name only these two.
+        # A request that names nothing gets the whole row, and AWS may still count the row's own id as named. What tells it apart is Select, which AWS sets to ALL_ATTRIBUTES then.
+        Sid       = "AReaderAsksForNoWholeRow"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:GetItem"
+        Resource  = arn
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([local.role_arns.key-locks], local.restorers) }, StringNotEquals = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" } }
+      },
+      {
+        Sid       = "AReaderNamesWhatItAsksFor"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:GetItem"
+        Resource  = arn
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([local.role_arns.key-locks], local.restorers) }, Null = { "dynamodb:Attributes" = "true" } }
+      },
+      {
+        Sid       = "AndNeverTheLock"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:GetItem"
+        Resource  = arn
+        Condition = {
+          ArnNotEquals                  = { "aws:PrincipalArn" = concat([local.role_arns.key-locks], local.restorers) }
+          "ForAnyValue:StringNotEquals" = { "dynamodb:Attributes" = ["id", "wipedAt"] }
+        }
       },
       {
         Sid       = "OneItemAtATimeAndNoHistory"
@@ -177,14 +223,14 @@ locals {
   # Each is written once, as a real restore's are (modules/family-restore-tasks). Without their lock: these go with the rest.
   records_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "NobodyElseAtAll"
         Effect    = "Deny"
         Principal = "*"
         Action    = "s3:*"
         Resource  = [local.records_arn, "${local.records_arn}/*"]
-        Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([var.admin_role_arn], [for tried in [var.tried] : "arn:aws:iam::${var.account_id}:role/${tried.task_role}" if tried != null]) } }
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat([var.admin_role_arn], [for tried in [var.tried] : "arn:aws:iam::${var.account_id}:role/${tried.task_role}" if tried != null], local.family_writers) } }
       },
       { Sid = "EncryptedOnTheWay", Effect = "Deny", Principal = "*", Action = "s3:*", Resource = [local.records_arn, "${local.records_arn}/*"], Condition = { Bool = { "aws:SecureTransport" = "false" } } },
       { Sid = "NoLineIsWrittenOver", Effect = "Deny", Principal = "*", Action = "s3:PutObject", Resource = "${local.records_arn}/restore-reports/*", Condition = { Null = { "s3:if-none-match" = "true" } } },
@@ -196,6 +242,14 @@ locals {
         Resource  = [local.records_arn, "${local.records_arn}/*"]
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = var.admin_role_arn } }
       },
-    ]
+      ],
+      # Two files of Family's own for the restore, each from a task of its own in this account: that one file, in those days, and nothing else.
+      flatten([for role in local.family_writers : [for statement in [
+        { Sid = "OnlyWrites", NotAction = "s3:PutObject", Resource = [local.records_arn, "${local.records_arn}/*"], Condition = {} },
+        { Sid = "OnlyItsFile", Action = "s3:PutObject", NotResource = [for end in ["", "-?"] : "${local.records_arn}/restore-reports/*/family-${reverse(split("-", role))[0]}${end}.json"], Condition = {} },
+        { Sid = "NotBefore", Action = "s3:PutObject", Resource = "${local.records_arn}/*", Condition = { DateLessThan = { "aws:CurrentTime" = var.family_writes.from } } },
+        { Sid = "NorAfter", Action = "s3:PutObject", Resource = "${local.records_arn}/*", Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = var.family_writes.until } } },
+        ] : merge({ for key, value in statement : key => value if key != "Condition" && value != null }, { Sid = "${statement.Sid}${title(reverse(split("-", role))[0])}", Effect = "Deny", Principal = "*",
+    Condition = merge(statement.Condition, { ArnEquals = { "aws:PrincipalArn" = role } }) })]]))
   })
 }
