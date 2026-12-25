@@ -584,7 +584,7 @@ jobs:
           fixture=scripts/fixtures/fcvm-coordinator-log-lines.txt
           revision=$(head -n 1 "$fixture")
           for file in cert.rs hosts.rs mod.rs store.rs text_check.rs; do
-            curl -fsS --retry 2 --max-time 15 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
+            curl -fsS --retry 6 --retry-all-errors --retry-max-time 150 --max-time 20 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
               awk -v file="$file" '{ print file ":" NR ":" $0 }'
           done | grep -Fxf "$fixture" | diff -u <(tail -n +2 "$fixture") -
 
@@ -594,7 +594,7 @@ jobs:
           fixture=scripts/fixtures/fcvm-coordinator-prod-log-lines.txt
           revision=$(head -n 1 "$fixture")
           for file in agents.rs cert.rs hosts.rs live.rs mod.rs store.rs text_check.rs turnstile.rs; do
-            curl -fsS --retry 2 --max-time 15 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
+            curl -fsS --retry 6 --retry-all-errors --retry-max-time 150 --max-time 20 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
               awk -v file="$file" '{ print file ":" NR ":" $0 }'
           done | grep -Fxf "$fixture" | diff -u <(tail -n +2 "$fixture") -
 
