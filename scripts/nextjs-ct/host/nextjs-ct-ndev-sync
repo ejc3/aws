@@ -123,20 +123,31 @@ def desired(config):
     return zones
 
 
+def _access_lines(access):
+    if not access:
+        return []
+    return [
+        "    originRequest:",
+        "      access:",
+        "        required: true",
+        f"        teamName: {json.dumps(access['teamName'])}",
+        "        audTag:",
+        *[f"          - {json.dumps(aud)}" for aud in access["audTag"]],
+    ]
+
+
 def render(config, zone, routes):
     lines = [f"tunnel: {config['zones'][zone]}", f"credentials-file: {CF_DIR}/creds-{zone}.json", "ingress:"]
+    route_access = config.get("route_access", {})
     reserved = config.get("ssh_hostnames", {}).get(zone)
     if reserved:
         lines += [f"  - hostname: {reserved}", "    service: ssh://127.0.0.1:22"]
+        lines += _access_lines(route_access.get(reserved))
     for host in sorted(routes):
         if host == reserved:
             continue
         lines += [f"  - hostname: {host}", f"    service: {routes[host]}"]
-        access = config.get("route_access", {}).get(host)
-        if access:
-            lines += ["    originRequest:", "      access:", "        required: true",
-                      f"        teamName: {json.dumps(access['teamName'])}", "        audTag:"]
-            lines += [f"          - {json.dumps(aud)}" for aud in access["audTag"]]
+        lines += _access_lines(route_access.get(host))
     lines.append("  - service: http_status:404")
     return "\n".join(lines) + "\n"
 

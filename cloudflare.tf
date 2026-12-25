@@ -259,6 +259,31 @@ resource "cloudflare_zero_trust_access_application" "cc_games_dev" {
   ]
 }
 
+# Dedicated human-only Access application for SSH to nextjs-dev over the cc-games-dev tunnel.
+# Overrides *.cc-games.dev so the preview automation service token (cc_games_service) can never
+# authenticate to SSH; only people on the family allowlist (Google or one-time PIN) may pass.
+resource "cloudflare_zero_trust_access_application" "cc_games_ssh" {
+  account_id           = var.cloudflare_account_id
+  name                 = "cc-games SSH"
+  domain               = "ssh.cc-games.dev"
+  type                 = "self_hosted"
+  session_duration     = "24h"
+  app_launcher_visible = false
+
+  allowed_idps = concat(
+    cloudflare_zero_trust_access_identity_provider.google[*].id,
+    [cloudflare_zero_trust_access_identity_provider.onetimepin.id],
+  )
+
+  # The policy attachment MUST be declared here, and MUST NOT include cc_games_service.
+  policies = [
+    {
+      id         = cloudflare_zero_trust_access_policy.cc_games_allowed.id
+      precedence = 1
+    },
+  ]
+}
+
 # ---------------------------------------------------------------------------------
 # The family board's wall screens (family.cc-games.dev/tv and /ink).
 #
