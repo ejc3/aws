@@ -683,8 +683,8 @@ class Hold(unittest.TestCase):
 
     def while_off(self):
         """The file with the key off, from which each step is tried. What stands there today is asked by test_what_stands_there_may_be_applied."""
-        text, n = re.subn(r"(?m)^      enabled   = (?:true|false)\b.*$", "      enabled   = false", (ROOT / "family-recovery-key.tf").read_text())
-        self.assertEqual(n, 1)
+        text, n = re.subn(r"(?m)^(      enabled\s+= )(?:true|false)\b.*$", r"\1false", (ROOT / "family-recovery-key.tf").read_text())
+        self.assertEqual(n, 2)
         return text
 
     def copy(self, tmp):
