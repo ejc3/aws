@@ -5413,7 +5413,7 @@ Staging's is behind Access, with a service token that lasts a year: `terraform a
 
 **A case that waits for a person is told every day until it's settled** (`family-outside-waiting.tf`, off). From 16:00 UTC on, the next good run of the function `family-waiting` sends one
 message if anything is on: how many cases wait, by which day somebody has to decide, and which alarms are on. In any other hour it sends one only if there are more cases, the day has come nearer,
-or a number says something new or stopped coming. So within the hour: the job that carries out deletions has stopped, something is overdue, or the directory's mails don't go out. What can't be read is said, and never counts as none. `family-waiting-silent` tells after two hours without a clean look.
+or a number says something new or stopped coming. So within the hour: the job that carries out deletions has stopped, something is overdue, the directory's mails don't go out, or one of the two lock tables is lacking. What can't be read is said, and never counts as none. `family-waiting-silent` tells after two hours without a clean look.
 If what was told can't be read or kept, the message comes with every run until it can be.
 
 Switching it on, each step a reviewed change of the locals in those two files, and each with the owner's yes:
@@ -5424,7 +5424,7 @@ Switching it on, each step a reviewed change of the locals in those two files, a
    and the function may read that one log and nothing else there. It doesn't need steps 1 and 2. Run it by hand right after the apply, or
    `family-waiting-silent` speaks until its first run, and **see the test message arrive** by mail and on Telegram (the first run on schedule then shows that it can remember: `family-waiting-silent` stays OK):
    `aws lambda invoke --region us-west-1 --function-name family-waiting --cli-binary-format raw-in-base64-out --payload '{"test": true}' /dev/stdout`
-   **Before this, look at that environment's own line once:** with mails on it has to have `MailsNoContact` and `MailsLate`, or each day says that they aren't known.
+   **Before this, look at that environment's own line once:** it has to have `LocksLacking` and `LocksWrong`, and with mails on `MailsNoContact` and `MailsLate`, or each day says that they aren't known.
    Then tell dolphin-labs: the directory's release lets nobody ask for a deletion before this has rung there.
 4. **`job`** once the job that carries out deletions is on there: from then on "off" is a fault, of the mails too, since an end that is carried out needs them. Before real people can delete anything, on production as well. While the job runs
    and this is off, the daily message says so.

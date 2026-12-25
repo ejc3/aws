@@ -25,6 +25,7 @@ UTC = datetime.timezone.utc
 WAITING, DAYS, RAN, MAILS = "EndingWaiting", "EndingDecideDays", "EndingRunSeconds", "MailsOn"
 BROKEN, STOPPED, LATE, GONE = "EndingBroken", "EndingStopped", "EndingLate", "EndingUnreachedGone"
 HELD, MAILS_LATE = "MailsNoContact", "MailsLate"
+LACKING, WRONG = "LocksLacking", "LocksWrong"
 # What else calls for a person: from which value on, and what is said then.
 OTHERS = {
     BROKEN: (1, "Something that was promised to be deleted wasn't deleted in time. A person has to look why."),
@@ -33,6 +34,8 @@ OTHERS = {
     GONE: (1, "An account was deleted although no mail had reached its owner and nobody had decided."),
     HELD: (1, "Mails are being held back because the address that a person reads is missing."),
     MAILS_LATE: (1, "The directory's mails don't go out: one has been due for more than an hour. Whoever asked for a deletion may not know of it, and the days to stop it run."),
+    LACKING: (1, "One of the two tables with the locks on Family's keys is gone or nearly empty. Everything still opens by the other one, but it has to be filled again: somebody has to start that (README, \"Family key locks\")."),
+    WRONG: (1, "The two tables with the locks on Family's keys don't agree, or nobody has compared them for two days. A person has to look; the key service's log says where."),
 }
 # There as long as the job is on, and as long as the mails are, so one that is missing is a fault. EndingDecideDays is missing if no case has a day.
 OF_THE_JOB = {
@@ -45,6 +48,10 @@ OF_THE_JOB = {
 OF_THE_MAILS = {
     HELD: "Whether mails are being held back isn't known.",
     MAILS_LATE: "Whether the directory's mails go out isn't known.",
+}
+ALWAYS = {
+    LACKING: "Whether both tables with the locks on Family's keys are whole isn't known.",
+    WRONG: "Whether the two tables with the locks on Family's keys agree isn't known.",
 }
 LINE = "line"  # when the newest line with numbers came
 LASTING = (GONE,)  # of a day ago at most, and it isn't there while the mails are off
@@ -113,6 +120,7 @@ def of_the_numbers(found, now, job):
             lines.update({f"no {name}": says for name, says in OF_THE_JOB.items() if name not in fresh})
         if runs and not job:  # or it could be switched off later by mistake, and nobody would hear it
             lines["not expected"] = "The job that carries out deletions runs there, and the setting that expects it is still off (job in family-outside-waiting.tf)."
+        lines.update({f"no {name}": says for name, says in ALWAYS.items() if name not in fresh})
         if MAILS not in fresh:
             lines[f"no {MAILS}"] = "Whether the directory's mails are switched on isn't known."
         elif fresh[MAILS][1] > 0:

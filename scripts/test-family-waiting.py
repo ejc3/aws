@@ -29,7 +29,8 @@ DAILY = datetime.datetime(2027, 1, 30, 16, 5, tzinfo=UTC)
 OTHER_HOUR = DAILY.replace(hour=3)
 SITE = {"name": "staging", "job": True, "role": "example-role", "log": "/example/log", "alarms": ["x-not-answering", "x-unwell"]}
 MAILS = {"MailsOn": 1, "MailsNoContact": 0, "MailsLate": 0}
-WELL = {"EndingWaiting": 0, "EndingRunSeconds": 60, "EndingBroken": 0, "EndingStopped": 0, "EndingLate": 0, "EndingUnreachedGone": 0, **MAILS}
+LOCKS = {"LocksLacking": 0, "LocksWrong": 0}
+WELL = {**LOCKS, "EndingWaiting": 0, "EndingRunSeconds": 60, "EndingBroken": 0, "EndingStopped": 0, "EndingLate": 0, "EndingUnreachedGone": 0, **MAILS}
 UNKNOWN = "How many cases wait isn't known, and that doesn't mean none."
 
 
@@ -209,7 +210,7 @@ class WaitingTests(unittest.TestCase):
     def test_a_missing_number_is_never_none(self):
         for gone, words in (("EndingWaiting", "How many cases wait for a person isn't known"), ("EndingRunSeconds", "still runs isn't known"), ("EndingBroken", "that was promised isn't known"),
                             ("EndingStopped", "has stopped isn't known"), ("EndingLate", "overdue for deletion isn't known"), ("MailsLate", "mails go out isn't known"), ("MailsNoContact", "held back isn't known"),
-                            ("MailsOn", "are switched on isn't known"), ("EndingUnreachedGone", "without its owner hearing of it isn't known")):
+                            ("MailsOn", "are switched on isn't known"), ("EndingUnreachedGone", "without its owner hearing of it isn't known"), ("LocksLacking", "are whole isn't known"), ("LocksWrong", "agree isn't known")):
             for given in ({}, {gone: (0, 16)}, {gone: (0, 600)}):  # it never came, stopped just now, or long ago
                 for job in (True, False):  # also before the job is expected: some of its numbers without the others are a fault
                     with self.subTest(gone=gone, given=given, job=job):
@@ -219,7 +220,7 @@ class WaitingTests(unittest.TestCase):
                         self.assertIn(words, run(values, now=DAILY + hours(24), memory=memory, sites=sites)[0][0][1])
 
     def test_what_is_switched_off_is_quiet_and_only_where_it_may_be_off(self):
-        off = Log(lines=[(1, json.dumps({"ending": {"MailsOn": 0}}))])
+        off = Log(lines=[(1, json.dumps({"ending": {"MailsOn": 0, **LOCKS}}))])
         self.assertEqual(run(there=off, sites=({**SITE, "job": False},)), ([], True))
         said = run(there=off)[0][0][1]  # the job has to be on there
         self.assertIn("still runs isn't known", said)
@@ -228,7 +229,7 @@ class WaitingTests(unittest.TestCase):
         said = run({**job, "MailsOn": 0})[0][0][1]  # an end that is carried out needs its mails
         self.assertIn("The directory's mails are switched off, so whoever asks for a deletion hears nothing.", said)
         self.assertNotIn("isn't known", said)
-        self.assertEqual(run(MAILS, sites=({**SITE, "job": False},))[0], [], "the mails are on and the job isn't")
+        self.assertEqual(run({**MAILS, **LOCKS}, sites=({**SITE, "job": False},))[0], [], "the mails are on and the job isn't")
         # the job runs and nobody has said that it has to
         said = run(sites=({**SITE, "job": False},))[0][0][1]
         self.assertIn("The job that carries out deletions runs there, and the setting that expects it is still off", said)
@@ -270,11 +271,14 @@ class WaitingTests(unittest.TestCase):
                 self.assertNotIn("deletion", sent[0][1])
 
     def test_the_line_as_the_directory_writes_it(self):
-        """Three lines that dolphin-labs' own test printed on 2026-12-25: all well, a mail that is late, and both switched off."""
+        """Three lines that dolphin-labs' own test printed on 2026-12-25: all well, a mail that is late, and both switched off. The two numbers on the locks come with a later release, and are put in here."""
         well, late, off = (
             '{"at":1798194819517,"g":1,"n":29,"confirmed":29,"waiting":0,"since":null,"setOwed":false,"ending":{"EndingRunSeconds":0,"EndingBroken":0,"EndingStopped":0,"EndingLate":0,"EndingWaiting":0,"EndingUnreachedCases":0,"EndingUnreachedGone":0,"MailsOn":1,"MailsNoContact":0,"MailsLate":0}}',
             '{"at":1798194819542,"g":1,"n":30,"confirmed":29,"waiting":1,"since":1798194819530,"setOwed":false,"ending":{"EndingRunSeconds":0,"EndingBroken":0,"EndingStopped":0,"EndingLate":0,"EndingWaiting":0,"EndingUnreachedCases":0,"EndingUnreachedGone":0,"MailsOn":1,"MailsNoContact":0,"MailsLate":1}}',
             '{"at":1798194818412,"g":1,"n":58,"confirmed":58,"waiting":0,"since":null,"setOwed":false,"ending":{"MailsOn":0}}')
+        for number in ("LocksLacking", "LocksWrong"):  # until that release a line without them is a fault: `line` waits for it
+            self.assertIn("isn't known", run(there=Log(lines=[(1, well)]))[0][0][1])
+        well, late, off = (one.replace('"ending":{', '"ending":{"LocksLacking":0,"LocksWrong":0,') for one in (well, late, off))
         self.assertEqual(run(there=Log(lines=[(1, well)])), ([], True))
         self.assertEqual(run(there=Log(lines=[(1, off)]), sites=({**SITE, "job": False},)), ([], True))
         self.assertIn("isn't known", run(there=Log(lines=[(1, off)]))[0][0][1])
@@ -318,6 +322,7 @@ class WaitingTests(unittest.TestCase):
     def test_what_else_calls_for_a_person(self):
         for name, value, words in (("EndingBroken", 1, "wasn't deleted in time"), ("MailsNoContact", 1, "Mails are being held back"), ("EndingUnreachedGone", 2, "nobody had decided"), ("EndingStopped", 1, "has stopped by itself"),
                                    ("EndingLate", 1, "due for deletion for more than a day"), ("MailsLate", 1, "mails don't go out"),
+                                   ("LocksLacking", 1, "is gone or nearly empty"), ("LocksWrong", 1, "don't agree, or nobody has compared them"),
                                    ("EndingRunSeconds", 24 * 3600 + 1, "hasn't run to its end")):
             self.assertIn(words, run({**WELL, name: value})[0][0][1], name)
             self.assertIn(words, run({**WELL, name: value}, now=DAILY + hours(2), memory=told())[0][0][1], name)
