@@ -347,8 +347,10 @@ resource "aws_iam_role" "runner_app_lambda" {
 # and their dependencies), and anything on the host can use this role through IMDS. So it can do
 # exactly two things: read and delete ITS OWN bootstrap credential, the parameter the controller
 # tagged with this instance's ARN; and add a finished job's profile to one bucket of Dolphin's account
-# (dolphin-aws ci-profiles.tf, dolphin-labs#9830). It can't read, list, replace or delete a profile, so the worst
-# code run here can do with that is add false or junk ones, which go after 90 days. Not fcvm's github-runner-instance-role, which also carries SSM
+# (dolphin-aws ci-profiles.tf). The owner's yes to the second, 2026-12-25: "2 through 4, of course", to
+# "May our test machines store their timing profiles in one storage bucket?" (dolphin-labs#9830). It can't
+# read, list, replace or delete a profile, so the worst code run here can do with that is add false or
+# junk ones, which go after 90 days. Not fcvm's github-runner-instance-role, which also carries SSM
 # agent connectivity, account-wide DescribeNetworkInterfaces, the session-audit bucket write and a
 # row in fcvm's registration table, and would pass on any grant later added for fcvm's runners.
 # The host needs nothing else: IPv6 is assigned at launch, and there is no SSM agent use.
@@ -370,8 +372,9 @@ resource "aws_iam_role" "runner_app_instance" {
 
 resource "aws_iam_role_policy" "runner_app_instance" {
   count = var.enable_github_runner ? 1 : 0
-  name  = "consume-own-bootstrap-credential-only"
-  role  = aws_iam_role.runner_app_instance[0].id
+  # The name is older than the last statement. Another name would replace the policy under hosts that are starting.
+  name = "consume-own-bootstrap-credential-only"
+  role = aws_iam_role.runner_app_instance[0].id
 
   policy = jsonencode({
     Version = "2012-10-17"
