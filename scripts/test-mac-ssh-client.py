@@ -440,7 +440,7 @@ class ColtonCloudflare(unittest.TestCase):
         self.assertIn('"aws:PrincipalArn" = concat(local.colton_mac_ssh_admins, [each.value.reader])', policy)
         fcvm = self.resource("aws_iam_role_policy", "dev_server_colton_mac_ssh")
         self.assertIn('Resource = aws_secretsmanager_secret.colton_mac_ssh_access["fcvm"].arn', fcvm)
-        self.assertIn('"ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn', fcvm)
+        self.assertIn('"ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn', fcvm)
         nextjs = self.resource("aws_iam_role_policy", "nextjs_dev_colton_mac_ssh")
         self.assertEqual(re.findall(r'colton_mac_ssh_access\["([\w-]+)"\]', nextjs), ["nextjs-colton", "nextjs-ejc3"])
 

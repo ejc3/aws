@@ -125,7 +125,8 @@ class LaunchOrderTests(Base):
         outcome, log = launch(mod)
         self.assertEqual(outcome, "launched")
         tried = [(kw["InstanceType"], kw["NetworkInterfaces"][0]["SubnetId"]) for kw in ec2[OHIO].attempts]
-        self.assertEqual(tried, [(t, s) for s in ("subnet-2a", "subnet-2b") for t in T.SIZES["xl"]])
+        self.assertEqual(tried, [(t, s) for t in T.SIZES["xl"] for s in ("subnet-2a", "subnet-2b")],
+                         "a type in every zone before the next type")
         (kw,) = ec2[WEST].launched
         self.assertEqual((kw["NetworkInterfaces"][0]["SubnetId"], kw["NetworkInterfaces"][0]["Groups"]), ("subnet-c", ["sg-west"]))
         self.assertEqual(kw["ImageId"], f"ami-canonical-{WEST}")
@@ -345,6 +346,16 @@ class TerraformTests(unittest.TestCase):
         self.assertIn('"us-east-2" = { subnets = aws_subnet.ohio_runner, security_group = aws_security_group.ohio_runner_app[0] }', APP_TF)
         self.assertRegex(APP_TF, r"LAUNCH_NETWORKS\s+= jsonencode\(local\.runner_app_launch_networks\)")  # terraform fmt aligns it
         self.assertIn("runner_app_launch_networks = var.enable_github_runner ? [for r in local.runner_app_regions : {", APP_TF)
+
+    def test_the_walk_starts_in_a_zone_the_region_has_and_keeps_every_other_zone(self):
+        # A misspelt zone would silently leave the usual order.
+        first = json.loads("{" + re.search(r"\n  runner_app_first_zone = \{(.*?)\}\n", APP_TF).group(1).replace(" = ", ": ") + "}")
+        self.assertEqual(first, {OHIO: "us-east-2c"})
+        self.assertIn(first[OHIO], json.loads(re.search(r"ohio_azs = (\[[^\]]*\])", (ROOT / "ohio.tf").read_text()).group(1)))
+        networks = APP_TF.split("runner_app_launch_networks = ", 1)[1].split("}] : []", 1)[0]
+        for op in ("==", "!="):
+            self.assertIn(f'[for s in local.runner_app_networks[r].subnets : s if s.availability_zone {op} '
+                          'lookup(local.runner_app_first_zone, r, "")]', networks)
 
     def test_the_environment_and_regions_are_checked_at_plan(self):
         fn = block(APP_TF, 'resource "aws_lambda_function" "runner_app"')

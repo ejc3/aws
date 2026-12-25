@@ -114,10 +114,6 @@ resource "aws_sns_topic" "family_prod_key_alarm" {
       local.family_key_broker_federation.stage.person_token_issuers)) == 0, true)
       error_message = "Production's person tokens have issuers of their own, never staging's."
     }
-    precondition {
-      condition     = var.family_prod_alert_email != null
-      error_message = "Production's key alarm needs family_prod_alert_email."
-    }
   }
 }
 
@@ -126,7 +122,7 @@ resource "aws_sns_topic_subscription" "family_prod_key_alarm" {
   provider  = aws.family_prod
   topic_arn = aws_sns_topic.family_prod_key_alarm[0].arn
   protocol  = "email"
-  endpoint  = var.family_prod_alert_email
+  endpoint  = local.browser_manager_owner # as production's other alarms
 }
 
 # Only the administering role may delete the topic, change who may publish to it or take its subscription away.

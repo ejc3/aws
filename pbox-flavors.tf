@@ -422,6 +422,7 @@ locals {
   pbox_persistent_spot_requests = [
     for id in compact(concat(
       aws_instance.firecracker_dev[*].spot_instance_request_id,
+      aws_instance.firecracker_dev_ohio[*].spot_instance_request_id,
       aws_instance.x86_dev[*].spot_instance_request_id,
       [aws_instance.io_box.spot_instance_request_id],
     )) : "arn:aws:ec2:*:${local.parallel_box_account}:spot-instances-request/${id}"

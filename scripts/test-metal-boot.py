@@ -291,6 +291,10 @@ print $restart ? "restart" : "defer";
     def test_needrestart_defers_the_unit_that_holds_the_tmux_server(self):
         self.assertEqual(self.needrestart_decision("fcvm-claude-rc.service"), "defer")
 
+    def test_oom_kill_of_one_child_does_not_wipe_the_tmux_server(self):
+        unit = heredoc(self.CRC, "cat > /etc/systemd/system/fcvm-claude-rc.service <<'UNIT'\n", "UNIT")
+        self.assertRegex(unit, r"(?m)^OOMPolicy=continue$")
+
     def test_needrestart_still_restarts_every_other_service(self):
         for unit in ("remote-claw-claude-browser.service", "agent-session-sync@ubuntu.service",
                      "fcvm-claude-rc-other.service", "x-fcvm-claude-rc.service"):

@@ -1513,6 +1513,72 @@ class TerraformSafetyTests(unittest.TestCase):
 DOLPHIN = (ROOT / "dolphin-security.tf").read_text()
 
 
+class TrailSelectorTests(unittest.TestCase):
+    """What the organization's trail records beyond management events, where that depends on something that can be off."""
+
+    native_json_value = TerraformSafetyTests.native_json_value
+    TRAIL = block(TERRAFORM, "aws_cloudtrail", "security")
+    TABLES = [f"arn:aws:dynamodb:us-west-1:111122223333:table/family-stage-recovery-{name}" for name in ("approvals", "uses")]
+    FUNCTIONS = [f"arn:aws:lambda:us-west-1:111122223333:function:family-stage-recovery-{name}" for name in ("approver", "handout")]
+
+    def dynamic(self, name):
+        """(for_each, {field: (operator, value)}) of the one dynamic selector with this name."""
+        blocks = re.findall(r'^  dynamic "advanced_event_selector" \{\n(.*?)^  \}\n', self.TRAIL, re.M | re.S)
+        found = [body for body in blocks if re.search(r'^      name = "%s"$' % re.escape(name), body, re.M)]
+        self.assertEqual(len(found), 1, name)
+        for_each, content = re.fullmatch(r"    for_each = (.*?)\n    content \{\n(.*?)\n    \}\n", found[0], re.S).groups()
+        self.assertEqual(content.count("field_selector {"), 3)
+        fields = re.findall(r'field_selector \{\n\s*field\s+= "([\w.]+)"\n\s*(\w+)\s+= ([^\n]+)\n\s*\}', content)
+        self.assertEqual(len(fields), 3)
+        return for_each, {field: (operator, value) for field, operator, value in fields}
+
+    def rendered(self, name, **inputs):
+        """The selectors as Terraform makes them, with these values in the place of what the expression names."""
+        for_each, fields = self.dynamic(name)
+        body = ", ".join(f'"{field}" = {{ {operator} = {value.replace("advanced_event_selector", "one")} }}' for field, (operator, value) in fields.items())
+        title = name.replace("advanced_event_selector", "one")
+        self.assertRegex(for_each.strip(), r"^[\[{l]")
+        collection = f"[for key, value in {for_each} : {{ key = key, value = value }}]"
+        expression = f'[for one in {collection} : {{ name = "{title}", fields = {{ {body} }} }}]'
+        for reference, value in inputs.items():
+            self.assertIn(reference, expression)
+            expression = expression.replace(reference, json.dumps(value))
+        self.assertNotRegex(expression, r"\b(?:module|local|var)\.")
+        return self.native_json_value(expression)
+
+    def test_the_recovery_keys_functions_and_tables_are_recorded_as_data_events(self):
+        for_each, fields = self.dynamic("Family recovery key: ${advanced_event_selector.key}")
+        self.assertEqual(fields, {"eventCategory": ("equals", '["Data"]'), "resources.type": ("equals", "[advanced_event_selector.key]"),
+                                  "resources.ARN": ("equals", "advanced_event_selector.value")})
+        self.assertEqual(dict(re.findall(r'"(AWS::\w+::\w+)"\s+= flatten\(\[for key in module\.family_recovery_key_stage : key\.recorded\.(\w+)\]\)', for_each)),
+                         {"AWS::DynamoDB::Table": "tables", "AWS::Lambda::Function": "functions"})
+        self.assertRegex(for_each, r": type => arns if length\(arns\) > 0\n")  # AWS refuses a selector without a value
+        given = re.search(r'^output "recorded" \{\n(.*?)^\}', (ROOT / "modules/family-recovery-key/outputs.tf").read_text(), re.M | re.S)[1]
+        self.assertRegex(given, r"tables\s*= values\(local\.table_arn\), functions\s*= \[local\.function_arn\.approver, local\.function_arn\.handout\]")
+
+    @unittest.skipUnless(os.environ.get("SECURITY_TEST_TERRAFORM"), "native HCL check: drift.yml runs it; SDK-free guard runs above")
+    def test_actual_recovery_selectors_are_absent_while_off_and_name_each_resource_once_on(self):
+        name, module = "Family recovery key: ${advanced_event_selector.key}", "module.family_recovery_key_stage"
+        self.assertEqual(self.rendered(name, **{module: {}}), [])
+        on = self.rendered(name, **{module: {"stage": {"recorded": {"tables": self.TABLES, "functions": self.FUNCTIONS}}}})
+        self.assertEqual({one["name"]: one["fields"] for one in on}, {
+            f"Family recovery key: {kind}": {"eventCategory": {"equals": ["Data"]}, "resources.type": {"equals": [kind]}, "resources.ARN": {"equals": arns}}
+            for kind, arns in (("AWS::DynamoDB::Table", self.TABLES), ("AWS::Lambda::Function", self.FUNCTIONS))})
+
+    def test_a_restores_copies_and_records_are_recorded_as_data_events(self):
+        for_each, fields = self.dynamic("Family restores: the copies and the records")
+        self.assertEqual(for_each.strip(), "length(local.family_restore_records) > 0 ? [local.family_restore_records] : []")
+        self.assertEqual(fields, {"eventCategory": ("equals", '["Data"]'), "resources.type": ("equals", '["AWS::S3::Object"]'),
+                                  "resources.ARN": ("starts_with", "advanced_event_selector.value")})
+
+    @unittest.skipUnless(os.environ.get("SECURITY_TEST_TERRAFORM"), "native HCL check: drift.yml runs it; SDK-free guard runs above")
+    def test_actual_restore_selector_is_absent_while_no_bucket_is_named(self):
+        name, buckets = "Family restores: the copies and the records", ["arn:aws:s3:::example-copies/", "arn:aws:s3:::example-records/restore-reports/"]
+        self.assertEqual(self.rendered(name, **{"local.family_restore_records": []}), [])
+        self.assertEqual(self.rendered(name, **{"local.family_restore_records": buckets}), [
+            {"name": name, "fields": {"eventCategory": {"equals": ["Data"]}, "resources.type": {"equals": ["AWS::S3::Object"]}, "resources.ARN": {"starts_with": buckets}}}])
+
+
 class DolphinSecurityTests(unittest.TestCase):
     """The Dolphin account is overseen from here and gets no path into this account (dolphin-security.tf)."""
 

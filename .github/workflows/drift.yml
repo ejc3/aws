@@ -52,10 +52,22 @@ jobs:
             AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null TF_IN_AUTOMATION=1 \
             terraform -chdir="$fixture" test -no-color
 
+      - name: "Family production's nightly copy: who may prove, publish and set its image (mocked providers)"
+        run: |
+          terraform -chdir=modules/family-dump-image init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-dump-image test -no-color
+
+      - name: "Family production's weekly test restore: what its task may read, and when its alarm fires (mocked providers)"
+        run: |
+          terraform -chdir=modules/family-weekly-restore init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-weekly-restore test -no-color
+
       - name: Verify who may send, read and receive Family's alerts (mocked providers)
         run: |
           terraform -chdir=modules/family-alerts init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-alerts test -no-color
+          terraform -chdir=modules/family-alerts-secret init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-alerts-secret test -no-color
 
       - name: Verify what the scratch database expiry may delete, and its alarms (mocked providers)
         run: |
@@ -89,6 +101,9 @@ jobs:
       - name: Verify the Browser Run worker credential boundary
         run: python3 -S -B scripts/test-browser-run-worker.py
 
+      - name: "Family staging's visitor key: off, made by a script that gives both sides the same key and shows it to nobody (scripts/family-visitor-key.sh)"
+        run: python3 -S -B scripts/test-family-visitor-key.py
+
       - name: "Family key broker: who may use, administer, delete or disable the keys (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-key-broker.py
 
@@ -110,6 +125,9 @@ jobs:
       - name: "Family's protections: a change to one reaches the owner in one plain sentence (AWS is a stand-in)"
         run: python3 -S -B scripts/test-family-watch.py
 
+      - name: "Family's accounts: what is done inside them reaches the owner, and no copy of their mail can be turned on (AWS is a stand-in, rendered policies)"
+        run: python3 -S -B scripts/test-family-watch-accounts.py
+
       - name: "Family key locks: who may read, write, list or keep a lock (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-key-locks.py
 
@@ -117,6 +135,50 @@ jobs:
         run: |
           terraform -chdir=modules/family-key-locks init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/family-key-locks test -no-color
+
+      - name: "Family's restores: who may register, start and attach to one (rendered policies, offline)"
+        run: python3 -S -B scripts/test-family-restore-rules.py
+
+      - name: "Family production database key: who may let RDS use it, and that nobody can end it (rendered policies, mocked plans)"
+        run: |
+          python3 -S -B scripts/test-family-database-key.py
+          terraform -chdir=modules/family-database-key init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-database-key test -no-color
+
+      - name: "Family key copies: who may write, read, delete or keep a copy (rendered policies, offline)"
+        run: python3 -S -B scripts/test-family-key-copies.py
+
+      - name: "Family key copies: the purge ends each one on time, and the watcher sees it when it doesn't"
+        run: python3 -S -B modules/family-key-copies/tests/test_ending.py
+
+      - name: "Family key copies: mocked plans (no credentials)"
+        run: |
+          terraform -chdir=modules/family-key-copies init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-key-copies test -no-color
+
+      - name: "Family restores: where one runs, who starts it and who is told, mocked plans (no credentials)"
+        run: |
+          terraform -chdir=modules/family-restore-tasks init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-restore-tasks test -no-color
+
+      - name: "The security trail's selectors that can be off, as Terraform makes them (offline)"
+        run: SECURITY_TEST_TERRAFORM="$(command -v terraform)" python3 -S -B scripts/test-security-delivery.py TrailSelectorTests
+
+      - name: "Family recovery key: who may open the copies, approve it, or change any of that (rendered policies, offline)"
+        run: |
+          python3 -S -B scripts/test-family-recovery-key.py
+          python3 -S -B modules/family-recovery-key/tests/test_approver.py
+          python3 -S -B modules/family-recovery-key/tests/test_caller.py
+          python3 -S -B modules/family-recovery-key/tests/test_handout.py
+          python3 -S -B modules/family-recovery-key/tests/test_hourly.py
+          python3 -S -B modules/family-recovery-key/tests/test_check.py
+          python3 -S -B modules/family-recovery-key/tests/test_say.py
+          python3 -S -B modules/family-recovery-key/tests/test_phone.py
+
+      - name: "Family recovery key: mocked plans (no credentials)"
+        run: |
+          terraform -chdir=modules/family-recovery-key init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/family-recovery-key test -no-color
 
       - name: "Family identity mail: one call from one address, mocked plans (no credentials)"
         run: |

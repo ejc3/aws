@@ -114,13 +114,14 @@ locals {
       # ci.yml's ffmpeg step (pipeline/test/recorder.test.ts measures the voice clips' loudness);
       # cloudflare-stage.yml's Tiles step (osmium-tool reads Geofabrik's California extract for pipeline/src/build-tiles.ts);
       # ci.yml's Chromium step (web/test/car-compact.test.ts lays the car page out in headless Chrome);
+      # WebKit for web/test/heal.test.ts, which runs its WebKit cases only where that browser is installed;
       # .github/scripts/swift-dolphinkit.sh's SWIFT_VERSION and SWIFT_SHA256 (the iPhone app's DolphinKit, built and
       # tested on Linux).
       versions = {
         NODE_MAJOR           = "22"
         PYTHON_VERSIONS      = "3.12"
         PLAYWRIGHT_VERSION   = "1.62.1"
-        PLAYWRIGHT_BROWSERS  = "chromium"
+        PLAYWRIGHT_BROWSERS  = "chromium,webkit"
         RUST_TOOLCHAIN       = "1.93.0"
         RUST_COMPONENTS      = "rustfmt,clippy"
         RUST_TARGETS         = "wasm32-unknown-unknown"

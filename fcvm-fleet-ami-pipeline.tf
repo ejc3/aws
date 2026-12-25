@@ -729,10 +729,10 @@ resource "aws_s3_bucket_policy" "fcvm_ami_pipeline" {
     # for another policy, so the grant is here.
     { Sid    = "FcvmArmReadsBuilderDiagnostics", Effect = "Allow", Principal = { AWS = aws_iam_role.dev_server.arn },
       Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${aws_s3_bucket.fcvm_ami_pipeline.arn}/builders/*/diagnostics/*",
-    Condition = { ArnEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } } },
+    Condition = { ArnEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn } } },
     { Sid    = "FcvmArmListsBuilders", Effect = "Allow", Principal = { AWS = aws_iam_role.dev_server.arn },
       Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = aws_s3_bucket.fcvm_ami_pipeline.arn,
-    Condition = { ArnEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn }, StringLike = { "s3:prefix" = "builders/*" } } }
+    Condition = { ArnEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn }, StringLike = { "s3:prefix" = "builders/*" } } }
   ] })
 }
 

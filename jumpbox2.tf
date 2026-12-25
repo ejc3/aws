@@ -41,20 +41,29 @@ resource "aws_security_group" "jumpbox_2" {
   description = "jumpbox-2: SSH and Eternal Terminal only, deliberately not shared with any other instance"
   vpc_id      = local.vpc_id
 
-  ingress {
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-    description = "SSH"
+  # Closed to the public internet: reached from the owner's devices through jumpbox's
+  # cloudflared-admin tunnel (per-app-admin-vpn.tf) or from jumpbox directly. Never from dev
+  # boxes. SSM Session Manager remains break-glass if jumpbox or Cloudflare is unreachable.
+  dynamic "ingress" {
+    for_each = length(aws_eip.jumpbox[*].public_ip) > 0 ? [1] : []
+    content {
+      from_port   = 22
+      to_port     = 22
+      protocol    = "tcp"
+      cidr_blocks = [for ip in aws_eip.jumpbox[*].public_ip : "${ip}/32"]
+      description = "SSH from jumpbox (including Cloudflare tunnel)"
+    }
   }
 
-  ingress {
-    from_port   = 2022
-    to_port     = 2022
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-    description = "Eternal Terminal"
+  dynamic "ingress" {
+    for_each = length(aws_eip.jumpbox[*].public_ip) > 0 ? [1] : []
+    content {
+      from_port   = 2022
+      to_port     = 2022
+      protocol    = "tcp"
+      cidr_blocks = [for ip in aws_eip.jumpbox[*].public_ip : "${ip}/32"]
+      description = "Eternal Terminal from jumpbox (including Cloudflare tunnel)"
+    }
   }
 
   # ipv6_cidr_blocks matters even though nothing here is IPv6-first: the subnet assigns

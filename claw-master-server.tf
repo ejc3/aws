@@ -52,8 +52,8 @@ variable "enable_claw_master_server" {
 }
 
 locals {
-  claw_master_tag            = "claw-master-448fd28"
-  claw_master_sha256_aarch64 = "9bce42731affe80299997b2a195e0a350c0008e31b56af4d2368ea651deda7d9"
+  claw_master_tag            = "claw-master-97e1c69"
+  claw_master_sha256_aarch64 = "880a41701881772a14f83553ad15926c88e984c4bede3f89d9dc39e715db14d9"
 
   # CloudWatch agent: receives the proxy's OTLP metrics on loopback and ships them (and the log file) to
   # CloudWatch. Pinned by version and sha256 like cloudflared; the versioned S3 path is the same file as
@@ -97,16 +97,11 @@ locals {
   # pool may use what is left (ejc3/CLIProxyAPI#54). owner = NAME lets requests from the Claude account labelled NAME
   # (the account-label file) use the subscription first, through its reserve. Connor has his main subscription to
   # himself for the first five days of each week. Move its entry when a renewal changes the profile name.
-  # Until the banked limit resets expire (2026-12-24 11:59 pm PT), the subscriptions with no reset left are held as
-  # last resort from 0% so the pool drains the ones that still have a reset to claim (claw-master ranks those first
-  # within a band since ejc3/CLIProxyAPI#56; a last-resort one also moves its conversations off as soon as another is
-  # usable). After the expiry, drop the three 100 entries below and put Colton's back to reserve = 30.
+  # No entry is needed for limit resets: while a subscription has a weekly one banked, claw-master lifts its reserve
+  # (ejc3/CLIProxyAPI#57) and uses it up before the others, moving conversations onto it (#58).
   claw_master_profile_reserve = {
-    "claude-colton-renewed-20261213"   = { reserve = 100, last_resort = true }
-    "claude-connor-2-renewed-20261219" = { reserve = 100, last_resort = true }
-    "claude-extra-20261126c"           = { reserve = 100, last_resort = true }
-    "claude-thao-apple"                = { reserve = 100, last_resort = true }
-    "claude-connor-renewed-20261211"   = { reserve = 100, first_days = 5, owner = "connor" }
+    "claude-colton-renewed-20261213" = { reserve = 30, last_resort = true }
+    "claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }
   }
   claw_master_profile_reserve_file = join("", concat(
     ["# PROFILE=N[ last-resort][ first-days D][ owner NAME], written by Terraform from local.claw_master_profile_reserve (claw-master-server.tf)\n"],
@@ -141,7 +136,10 @@ resource "aws_security_group" "claw_master_server" {
     from_port   = local.claw_master_server_port
     to_port     = local.claw_master_server_port
     protocol    = "tcp"
-    cidr_blocks = [for s in local.dev_fleet_subnets : s.cidr_block]
+    cidr_blocks = concat(
+      [for s in local.dev_fleet_subnets : s.cidr_block],
+      [for ni in aws_network_interface.firecracker_dev_ohio : "${ni.private_ip}/32"],
+    )
   }
 
   ingress {

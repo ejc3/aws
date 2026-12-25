@@ -8,7 +8,8 @@
 # (dolphin-labs-hq/dolphin-aws, secrets.tf), read through OrganizationAccountAccessRole from this account's
 # administration; every other site's container is in this account. A site whose Worker also gets values Terraform makes
 # (dolphin-maps: the moderation key, dolphin-maps-moderation.tf; dolphin-labs: FANTASY_ACCESS_AUD, the Access audience of
-# its hostname, dolphin-labs-stage-fantasy.tf) has a second container, workers-stage/SITE/terraform, beside it. Lights reads
+# its hostname, dolphin-labs-stage-fantasy.tf, and SYNC_CONFIG_SECRET, the key of its sync's switches,
+# dolphin-sync-config.tf) has a second container, workers-stage/SITE/terraform, beside it. Lights reads
 # its Bedrock settings from that managed container and its two inventory bindings from the shared
 # browserbase/credentials in this account. A name in both refuses the whole load. The result is piped to `wrangler secret bulk`, so no
 # value is on a command line, in a file or in this script's output; only names are printed. Run it AFTER the site's own
@@ -17,8 +18,11 @@
 # account and read with the caller's own credentials; while it has no value the load goes on without it.
 # lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
 # LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
-# family-identity (Worker family-identity-stage) holds the federation signing key and, once its routes are to open, the key
-# that app tokens are signed with; the load refuses any other name.
+# family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
+# tokens and the copies of Family's keys are signed with, the checks' accounts and the two shown addresses; the load refuses any
+# other name.
+# family (Worker family-stage) gets its Access token for the directory from Terraform's container (family-directory-site.tf). The one key that
+# scripts/family-visitor-key.sh makes is loaded only when that script calls this (FAMILY_VISITOR_KEY_TOO), since the API has to know it first.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
 set -euo pipefail
@@ -34,7 +38,7 @@ MANAGED_CONTAINER="" # set: workers-stage/SITE/terraform exists too (Terraform w
 case "$SITE" in
   dolphin-films) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID ;;
   dolphin-labs | dolphin-maps) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID MANAGED_CONTAINER=1 ;;
-  lights) SOURCE_ACCOUNT="" MANAGED_CONTAINER=1 ;;
+  family | lights) SOURCE_ACCOUNT="" MANAGED_CONTAINER=1 ;;
   *) SOURCE_ACCOUNT="" ;;
 esac
 
@@ -83,6 +87,9 @@ try:
 except (ValueError, TypeError, KeyError):
     sys.exit("browserbase/credentials must contain BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID")
 ') || exit 1
+elif [[ "$SITE" == family && "${FAMILY_VISITOR_KEY_TOO:-}" != 1 ]]; then
+  OUT_OF_BAND=""
+  echo "the visitor key, if there is one, stays as it is: scripts/family-visitor-key.sh gives it, after the API has it" >&2
 else
   OUT_OF_BAND=$(read_or_say "workers-stage/$SITE") || exit 1
 fi
@@ -130,13 +137,36 @@ if [[ "$SITE" == lights ]]; then
   rm -f "$TKERR"
 fi
 
+# Lights' Apple key (lights-apple-key.tf): in THIS account, read with the caller's own credentials, and made into the
+# Worker's four APNS_ names by scripts/lights-apple-key.py. With no value yet the site is loaded without it (messages stay
+# off); any other failure refuses the whole load.
+APPLE_KEY=""
+if [[ "$SITE" == lights ]]; then
+  AKERR=$(mktemp)
+  if ! APPLE_KEY=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id lights/apple-key --query SecretString --output text 2>"$AKERR"); then
+    APPLE_KEY=""
+    if grep -q ResourceNotFoundException "$AKERR"; then
+      echo "lights/apple-key has no value yet: loading without Apple's key (messages to phones stay off)" >&2
+    else
+      echo "could not read lights/apple-key in this account:" >&2
+      sed 's/^/  /' "$AKERR" >&2
+      rm -f "$AKERR"
+      exit 1
+    fi
+  fi
+  rm -f "$AKERR"
+  if [[ -n "$APPLE_KEY" ]]; then
+    APPLE_KEY=$(APPLE_KEY_JSON="$APPLE_KEY" MANAGED="$MANAGED" python3 "$(dirname "${BASH_SOURCE[0]}")/lights-apple-key.py") || exit 1
+  fi
+fi
+
 # Refuse anything that is not a plain {NAME: non-empty string} object, or that is Vercel's placeholder for a hidden value,
 # and a name in both containers; the merged object goes to stdout, names and refusals to stderr.
-JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" python3 -c '
+JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" APPLE_KEY="$APPLE_KEY" python3 -c '
 import json, os, re, sys
 merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
-    if not os.environ[label] and label == "MANAGED":
+    if not os.environ[label] and (label == "MANAGED" or sys.argv[1] == "family"):
         continue
     try:
         d = json.loads(os.environ[label])
@@ -161,7 +191,7 @@ if sys.argv[1] == "dolphin-maps":
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
 if sys.argv[1] == "dolphin-labs":
-    required = {"FANTASY_ACCESS_AUD"}
+    required = {"FANTASY_ACCESS_AUD", "SYNC_CONFIG_SECRET"}
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
@@ -187,14 +217,33 @@ if sys.argv[1] == "lights-mcp":
     missing = required.difference(merged)
     if missing:
         sys.exit("workers-stage/lights-mcp is missing required names: " + ", ".join(sorted(missing)))
+if sys.argv[1] == "family":
+    token = {"FAMILY_DIRECTORY_ACCESS_ID", "FAMILY_DIRECTORY_ACCESS_SECRET"}
+    if set(json.loads(os.environ["MANAGED"] or "{}")) != token:
+        sys.exit("workers-stage/family/terraform must hold both halves of the token for the directory, and nothing else (family-directory-site.tf)")
+    # One key, the one the Worker signs with (scripts/family-visitor-key.sh). Two with a comma are the list for the API, and the Worker
+    # would sign nothing with that.
+    if set(merged) - token - {"FAMILY_VISITOR_KEY"} or not re.fullmatch(r"[0-9a-f]{64}", merged.get("FAMILY_VISITOR_KEY", "0" * 64)):
+        sys.exit("workers-stage/family must hold FAMILY_VISITOR_KEY, one key, and nothing else (scripts/family-visitor-key.sh makes it)")
 if sys.argv[1] == "family-identity":
-    # The federation signing key, the app-token key if there is one, and nothing else (family-identity-stage.tf). The deploy
+    # The federation signing key, the others if they are there, and nothing else (family-identity-stage.tf). The deploy
     # of the service refuses any other name, and one here could open the service (SERVICE) or give it a wrapping key outside
     # KMS (KEY_WRAP_KEY).
-    if set(merged) - {"APP_TOKEN_KEY"} != {"AWS_FEDERATION_SIGNING_KEYS"}:
-        sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold APP_TOKEN_KEY, and nothing else")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", merged.get("APP_TOKEN_KEY", "none:" + "0" * 64)):
-        sys.exit("APP_TOKEN_KEY is not a name and an Ed25519 seed (scripts/family-identity-stage-key.mjs app-token makes it)")
+    seed = (r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", "a name and an Ed25519 seed")
+    check = r"[a-z]+-[a-z0-9]{32}@family-smoke\.invalid [2-9A-HJKMNP-TV-Z]{16}"
+    # drawn, never typed or picked: the code of either is shown to whoever asks
+    review = r"(?P<box>check\+[a-z0-9]{32})@family-test\.dolphin-labs\.dev (?P=box)-second@family-test\.dolphin-labs\.dev"
+    added = {
+        "APP_TOKEN_KEY": ("app-token", *seed),
+        "COPIES_SIGNING_KEY": ("copies", *seed),
+        "CHECK_ACCOUNTS": ("checks", check + "\n" + check, "two addresses at family-smoke.invalid with a code each"),
+        "REVIEW_ADDRESS": ("review", review, "two addresses drawn by the script"),
+    }
+    if set(merged) - set(added) != {"AWS_FEDERATION_SIGNING_KEYS"}:
+        sys.exit("workers-stage/family-identity must hold AWS_FEDERATION_SIGNING_KEYS, may hold %s, and nothing else" % ", ".join(added))
+    for name, (word, form, what) in added.items():
+        if name in merged and not re.fullmatch(form, merged[name]):
+            sys.exit("%s is not %s (scripts/family-identity-stage-key.mjs %s makes it)" % (name, what, word))
     try:
         keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
         whole = bool(keys) and all(k["kid"] and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
@@ -207,6 +256,10 @@ if sys.argv[1] == "lights" and tracking:
     if "LIGHTS_TRACKING_API_KEY" in merged:
         sys.exit("LIGHTS_TRACKING_API_KEY is in both containers: each name has one owner (lights/tracking-api-key)")
     merged["LIGHTS_TRACKING_API_KEY"] = tracking
+for k, v in json.loads(os.environ.get("APPLE_KEY") or "{}").items():
+    if k in merged:
+        sys.exit("%s is in two containers: each name has one owner (lights-apple-key.tf)" % k)
+    merged[k] = v
 musickit = os.environ.get("MUSICKIT", "")
 if musickit:
     try:
@@ -231,7 +284,7 @@ if musickit:
 print("workers-stage/%s: loading %d names into %s: %s" % (sys.argv[1], len(merged), sys.argv[2], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$SITE" "$WORKER")
-unset OUT_OF_BAND MANAGED MUSICKIT TRACKING
+unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY TRACKING
 
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 CLOUDFLARE_API_TOKEN=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id cloudflare-workers-deploy-token --query SecretString --output text | tr -d '\n')

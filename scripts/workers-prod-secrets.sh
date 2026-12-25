@@ -19,9 +19,13 @@
 #
 # dolphin-labs-prod reads the two scorebook fetch keys straight from the Dolphin news functions’
 # source secrets, TheRundown's key (THERUNDOWN_API_KEY, for its lines: dolphin-labs #2205) from the Dolphin
-# account's therundown/api-key, and the sync's writers' bearer (SYNC_TOUCH_SECRET: dolphin-labs #5536) from
-# dolphin-labs/sync-touch (dolphin-sync-touch.tf here), the value the Dolphin functions send. Load just those bindings after
-# the site deploys; Wrangler keeps all other bindings.
+# account's therundown/api-key, the sync's writers' bearer (SYNC_TOUCH_SECRET: dolphin-labs #5536) from
+# dolphin-labs/sync-touch (dolphin-sync-touch.tf here), the value the Dolphin functions send, and the key of the sync's
+# switches (SYNC_CONFIG_SECRET: dolphin-labs #9449) from dolphin-labs/sync-config (dolphin-sync-config.tf here), which no
+# function holds. Load just those bindings after the site deploys; Wrangler keeps all other bindings.
+#
+# lights-mcp (Worker lights-mcp-prod, lights-mcp-prod.tf) is Terraform's alone: workers-prod/lights-mcp/terraform and nothing
+# out of band. The load refuses it without every name the Worker's sign-in and site need, and with any other.
 #
 # Production values only ever go to `<SITE>-prod`; staging has its own containers and loader (workers-stage-secrets.sh).
 set -euo pipefail
@@ -44,7 +48,7 @@ case "$SITE" in
   dolphin-labs)
     SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID
     MANAGED_CONTAINER=""
-    OUT_OF_BAND_NAMES="BROWSERBASE_API_KEY SCRAPINGDOG_API_KEY SYNC_TOUCH_SECRET THERUNDOWN_API_KEY"
+    OUT_OF_BAND_NAMES="BROWSERBASE_API_KEY SCRAPINGDOG_API_KEY SYNC_CONFIG_SECRET SYNC_TOUCH_SECRET THERUNDOWN_API_KEY"
     ;;
   dolphin-maps)
     SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID
@@ -61,6 +65,7 @@ case "$SITE" in
     # shared browserbase/credentials in this account (as workers-stage-secrets.sh lights does for staging).
     OUT_OF_BAND_NAMES="BROWSERBASE_API_KEY BROWSERBASE_PROJECT_ID"
     ;;
+  lights-mcp) OUT_OF_BAND_NAMES="" ;; # every value is Terraform's
   *) echo "no production Worker secrets are defined for $SITE (workers-prod-secrets.tf)" >&2; exit 2 ;;
 esac
 
@@ -89,24 +94,26 @@ read_container() {
   ) || { echo "$1 in account $SOURCE_ACCOUNT has no value yet: put one first (dolphin-labs-hq/dolphin-aws, secrets.tf; a /terraform container is written by an apply here)" >&2; return 1; }
 }
 if [[ "$SITE" == dolphin-labs ]]; then
-  # Each source can hold fields for other consumers. Only these four string values belong to the site: the two
-  # scorebook fetch keys, TheRundown's, which its lines are read with (the site's RUNDOWN_ODDS var, wrangler.jsonc), and
-  # the sync's writers' bearer, which the touch route checks.
+  # Each source can hold fields for other consumers. Only these five string values belong to the site: the two
+  # scorebook fetch keys, TheRundown's, which its lines are read with (the site's RUNDOWN_ODDS var, wrangler.jsonc),
+  # the sync's writers' bearer, which the touch route checks, and the key of its switches, which the config route checks.
   scrapingdog=$(read_container "scrapingdog/api-key") || exit 1
   browserbase=$(read_container "browserbase/credentials") || exit 1
   therundown=$(read_container "therundown/api-key") || exit 1
   synctouch=$(read_container "dolphin-labs/sync-touch") || exit 1
-  OUT_OF_BAND=$(SCRAPINGDOG="$scrapingdog" BROWSERBASE="$browserbase" THERUNDOWN="$therundown" SYNCTOUCH="$synctouch" python3 -c '
+  syncconfig=$(read_container "dolphin-labs/sync-config") || exit 1
+  OUT_OF_BAND=$(SCRAPINGDOG="$scrapingdog" BROWSERBASE="$browserbase" THERUNDOWN="$therundown" SYNCTOUCH="$synctouch" SYNCCONFIG="$syncconfig" python3 -c '
 import json, os, sys
 try:
     out = {key + "_API_KEY": json.loads(os.environ[key])[key + "_API_KEY"]
            for key in ("SCRAPINGDOG", "BROWSERBASE", "THERUNDOWN")}
     out["SYNC_TOUCH_SECRET"] = json.loads(os.environ["SYNCTOUCH"])["SYNC_TOUCH_SECRET"]
+    out["SYNC_CONFIG_SECRET"] = json.loads(os.environ["SYNCCONFIG"])["SYNC_CONFIG_SECRET"]
     print(json.dumps(out))
 except (ValueError, TypeError, KeyError):
-    sys.exit("missing or invalid Dolphin site credential (scrapingdog, browserbase, therundown or sync-touch)")
+    sys.exit("missing or invalid Dolphin site credential (scrapingdog, browserbase, therundown, sync-touch or sync-config)")
 ') || exit 1
-  unset scrapingdog browserbase therundown synctouch
+  unset scrapingdog browserbase therundown synctouch syncconfig
 elif [[ "$SITE" == lights ]]; then
   # The shared credential may hold fields for other consumers: only the two Lights uses, values off the command line.
   browserbase=$(read_container "browserbase/credentials") || exit 1
@@ -119,6 +126,8 @@ except (ValueError, TypeError, KeyError):
     sys.exit("browserbase/credentials must contain BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID")
 ') || exit 1
   unset browserbase
+elif [[ -z "$OUT_OF_BAND_NAMES" ]]; then
+  OUT_OF_BAND="" # none is defined, so none is read
 else
   OUT_OF_BAND=$(read_container "workers-prod/$SITE") || exit 1
 fi
@@ -147,12 +156,37 @@ if [[ "$SITE" == dolphin-maps ]]; then
   rm -f "$MKERR"
 fi
 
+# Lights' Apple key (lights-apple-key.tf): in THIS account, read with the caller's own credentials, and made into the
+# Worker's four APNS_ names by scripts/lights-apple-key.py. With no value yet the site is loaded without it (messages stay
+# off); any other failure refuses the whole load.
+APPLE_KEY=""
+if [[ "$SITE" == lights ]]; then
+  AKERR=$(mktemp)
+  if ! APPLE_KEY=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id lights/apple-key --query SecretString --output text 2>"$AKERR"); then
+    APPLE_KEY=""
+    if grep -q ResourceNotFoundException "$AKERR"; then
+      echo "lights/apple-key has no value yet: loading without Apple's key (messages to phones stay off)" >&2
+    else
+      echo "could not read lights/apple-key in this account:" >&2
+      sed 's/^/  /' "$AKERR" >&2
+      rm -f "$AKERR"
+      exit 1
+    fi
+  fi
+  rm -f "$AKERR"
+  if [[ -n "$APPLE_KEY" ]]; then
+    APPLE_KEY=$(APPLE_KEY_JSON="$APPLE_KEY" MANAGED="$MANAGED" python3 "$(dirname "${BASH_SOURCE[0]}")/lights-apple-key.py") || exit 1
+  fi
+fi
+
 # Merge and check in one place; the merged object goes to stdout, names and refusals to stderr.
-JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" MANAGED_CONTAINER="$MANAGED_CONTAINER" OUT_OF_BAND_NAMES="$OUT_OF_BAND_NAMES" python3 -c '
+JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" APPLE_KEY="$APPLE_KEY" MANAGED_CONTAINER="$MANAGED_CONTAINER" OUT_OF_BAND_NAMES="$OUT_OF_BAND_NAMES" python3 -c '
 import json, os, re, sys
 merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
     if label == "MANAGED" and not os.environ["MANAGED_CONTAINER"]:
+        continue
+    if label == "OUT_OF_BAND" and not os.environ["OUT_OF_BAND_NAMES"]:
         continue
     try:
         d = json.loads(os.environ[label])
@@ -181,10 +215,20 @@ elif sys.argv[1] == "lights":
     # rest only once it can verify it, which needs the team and the audience of the host application. ACCESS_AUD joins
     # the container at step 2, so the loader runs then, and never loads a Worker that cannot check the token.
     required = {"ACCESS_TEAM_DOMAIN", "ACCESS_AUD"}
+elif sys.argv[1] == "lights-mcp":
+    # Every name is written by Terraform (lights-mcp-prod.tf). Without LIGHTS_SITE the Worker answers 503.
+    required = {"ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL", "ACCESS_TOKEN_URL",
+                "ACCESS_JWKS_URL", "ACCESS_ISSUER", "LIGHTS_SITE", "LIGHTS_SERVICE_SECRET"}
+    if set(merged) - required:
+        sys.exit("workers-prod/lights-mcp/terraform holds names the Worker does not read: " + ", ".join(sorted(set(merged) - required)))
 if required:
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
+for k, v in json.loads(os.environ.get("APPLE_KEY") or "{}").items():
+    if k in merged:
+        sys.exit("%s is in two containers: each name has one owner (lights-apple-key.tf)" % k)
+    merged[k] = v
 musickit = os.environ.get("MUSICKIT", "")
 if musickit:
     try:
@@ -206,11 +250,12 @@ if musickit:
         sys.exit("dolphin-maps/musickit: MUSICKIT_KEY_ID and MUSICKIT_TEAM_ID are 10-character Apple ids")
     if "-----BEGIN PRIVATE KEY-----" not in d["MUSICKIT_PRIVATE_KEY"]:
         sys.exit("dolphin-maps/musickit: MUSICKIT_PRIVATE_KEY is not the PEM text of the .p8")
-source = {"dolphin-labs": "Dolphin news", "lights": "browserbase/credentials and workers-prod/lights/terraform"}.get(sys.argv[1], "workers-prod/" + sys.argv[1])
+source = {"dolphin-labs": "Dolphin news", "lights": "browserbase/credentials and workers-prod/lights/terraform",
+          "lights-mcp": "workers-prod/lights-mcp/terraform"}.get(sys.argv[1], "workers-prod/" + sys.argv[1])
 print("%s: loading %d names into %s: %s" % (source, len(merged), sys.argv[2], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$SITE" "$WORKER")
-unset OUT_OF_BAND MANAGED MUSICKIT
+unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY
 
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 CLOUDFLARE_API_TOKEN=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id cloudflare-workers-deploy-token --query SecretString --output text | tr -d '\n')

@@ -114,7 +114,7 @@ class Boundaries(unittest.TestCase):
         control = block('resource "aws_iam_role_policy" "benchmark_worker_control"')
         self.assertNotIn('"ec2:RunInstances"', operator)
         self.assertNotIn('"iam:PassRole"', operator)
-        self.assertIn('aws_instance.firecracker_dev[0].arn', operator_trust)
+        self.assertIn('local.fcvm_arm_active_instance_arn', operator_trust)
         self.assertIn('Resource  = aws_iam_role.benchmark_worker[0].arn', control)
         self.assertIn('"iam:PassedToService" = "ec2.amazonaws.com"', control)
         self.assertIn('aws_network_interface.benchmark_worker[0].arn', control)
