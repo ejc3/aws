@@ -89,6 +89,8 @@ test("it works in production's account alone, with credentials in the environmen
     AWS_SESSION_TOKEN: "example-session",
     AWS_PROFILE: undefined,
     AWS_DEFAULT_PROFILE: undefined,
+    AWS_CONFIG_FILE: "/dev/null",
+    AWS_SHARED_CREDENTIALS_FILE: "/dev/null",
   });
   assert.equal(JSON.stringify(calls).includes("example-secret"), false);
   const half = JSON.stringify({ Credentials: { AccessKeyId: "example-id", SecretAccessKey: "example-secret" } });
@@ -109,7 +111,7 @@ test("anything but one of the two words stops it before anything is read", () =>
   }
 });
 
-test("run as it is on the jumpbox, the CLI can open its stdin, in production's account, and gets the whole value", (t) => {
+test("run as it is on the jumpbox, the CLI can open its stdin, in production's account, gets the whole value, and writes none of it down", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "family-prod-keys-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   // opens /dev/stdin by name, as the AWS CLI does for file:///dev/stdin
@@ -121,16 +123,23 @@ case "$1 $2" in
   "secretsmanager describe-secret") echo 0 ;;
   "secretsmanager put-secret-value")
     printf '%s %s %s' "$AWS_SECRET_ACCESS_KEY" "\${AWS_PROFILE-none}" "\${AWS_DEFAULT_PROFILE-none}" > "${dir}/who"
-    python3 -c 'import sys; sys.stdout.write(open("/dev/stdin").read())' > "${dir}/value" ;;
+    python3 -c 'import sys; sys.stdout.write(open("/dev/stdin").read())' > "${dir}/value"
+    # as the CLI keeps its history, where a config file asks for it
+    if grep -q 'cli_history = enabled' "\${AWS_CONFIG_FILE-$HOME/.aws/config}"; then cp "${dir}/value" "$HOME/.aws/cli-history"; fi ;;
 esac
 `;
   fs.writeFileSync(path.join(dir, "aws"), stub, { mode: 0o755 });
-  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, AWS_PROFILE: "example-profile", AWS_DEFAULT_PROFILE: "example-profile" };
+  const home = path.join(dir, "home");
+  fs.mkdirSync(path.join(home, ".aws"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".aws/config"), "[default]\ncli_history = enabled\n");
+  const { AWS_CONFIG_FILE: _, ...clean } = process.env;
+  const env = { ...clean, HOME: home, PATH: `${dir}:${process.env.PATH}`, AWS_PROFILE: "example-profile", AWS_DEFAULT_PROFILE: "example-profile" };
   const { status, stdout, stderr } = spawnSync(process.execPath, [FILE, "note"], { encoding: "utf8", env });
   assert.equal(status, 0, stderr);
   const value = JSON.parse(fs.readFileSync(path.join(dir, "value"), "utf8")).FAMILY_NOTE_KEY;
   const [kid, seed, half] = value.split(":");
   assert.equal(fs.readFileSync(path.join(dir, "who"), "utf8"), "example-secret none none");
   assert.ok(stdout.includes(`${kid}:${half}`));
+  assert.deepEqual(fs.readdirSync(path.join(home, ".aws")), ["config"]);
   assert.equal(`${stdout}${stderr}${fs.readFileSync(path.join(dir, "args"), "utf8")}`.includes(seed), false);
 });

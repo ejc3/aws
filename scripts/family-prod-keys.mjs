@@ -73,6 +73,9 @@ export function inProduction(sh = run, secrets = secretsManager) {
     AWS_SESSION_TOKEN: session.SessionToken,
     AWS_PROFILE: undefined, // either would make the CLI ignore the session
     AWS_DEFAULT_PROFILE: undefined,
+    // With cli_history on in a config file, the CLI writes down what it sends, a value from stdin too. Nothing here needs either file.
+    AWS_CONFIG_FILE: "/dev/null",
+    AWS_SHARED_CREDENTIALS_FILE: "/dev/null",
   };
   return (args, input) => secrets(args, input, env);
 }
