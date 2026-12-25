@@ -48,6 +48,11 @@ locals {
     FAMILY_ZERO_URL            = "https://family-live.dolphin-labs.dev"
     # Where people sign in, and nowhere else.
     FAMILY_DIRECTORY = "https://family-identity.dolphin-labs.dev"
+    # For our testers' build, which has the test system as well (testflight-family.yml, server `both`). A build for production
+    # alone takes neither. Which of the two comes first where nobody is signed in yet: "real" once production is open.
+    FAMILY_TEST_API      = local.family_stage_url
+    FAMILY_TEST_ZERO_URL = local.family_stage_url
+    FAMILY_FIRST_SYSTEM  = "test"
   }
 }
 

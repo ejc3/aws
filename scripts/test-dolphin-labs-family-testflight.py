@@ -107,7 +107,10 @@ class FamilyProductionTestflightTests(unittest.TestCase):
             "FAMILY_API": "https://family-api.dolphin-labs.dev",
             "FAMILY_ZERO_URL": "https://family-live.dolphin-labs.dev",
             "FAMILY_DIRECTORY": "https://family-identity.dolphin-labs.dev",
+            "FAMILY_FIRST_SYSTEM": "test",
         })
+        # The testers' build has the test system too, under names of its own: nothing else here is staging's.
+        self.assertEqual(re.findall(r"(\w+)\s*= local\.family_stage_url", code(PROD)), ["FAMILY_TEST_API", "FAMILY_TEST_ZERO_URL"])
         self.assertNotIn("-stage", code(PROD))
         self.assertNotIn("FAMILY_DIRECTORY", code(TF))
 
