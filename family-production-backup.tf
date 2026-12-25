@@ -1,5 +1,5 @@
 locals {
-  family_backup_storage_enabled      = false
+  family_backup_storage_enabled      = true
   family_backup_dumps_expected       = false # the alarm for a night without a copy: on in the same step as dolphin-labs' schedule
   family_backup_dumps_accepted_from  = null  # "2027-01-31T12:00:00Z": only after family-backup-dump-hollow, once the smaller database was found to be right
   family_backup_ledger_enabled       = false
@@ -27,7 +27,7 @@ provider "aws" {
 # be switched on without them.
 variable "family_backup_alerts_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Create the alarm paths of Family's backup account."
 }
 

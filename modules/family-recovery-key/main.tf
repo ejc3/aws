@@ -20,7 +20,7 @@ locals {
   practice_key_arn = aws_kms_key.practice.arn
   # Apart from the policies below: those name the key, and the key's own policy needs the roles first.
   trusts = {
-    restore  = { by = local.restore_trust, says = "opens the copies of the identity service's keys, for one approved run and an hour" }
+    restore  = { by = local.opened_trust, says = "opens the copies of the identity service's keys, for one approved run and an hour" }
     practice = { by = local.restore_trust, says = "opens made-up copies with a made-up key, for one approved run and an hour" }
     operator = { by = local.person_trust, says = "a person on an administration machine approves a restore" }
     key_end  = { by = local.person_trust, says = "a person on an administration machine asks for the recovery key's end, 30 days ahead, or calls it off" }
@@ -35,24 +35,41 @@ locals {
     operator = local.operator_policy
     key_end  = local.key_end_policy
   }
-  # The one program that asks, as both functions compare it. "restore" joins the purposes with the rights that a real restore needs.
-  programs = { runner = {
-    family     = var.restores.runner.family
-    role       = local.runner_role_arn
-    containers = var.restores.runner.containers
-    purposes   = keys(local.sessions)
-  } }
+  # The program that asks, as both functions compare it, and while there is a rehearsal its own beside it. Neither gets a session for what the other
+  # does. "restore" joins the first one's purposes with the rights that a real restore needs.
+  programs = merge({ runner = {
+    family                                 = var.restores.runner.family
+    role                                   = local.runner_role_arn
+    containers                             = var.restores.runner.containers
+    purposes                               = [for purpose in keys(local.sessions) : purpose if purpose != "rehearsal"]
+    } }, { for name, runner in { rehearsal = try(var.rehearsal.runner, null) } : name => {
+    family                                 = runner.family
+    role                                   = local.rehearsal_role_arn
+    containers                             = runner.containers
+    purposes                               = ["rehearsal"]
+  } if runner != null })
+  # Whether Telegram gets the code as well. "no": it's in the mail alone, whose address is then one that only the owner's own phone opens.
+  shows_code = var.code_only_by_mail ? "no" : "yes"
+  code_to    = var.test_phase.machine_sees_codes && length(var.people) == 0 ? "machine" : var.code_in_window && length(var.people) > 0 ? "person" : "message"
+  # What is looser than the design, in words, for the statement that a copy was opened. Empty once the test phase is over.
+  loosened = concat(compact([
+    length(var.people) == 0 ? "a machine approves and starts a restore" : "",
+    var.test_phase.trial_waits_hours < 24 ? "a trial doesn't wait a day" : "",
+    local.code_to == "machine" ? "a machine sees the codes" : "",
+  ]), var.test_phase.also)
   settings = {
     ENVIRONMENT = { family-stage = "stage", family-prod = "production" }[var.name]
     APPROVALS   = aws_dynamodb_table.table["approvals"].name
     TOPIC       = local.topic_arn
     CLUSTER     = local.cluster_arn
     PROGRAMS    = jsonencode(local.programs)
+    TRIAL_WAITS = tostring(var.test_phase.trial_waits_hours * 3600)
   }
   function = {
     approver = {
-      files    = { "approver.py" = file("${path.module}/approver.py") }
-      settings = local.settings
+      files = { "approver.py" = file("${path.module}/approver.py") }
+      # A person who approves on a device that no program reaches sees the code there, and nowhere else. Only when that was said: by itself it goes to the owner's mail and phone.
+      settings = merge(local.settings, { CODE_TO = local.code_to })
     }
     handout = {
       files = merge(
@@ -72,7 +89,7 @@ locals {
     }
     phone = {
       files    = { "phone.py" = file("${path.module}/phone.py") }
-      settings = { ENVIRONMENT = local.settings.ENVIRONMENT, TOPIC = local.topic_arn, SECRET = local.secret_name }
+      settings = { ENVIRONMENT = local.settings.ENVIRONMENT, TOPIC = local.topic_arn, SECRET = local.secret_name, SHOWS_CODE = local.shows_code }
     }
     check = {
       files = { "check.py" = file("${path.module}/check.py") }

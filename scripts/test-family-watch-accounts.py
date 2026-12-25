@@ -33,7 +33,7 @@ JUMP = "AROAEXAMPLEJUMPBOX"
 os.environ.update(
     SNS_TOPIC_ARN="arn:example:topic", ANNOUNCED_PARAMETER="/example/announced", 
     ACCOUNTS=json.dumps({PROD: "production", BACK: "backup", STAGE: "staging"}), NARROW=json.dumps(["staging"]),
-    KEY_COPIES=json.dumps({"staging": {"key": RECOVERY, "roles": {"restore": RESTORE, "operator": "family-stage-recovery-operator", "key_end": "family-stage-recovery-key-end"}, "prefixes": ["family-stage-key-copies", "family-stage-recovery"],
+    KEY_COPIES=json.dumps({"staging": {"key": RECOVERY, "roles": {"restore": RESTORE, "operator": "family-stage-recovery-operator", "key_end": "family-stage-recovery-key-end", "mend": "family-stage-owner-mend"}, "prefixes": ["family-stage-key-copies", "family-stage-recovery"],
         "callers": {"family-stage-recovery-approver": ["family-stage-recovery-operator"], "family-stage-recovery-handout": ["family-stage-restore-keys"]},
         "tables": ["family-stage-recovery-approver", "family-stage-recovery-handout", "family-stage-recovery-check"],
         "look": {"roles": ["family-stage-recovery-check", "family-stage-recovery-handout"], "log": "/aws/lambda/family-stage-recovery-handout", "days": 365}}}),
@@ -704,7 +704,9 @@ class KeyCopies(Base):
         self.assertEqual(len(self.told(record("CreateRole"))), 1)
 
     def test_the_reader_is_given_what_the_module_names(self):
-        self.assertRegex(TF, r'KEY_COPIES\s+= jsonencode\(\{ for recovery in module\.family_recovery_key_stage : "staging" => recovery\.watched \}\)')
+        for env, account in (("stage", "staging"), ("prod", "backup")):  # production's restores run in the backup account
+            self.assertIn('{ for recovery in module.family_recovery_key_%s : "%s" => merge(recovery.watched, { prefixes = concat(recovery.watched.prefixes, ["family-%s-owner"]), roles = merge(recovery.watched.roles, { mend = "family-%s-owner-mend" }) }) }' % (env, account, env, env), TF)
+        self.assertRegex(TF, r"KEY_COPIES\s+= jsonencode\(merge\(\{ for recovery")
         self.assertIn('{ for name in keys(module.family_recovery_key_stage) : "staging" => module.family_account.account_id }', TF)
         given = re.search(r'output "watched" \{(.*?)\n\}', (ROOT / "modules/family-recovery-key/outputs.tf").read_text(), re.S)[1]
         for word in ("key   = aws_kms_key.recovery.arn", "restore = local.roles.restore", "operator = local.roles.operator", "key_end = local.roles.key_end", 'prefixes = ["${var.name}-key-copies", local.prefix]'):

@@ -30,9 +30,6 @@ mock_provider "aws" {
   mock_resource "aws_scheduler_schedule_group" {
     defaults = { arn = "arn:aws:scheduler:us-west-1:444455556666:schedule-group/family-weekly-restore" }
   }
-  mock_resource "aws_iam_openid_connect_provider" {
-    defaults = { arn = "arn:aws:iam::444455556666:oidc-provider/token.actions.githubusercontent.com" }
-  }
 }
 mock_provider "github" {}
 mock_provider "archive" {}
@@ -55,6 +52,7 @@ variables {
   }
   alarm_topic_arn     = "arn:aws:sns:us-west-1:444455556666:example-alerts"
   release_environment = "family-prod-dump"
+  github_oidc_arn     = "arn:aws:iam::444455556666:oidc-provider/token.actions.githubusercontent.com"
   disk_gib            = 80
 }
 
@@ -207,7 +205,7 @@ run "by_hand_it_is_productions_own_image_and_nobody_can_push_one_here" {
     error_message = "Pinned, and pulled from the one repository."
   }
   assert {
-    condition     = length(aws_iam_role.push) == 0 && length(aws_iam_openid_connect_provider.github) == 0 && length(aws_ecr_repository.program) == 0 && length(github_actions_environment_variable.release) == 0
+    condition     = length(aws_iam_role.push) == 0 && length(aws_ecr_repository.program) == 0 && length(github_actions_environment_variable.release) == 0
     error_message = "No role from outside, and no repository."
   }
 }

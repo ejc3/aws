@@ -59,12 +59,6 @@ resource "aws_ecr_lifecycle_policy" "program" {
   }] })
 }
 
-resource "aws_iam_openid_connect_provider" "github" {
-  count          = local.by_workflow ? 1 : 0
-  url            = "https://${local.oidc}"
-  client_id_list = ["sts.amazonaws.com"]
-}
-
 resource "aws_iam_role" "push" {
   count = local.by_workflow ? 1 : 0
   name  = "family-backup-dump-ci"
@@ -72,7 +66,7 @@ resource "aws_iam_role" "push" {
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { Federated = aws_iam_openid_connect_provider.github[0].arn }
+      Principal = { Federated = var.github_oidc_arn }
       Action    = "sts:AssumeRoleWithWebIdentity"
       Condition = { StringEquals = {
         "${local.oidc}:aud"              = "sts.amazonaws.com"

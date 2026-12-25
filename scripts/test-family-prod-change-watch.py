@@ -424,8 +424,8 @@ def resource(kind, name):
 
 
 class Terraform(unittest.TestCase):
-    def test_off_by_default_and_then_nothing_exists(self):
-        self.assertRegex(variable("family_prod_change_watch_enabled"), r"default\s+= false")
+    def test_on_by_default_and_when_off_nothing_exists(self):
+        self.assertRegex(variable("family_prod_change_watch_enabled"), r"default\s+= true")
         self.assertIn("family_prod_change_watch         = var.family_prod_change_watch_enabled ? 1 : 0", TF)
         self.assertRegex(TF, r"(?s)family_prod_change_watch_runs = var\.family_prod_change_watch_enabled \? \{.*?\n  \} : \{\}\n")
         blocks = re.findall(r'^(resource|data|module|output|import|ephemeral|provider|check) "(\w+)".*?\{\n(.*?)^\}', TF, re.M | re.S)
@@ -448,7 +448,15 @@ class Terraform(unittest.TestCase):
                               ("access_app_ids", r"\[\]"), ("access_policy_ids", r"\[\]"), ("access_group_ids", r"\[\]"),
                               ("admin_token_id", "null")):
             self.assertRegex(variable(f"family_prod_change_watch_{name}"), rf"default\s+= {default}\n")
-        self.assertIn("[local.family_production_api_host, local.family_production_sync_host, local.family_email_sender.domain]", TF)
+        hosts = re.search(r"(?s)family_prod_change_watch_hosts = var\.family_prod_change_watch_hostnames != null \?.*?: \[\n(.*?)\n  \]\n", TF)[1]
+        self.assertEqual([h.strip().rstrip(",") for h in hosts.splitlines()],
+                         ["local.family_production_api_host", "local.family_production_sync_host",
+                          "local.family_email_sender.domain", '"family-identity.dolphin-labs.dev"', '"family.dolphin-labs.dev"'])
+        for host in ("family-identity.dolphin-labs.dev", "family.dolphin-labs.dev"):
+            for name in (host, host.split(".")[0], "x." + host):
+                self.assertTrue(watch.touches(name, host), (name, host))
+            for name in ("family-identity-stage.dolphin-labs.dev", "family-stage", "other.dolphin-labs.dev"):
+                self.assertFalse(watch.touches(name, host), (name, host))
         self.assertIn("endpoint  = local.browser_manager_owner", TF)
         self.assertIn("permission_groups = [{ id = local.account_settings_read }]", TF)
         self.assertNotIn("aws.family", TF)

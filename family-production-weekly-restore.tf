@@ -20,6 +20,7 @@ module "family_weekly_restore" {
   copies              = one(module.family_backup[*].recovery.dumps)
   alarm_topic_arn     = one(module.family_backup_alerts[*].ingress_topic_arn)
   release_environment = one(module.family_prod_dump_image[*].release_environment)
+  github_oidc_arn     = one(aws_iam_openid_connect_provider.family_backup_github[*].arn)
   program = local.family_prod_dump_image_enabled ? null : {
     repository_arn = "arn:aws:ecr:${local.family_primary_region}:${module.family_prod_account.account_id}:repository/family-prod/dump"
     repository_url = "${module.family_prod_account.account_id}.dkr.ecr.${local.family_primary_region}.amazonaws.com/family-prod/dump"

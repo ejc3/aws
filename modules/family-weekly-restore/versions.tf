@@ -70,3 +70,8 @@ variable "disk_gib" {
     error_message = "Fargate gives a task from 21 to 200 GiB, in whole ones."
   }
 }
+
+variable "github_oidc_arn" {
+  type        = string
+  description = "GitHub's sign-in provider in this account. An account has one for each address, and the restores' image uses it as well (family-production-restores.tf)."
+}

@@ -4,7 +4,7 @@ locals {
   prefix     = "${var.name}-key-copies"
   bucket     = "${local.prefix}-${var.account_id}"
   bucket_arn = "arn:aws:s3:::${local.bucket}"
-  issuer     = split(":oidc-provider/", var.federation.oidc_provider_arn)[1]
+  issuer     = var.federation == null ? "none" : split(":oidc-provider/", var.federation.oidc_provider_arn)[1]
 
   # The names are the design's (dolphin-labs docs/family/KEY-COPIES.md, "Who may do what"). The restore's role comes with the
   # recovery key, and until then nobody reads a copy.
@@ -67,7 +67,7 @@ locals {
 
   # The service's own federation token, for this audience and the copier's subject, both by equality. The key broker's and
   # the lock tables' roles name another subject, so neither token takes the other's role.
-  copier_trust = jsonencode({
+  copier_trust = var.federation == null ? null : jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Sid       = "FederationIssuerOnly"
