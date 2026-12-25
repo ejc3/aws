@@ -5352,6 +5352,12 @@ aws secretsmanager put-secret-value --region us-west-1 --secret-id alerts/telegr
 Until the secret has a value, the function does nothing. Its own failures (`alert-telegram-errors`) still reach the
 email.
 
+### Family production's changes at Cloudflare
+
+`family-prod-change-watch.tf` tells the owner, by mail and Telegram, of changes to Family production at Cloudflare that
+are not a release. It is off (`family_prod_change_watch_enabled`). The file's header has what it watches, what to do at
+the first apply, and the drill to run on staging.
+
 ### Family staging's alarms
 
 `family-staging-alerts.tf` is the way to the owner for alarms raised inside Family's staging account (email and Telegram,

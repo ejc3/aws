@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""family-prod-change-watch.tf and scripts/family-prod-change-watch.py: off unless switched on; every write to what is
+watched is told once on each channel, a release's own calls alone are left out, and a run that could not look raises."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import re
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+TF = (ROOT / "family-prod-change-watch.tf").read_text()
+spec = importlib.util.spec_from_file_location("watch", ROOT / "scripts/family-prod-change-watch.py")
+watch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(watch)
+
+ACCOUNT, ZONE, OTHER_ZONE = "a" * 32, "b" * 32, "c" * 32
+RELEASE, OTHER, SITE_RELEASE = "d" * 32, "e" * 32, "f" * 32
+WATCHED = {"workers": {"family-identity", "family-web"}, "zones": {ZONE}, "tunnels": set(), "buckets": set(),
+           "namespaces": set(), "every": False}
+TOKENS = {"family-identity": RELEASE, "family-web": SITE_RELEASE}
+
+
+def entry(method="PUT", path="workers/scripts/family-identity", token=OTHER, context="api_token", uri=None, id="1", **more):
+    uri = f"/accounts/{ACCOUNT}/{path}" if uri is None else uri
+    return {"id": id, "raw": {"method": method, "uri": uri}, "action": {"type": "update", "result": "success",
+            "time": "2026-01-01T12:01:02Z"}, "actor": {"context": context, "token_id": token, "email": "a@example.com"}, **more}
+
+
+def area(e, **watched):
+    return watch.judge(e, {**WATCHED, **watched})
+
+
+class Judging(unittest.TestCase):
+    def test_everything_under_a_watched_workers_name(self):
+        for rest in ("", "/versions", "/deployments", "/settings", "/secrets/NAME", "/subdomain", "/schedules", "/tails", "/tails/x"):
+            for method in ("PUT", "POST", "PATCH", "DELETE"):
+                self.assertEqual(area(entry(method, "workers/scripts/family-identity" + rest)), "Worker family-identity", (method, rest))
+        for path in ("workers/services/family-web/environments/production", "workers/workers/family-web/versions"):
+            self.assertEqual(area(entry("POST", path)), "Worker family-web", path)
+        self.assertEqual(area(entry(uri=f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/workers/scripts/family-identity?x=1")),
+                         "Worker family-identity")
+
+    def test_reads_and_what_is_not_watched(self):
+        for method in ("GET", "HEAD", "OPTIONS", "get"):
+            self.assertIsNone(area(entry(method)), method)
+        self.assertIsNone(area({"action": {"type": "view"}, "raw": {"uri": entry()["raw"]["uri"]}}))
+        for path in ("workers/scripts/other", "workers/services/other", "workers/assets/upload", "workers/account-settings",
+                     "workers/dispatch/namespaces/n/scripts/family-identity", "workers/observability/telemetry/query",
+                     "d1/database/x", "storage/kv/namespaces/x"):
+            self.assertIsNone(area(entry("POST", path)), path)
+
+    def test_the_account_the_names_and_access(self):
+        for path in ("access/apps", "access/policies/x", "access/groups/x", "access/service_tokens/x/rotate",
+                     "access/identity_providers", "access/organizations", "members", "roles/x", "tokens", "tokens/x/value",
+                     "sso_connectors", "logpush/jobs", "logs/audit/x", "cfd_tunnel/x/configurations", "rulesets/x",
+                     "rules/lists", "email/routing/addresses", "mtls_certificates", "load_balancers/pools", "registrar/domains/x",
+                     "workers/domains", "workers/subdomain", "workers/durable_objects/namespaces/n/query",
+                     "workers/observability/telemetry/live-tail", "workers/observability/destinations", "workers/workers",
+                     f"workers/workers/{'f' * 32}/versions", "workers/scripts", "workers/new-thing", "r2/buckets",
+                     "r2/buckets/any/domains/custom", "r2/temp-access-credentials"):
+            self.assertIsNotNone(area(entry("POST", path)), path)
+        self.assertIsNotNone(area(entry("PATCH", uri=f"/accounts/{ACCOUNT}")))
+        self.assertIsNotNone(area(entry("POST", uri="/certificates")))
+
+    def test_named_stores_and_tunnels_narrow(self):
+        for name, path in (("buckets", "r2/buckets/{}/cors"), ("tunnels", "cfd_tunnel/{}"),
+                           ("namespaces", "workers/durable_objects/namespaces/{}/query")):
+            self.assertIsNotNone(area(entry("POST", path.format("mine")), **{name: {"mine"}}), name)
+            self.assertIsNone(area(entry("POST", path.format("theirs")), **{name: {"mine"}}), name)
+        self.assertIsNotNone(area(entry("POST", "cfd_tunnel"), tunnels={"mine"}))
+        self.assertIsNotNone(area(entry("POST", "r2/buckets"), buckets={"mine"}))
+
+        self.assertIsNotNone(area(entry("POST", "teamnet/routes"), tunnels={"mine"}))
+
+    def test_every_write_in_a_watched_zone(self):
+        for rest in ("dns_records", "workers/routes", "rulesets", "settings/ssl", "snippets/x", "zaraz/config",
+                     "email/routing", "pagerules", "access/apps", "ssl/certificate_packs"):
+            self.assertEqual(area(entry("POST", uri=f"/zones/{ZONE}/{rest}")), watch.ZONE, rest)
+            self.assertIsNone(area(entry("POST", uri=f"/zones/{OTHER_ZONE}/{rest}")), rest)
+        self.assertEqual(area(entry("DELETE", uri=f"/zones/{ZONE}")), watch.ZONE)
+        self.assertEqual(area(entry("POST", uri="/zones")), watch.ZONE)
+        self.assertEqual(area(entry("POST", "d1/x", zone={"id": ZONE})), watch.ZONE)
+
+    def test_what_cannot_be_placed_counts(self):
+        for e in ({"action": {"type": "update"}}, {"raw": {}}, {"raw": "x"}, {"raw": {"method": 7}}, "not an entry", None,
+                  {"raw": {"method": "PUT"}, "resource": {"product": "members"}}):
+            self.assertEqual(area(e), watch.UNPLACED, e)
+        self.assertEqual(area({"zone": {"id": ZONE}}), watch.ZONE)
+        self.assertIsNone(area({"zone": {"id": OTHER_ZONE}}))
+
+    def test_an_account_of_its_own_counts_every_write(self):
+        self.assertEqual(area(entry("POST", "d1/database/x"), every=True), "the account")
+        self.assertIsNone(area(entry("GET", "d1/database/x"), every=True))
+
+    def test_only_a_releases_own_calls_are_left_out(self):
+        def left_out(e, tokens=TOKENS):
+            return watch.release_call(e, tokens)
+        for method, rest in (("PUT", ""), ("POST", "/versions"), ("POST", "/deployments"), ("POST", "/assets-upload-session")):
+            self.assertTrue(left_out(entry(method, "workers/scripts/family-identity" + rest, RELEASE)), rest)
+        self.assertTrue(left_out(entry("POST", "workers/assets/upload", RELEASE)))
+        for method, path in (("PUT", "workers/scripts/family-identity/secrets"), ("PATCH", "workers/scripts/family-identity/settings"),
+                             ("POST", "workers/scripts/family-identity/tails"), ("DELETE", "workers/scripts/family-identity"),
+                             ("PUT", "workers/scripts/family-web"), ("PUT", "workers/domains"), ("POST", "access/apps")):
+            self.assertFalse(left_out(entry(method, path, RELEASE)), (method, path))
+        self.assertFalse(left_out(entry(token=OTHER)))
+        self.assertFalse(left_out(entry(token=RELEASE, context="dash")))
+        self.assertFalse(left_out(entry(token=RELEASE), {}))
+        self.assertFalse(left_out(entry(token=None), {}))
+        self.assertEqual(len(watch.counted([entry(token=RELEASE), entry(token=OTHER)], WATCHED, TOKENS)), 1)
+
+
+class Response(io.BytesIO):
+    def __enter__(self):
+        return self
+
+
+def pages(*bodies):
+    seen = []
+
+    def opener(request, timeout):
+        seen.append(request)
+        body = bodies[min(len(seen), len(bodies)) - 1]
+        if isinstance(body, Exception):
+            raise body
+        return Response(json.dumps(body).encode())
+
+    return opener, seen
+
+
+def page(entries, cursor=None):
+    return {"success": True, "result": entries, "result_info": {"cursor": cursor} if cursor else {}}
+
+
+class Table:
+    def __init__(self):
+        self.items = set()
+
+    def get_item(self, Key, **_):
+        return {"Item": {}} if Key["id"]["S"] in self.items else {}
+
+    def put_item(self, Item, **_):
+        self.items.add(Item["id"]["S"])
+
+
+class Run(unittest.TestCase):
+    ENV = {"WORKERS": '["family-identity"]', "ZONES": json.dumps([ZONE]), "TUNNELS": "[]", "BUCKETS": "[]", "NAMESPACES": "[]",
+           "EVERY_WRITE": "false", "RELEASE_TOKENS": json.dumps(TOKENS), "CF_ACCOUNT_ID": ACCOUNT, "CF_TOKEN_SECRET": "audit",
+           "TELEGRAM_SECRET": "bot", "TOPIC_ARN": "topic", "STATE_TABLE": "told"}
+
+    def setUp(self):
+        self.table = Table()
+
+    def run_it(self, *bodies, run="recent", env=None, mail_down=False, telegram_down=False):
+        opener, seen = pages(*bodies)
+        telegram_opener, telegrams = pages(OSError("https://example.com/bot1:synthetic") if telegram_down else {})
+        secrets, cloudwatch, sns = mock.Mock(), mock.Mock(), mock.Mock()
+        values = {"audit": "synthetic\n", "bot": json.dumps({"bot_token": "1:synthetic", "chat_id": "2"})}
+        secrets.get_secret_value.side_effect = lambda SecretId: {"SecretString": values[SecretId]}
+        if mail_down:
+            sns.publish.side_effect = OSError("down")
+        now = datetime(2026, 1, 1, 12, 30, tzinfo=timezone.utc)
+        with mock.patch.dict(os.environ, {**self.ENV, **(env or {})}), contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                result = watch.watch(run, secrets, cloudwatch, self.table, sns, now=now, opener=opener, telegram_opener=telegram_opener)
+            except Exception as e:  # noqa: BLE001
+                result = e
+        return mock.Mock(result=result, seen=seen, out=out.getvalue(),
+                         metrics=[{m["MetricName"]: m["Value"] for m in c.kwargs["MetricData"]} for c in cloudwatch.put_metric_data.call_args_list],
+                         mail=[c.kwargs["Message"] for c in sns.publish.call_args_list],
+                         telegram=[json.loads(r.data)["text"] for r in telegrams])
+
+    def test_every_page_is_counted_and_told_once_on_each_channel(self):
+        first = self.run_it(page([entry(id="1")], "next"), page([entry(token=RELEASE, id="2"), entry("GET", id="3"), entry(id="4")]))
+        self.assertEqual(first.result, {"entries": 4, "outside_release": 2})
+        self.assertEqual(first.metrics, [{"Changes": 2, "Looked": 1}])
+        self.assertIn("since=2026-01-01T11%3A30%3A00Z&before=2026-01-01T12%3A30%3A00Z", first.seen[0].full_url)
+        self.assertIn("cursor=next", first.seen[1].full_url)
+        self.assertEqual(first.mail, first.telegram)
+        self.assertEqual(first.mail[0].count("- Worker family-identity: update, by a token, 2026-01-01 12:01 UTC"), 2)
+        again = self.run_it(page([entry(id="1"), entry(id="4")]))
+        self.assertEqual((again.mail, again.telegram, again.out), ([], [], ""))
+        later = self.run_it(page([entry(id="1"), entry(id="5")]))
+        self.assertIn("1 change(s)", later.mail[0])
+        self.assertEqual(later.mail, later.telegram)
+
+    def test_a_message_has_no_address_id_or_path(self):
+        ran = self.run_it(page([entry(context="dash", id="9")]))
+        self.assertIn("by a person", ran.mail[0])
+        for secret in ("@", OTHER, ACCOUNT, "/", "workers/scripts"):
+            self.assertNotIn(secret, ran.mail[0])
+        self.assertIn(OTHER, ran.out)
+        self.assertIn(": live log session create,", watch.line({**entry("POST", "workers/scripts/family-identity/tails"),
+                                                              "action": {"type": "create"}}, "Worker family-identity"))
+        refused = entry()
+        refused["action"]["result"] = "failure"
+        self.assertIn("not successful", watch.message([(refused, "Access")]))
+
+    def test_one_channel_failing_leaves_the_other_and_is_tried_again(self):
+        for down in ("mail", "telegram"):
+            self.table = Table()
+            ran = self.run_it(page([entry()]), **{f"{down}_down": True})
+            self.assertIsInstance(ran.result, RuntimeError)
+            self.assertNotIn("synthetic", str(ran.result) + ran.out)
+            self.assertEqual(len(ran.telegram if down == "mail" else ran.mail), 1)
+            again = self.run_it(page([entry()]))
+            self.assertEqual((len(again.mail), len(again.telegram)), (1, 0) if down == "mail" else (0, 1), down)
+
+    def test_the_daily_run_reads_two_days_and_counts_only_what_is_new(self):
+        self.run_it(page([entry(id="1")]))
+        daily = self.run_it(page([entry(id="1"), entry(id="late")]), run="daily")
+        self.assertIn("since=2025-12-30T12%3A30%3A00Z", daily.seen[0].full_url)
+        self.assertEqual(daily.metrics, [{"Changes": 1}])
+        self.assertIn("1 change(s)", daily.mail[0])
+
+    def test_a_quiet_window_is_a_zero_that_was_looked_at(self):
+        ran = self.run_it(page([]))
+        self.assertEqual((ran.metrics, ran.mail), ([{"Changes": 0, "Looked": 1}], []))
+
+    def test_a_run_that_could_not_look_raises_and_puts_nothing(self):
+        for bodies in ((OSError("down"),), ({"success": False, "errors": [], "result": []},), ({"success": True},), ([],),
+                       (page([entry()], "next"), OSError("down")), (page([], "again"),)):
+            ran = self.run_it(*bodies)
+            self.assertIsInstance(ran.result, Exception, bodies)
+            self.assertEqual((ran.metrics, ran.mail), ([], []), bodies)
+        self.assertEqual(len(ran.seen), watch.RUNS["recent"]["pages"])
+        ran = self.run_it(page([]), env={"WORKERS": "[]"})
+        self.assertIsInstance(ran.result, ValueError)
+        self.assertEqual(ran.metrics, [])
+
+
+def variable(name):
+    return re.search(rf'^variable "{name}" \{{\n(.*?)^\}}', TF, re.M | re.S)[1]
+
+
+def resource(kind, name):
+    return re.search(rf'^resource "{kind}" "{name}" \{{\n(.*?)^\}}', TF, re.M | re.S)[1]
+
+
+class Terraform(unittest.TestCase):
+    def test_off_by_default_and_then_nothing_exists(self):
+        self.assertRegex(variable("family_prod_change_watch_enabled"), r"default\s+= false")
+        self.assertIn("family_prod_change_watch         = var.family_prod_change_watch_enabled ? 1 : 0", TF)
+        blocks = re.findall(r'^(resource|data|module|output|import|ephemeral|provider|check) "(\w+)".*?\{\n(.*?)^\}', TF, re.M | re.S)
+        self.assertEqual(len(blocks), 17)
+        gates = (r"count\s+= local\.family_prod_change_watch",
+                 r"for_each\s+= var\.family_prod_change_watch_enabled \? \{[^}]*\} : \{\}",
+                 r"for_each\s+= aws_cloudwatch_event_rule\.family_prod_change_watch")
+        for kind, name, body in blocks:
+            self.assertIn(kind, ("resource", "data"))
+            self.assertTrue(any(re.search(rf"(?m)^  {g}$", body) for g in gates), (kind, name))
+        self.assertIn("var.family_prod_change_watch_enabled ? [aws_sns_topic.cost_alerts.arn] : []", TF)
+        # The one existing resource that changes gains nothing while it is off: the splat is then empty.
+        self.assertIn("[aws_iam_role.alert_telegram.arn], aws_iam_role.family_prod_change_watch[*].arn)",
+                      (ROOT / "alert-telegram.tf").read_text())
+
+    def test_the_defaults_and_the_route(self):
+        self.assertRegex(variable("family_prod_change_watch_workers"), r'default\s+= \["family-identity"\]')
+        for name, default in (("release_tokens", r"\{\}"), ("account_id", "null"), ("zone_ids", "null"),
+                              ("every_write", "false"), ("bucket_names", r"\[\]"), ("durable_object_namespace_ids", r"\[\]")):
+            self.assertRegex(variable(f"family_prod_change_watch_{name}"), rf"default\s+= {default}\n")
+        self.assertIn("endpoint  = local.browser_manager_owner", TF)
+        self.assertIn("permission_groups = [{ id = local.account_settings_read }]", TF)
+        self.assertNotIn("aws.family", TF)
+        for run, rate in (("recent", "5 minutes"), ("daily", "1 day")):
+            self.assertIn(f'{run} = "rate({rate})"', TF)
+
+    def test_two_alarms_and_blindness_breaches(self):
+        self.assertEqual(TF.count('resource "aws_cloudwatch_metric_alarm"'), 2)
+        changed = resource("aws_cloudwatch_metric_alarm", "family_prod_cloudflare_changed")
+        self.assertRegex(changed, r'metric_name\s+= "Changes"')
+        self.assertRegex(changed, r"threshold\s+= 1\n")
+        blind = resource("aws_cloudwatch_metric_alarm", "family_prod_cloudflare_watch_blind")
+        self.assertRegex(blind, r'treat_missing_data\s+= "breaching"')
+        self.assertIn("IF(FILL(errors, 0) > 0 OR FILL(looked, 0) < 1, 1, 0)", blind)
+        for alarm in (changed, blind):
+            self.assertRegex(alarm, r"alarm_actions\s+= local\.family_prod_change_watch_notify")
+
+    def test_nothing_else_is_given_a_part_in_it(self):
+        for path in [*ROOT.glob("*.tf"), *ROOT.glob("modules/**/*.tf")]:
+            if path.name not in ("family-prod-change-watch.tf", "alert-telegram.tf"):
+                self.assertNotRegex(path.read_text(), r"family.prod.change.watch|ProdChangeWatch", str(path))
+
+
+if __name__ == "__main__":
+    unittest.main(buffer=True)
