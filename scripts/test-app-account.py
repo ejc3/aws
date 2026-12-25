@@ -221,8 +221,8 @@ class ProductionAccountTests(unittest.TestCase):
 
     def test_family_backup_only_uses_the_named_production_and_backup_accounts(self):
         source = (ROOT / "family-production-backup.tf").read_text()
-        for flag, value in (("family_backup_storage_enabled", "true"), ("family_backup_ledger_enabled", "false"), ("family_regional_rds_backup_enabled", "false")):
-            self.assertRegex(source, rf"\b{flag}\s*=\s*{value}\b")
+        for flag in ("family_backup_storage_enabled", "family_backup_ledger_enabled", "family_regional_rds_backup_enabled"):
+            self.assertRegex(source, rf"\b{flag}\s*=\s*false\b")
         for account in ("prod", "backup"):
             provider = block(f'provider "aws" {{\n  alias  = "family_{account}_recovery"', source)
             self.assertRegex(provider, r"\bregion\s*=\s*local\.family_recovery_region\b")
@@ -401,9 +401,9 @@ class EmailTests(unittest.TestCase):
 
 
 class ProductionIngressTests(unittest.TestCase):
-    def test_family_production_connector_is_on_and_uses_the_reviewed_route(self):
+    def test_family_production_connector_defaults_off_and_uses_the_reviewed_route(self):
         ingress = (ROOT / "family-production-ingress.tf").read_text()
-        self.assertRegex(ingress, r"family_production_tunnel_enabled\s+= true")
+        self.assertRegex(ingress, r"family_production_tunnel_enabled\s+= false")
         self.assertRegex(ingress, r'family_production_api_host\s+= "family-api\.dolphin-labs\.dev"')
         module = block('module "family_prod_account"', PRODUCTION)
         self.assertRegex(module, r"aws\.app\s+= aws\.family_prod")

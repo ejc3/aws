@@ -2,7 +2,7 @@
 # the infrastructure plan. Individual releases run through CI/CD.
 variable "family_prod_api_release_enabled" {
   type        = bool
-  default     = true
+  default     = false
   description = "Provision the Family CI/CD release controls for W2 verification."
 }
 

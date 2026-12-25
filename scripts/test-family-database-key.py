@@ -113,9 +113,9 @@ class DatabaseKeyTests(unittest.TestCase):
         for action in (*made, "CreateKey", "CreateGrant", "ListAliases"):
             self.assertIn(f'"kms:{action}"', admitted)
 
-    def test_it_is_on_and_the_copy_takes_it_from_here(self):
+    def test_it_is_off_and_the_copy_takes_it_from_here(self):
         wiring = (ROOT / "family-production-database-key.tf").read_text()
-        self.assertRegex(wiring, r'variable "family_prod_database_key_enabled" \{\s+type\s+= bool\s+default\s+= true')
+        self.assertRegex(wiring, r'variable "family_prod_database_key_enabled" \{\s+type\s+= bool\s+default\s+= false')
         self.assertRegex(wiring, r"aws\.primary = aws\.family_prod\n\s+aws\.replica = aws\.family_prod_recovery\n")
         self.assertIn("stack_role_name = basename(module.family_prod_account.terraform_role_arn)", wiring)
         backup = (ROOT / "family-production-backup.tf").read_text()

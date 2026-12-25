@@ -5,7 +5,7 @@
 # again once the database exists: the keys refuse to be deleted.
 variable "family_prod_database_key_enabled" {
   type        = bool
-  default     = true
+  default     = false
   description = "Create the key that Family's production database is stored under, and its replica in the recovery Region."
 }
 
