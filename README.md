@@ -876,11 +876,11 @@ Use this description in the request or its follow-up. **Before it goes out, comp
 list of mails: all three say the same. The website and the privacy page stand under the domain that the owner chose, and both open without a sign-in.
 
 > Family is an app for households: a shared calendar, chores and lists. It
-> sends an eight-digit code when a person asks for one, to sign in or to
-> confirm a change to their own account. If codes for an address are asked
-> for many times, it sends one longer code and holds the others back. We will
-> also send short notices about a person's own account or household, for
-> example that its deletion was asked for. All of these are plain text and
+> sends an eight-digit code when a person asks to sign in, and when they
+> confirm a change to their own account. If many codes are asked for one
+> address, it may send a longer code instead and hold the others back. It may
+> also email people about their own account or household where it matters, for
+> example when somebody asks to delete it. All of these are plain text and
 > transactional. We send no newsletters or marketing, we email no
 > invitations, and we import no mailing lists. We expect a few thousand
 > messages per month at first. Requests are rate-limited per email and network
