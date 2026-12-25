@@ -55,9 +55,9 @@ OBJECT_CALLS = ("s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:Delet
 BUCKET_CALLS = ("s3:ListBucket", "s3:ListBucketVersions", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:DeleteBucket", "s3:PutBucketVersioning", "s3:PutReplicationConfiguration")
 
 
-def render(tried=None, shut=(), list_writer=None):
+def render(tried=None, shut=(), family_writes=None):
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-rehearsal/policies.tf").read_text(), re.M | re.S)[1]
-    inputs = {"name": "family-stage", "account_id": ACCOUNT, "admin_role_arn": ADMIN, "reader_role_arn": READER, "tried": tried, "list_writer": list_writer, "regions": {"first": "us-west-1", "second": "us-west-2"},
+    inputs = {"name": "family-stage", "account_id": ACCOUNT, "admin_role_arn": ADMIN, "reader_role_arn": READER, "tried": tried, "family_writes": family_writes, "regions": {"first": "us-west-1", "second": "us-west-2"},
               "federation": {"issuer_url": f"https://{HOST}/aws-federation", "audience": "sts.amazonaws.com",
                              "subjects": {"broker": "family-identity-rehearsal:key-broker", "copier": "family-identity-rehearsal:copier"}},
               "copier_shut": list(shut)}
@@ -239,24 +239,26 @@ class PolicyTests(unittest.TestCase):
             for action in ITEMS[1:]:
                 self.assertEqual(ask(READER, f"dynamodb:{action}", **{"dynamodb:Attributes": ["id"]}), "Deny", action)
 
-    def test_familys_list_comes_from_one_task_as_one_file_on_those_days_alone(self):
-        who, tls = f"arn:aws:iam::{ACCOUNT}:role/family-stage-restore-list", {**copies.TLS, "s3:if-none-match": "*"}
-        days = {"from": "2027-01-20T12:00:00Z", "until": "2027-01-23T00:00:00Z"}
+    def test_familys_two_files_come_each_from_its_own_task_and_on_those_days_alone(self):
+        tls = {**copies.TLS, "s3:if-none-match": "*"}
+        days = {"from": "2027-01-18T00:00:00Z", "until": "2027-01-23T00:00:00Z"}
         records = f"arn:aws:s3:::family-stage-rehearsal-records-{ACCOUNT}"
         tried = {"restorer_role": "family-stage-recovery-practice", "task_role": "family-stage-restore-rehearsal"}
-        there = render(tried=tried, list_writer={"role_arn": who, **days})["records"]
-        ask = lambda policy, action="s3:PutObject", name="restore-reports/r1/family-list.json", at="2027-01-20T16:00:00Z", role=who, **extra: decide(policy, role, action, resource=f"{records}/{name}", extra={**tls, "aws:CurrentTime": at, **extra})
-        self.assertEqual(ask(there), "NoGrant")  # not stopped: its own policy allows it
-        for at in ("2027-01-20T11:59:59Z", "2027-01-23T00:00:00Z"):
-            self.assertEqual(ask(there, at=at), "Deny", at)
-        for name in ("restore-reports/r1/evidence.json", "restore-reports/r1/for-gathering.json", "restore-reports/r1/stated.json", "x"):
-            self.assertEqual(ask(there, name=name), "Deny", name)
-        for action in ("s3:GetObject", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutObjectRetention"):
-            self.assertEqual(ask(there, action), "Deny", action)
-        self.assertEqual(decide(there, who, "s3:PutObject", resource=f"{records}/restore-reports/r1/family-list.json", extra={**copies.TLS, "aws:CurrentTime": days["from"]}), "Deny", "never over another")
-        self.assertEqual(ask(render(tried=tried)["records"]), "Deny", "without those days it has no right")
-        for other in (DEPLOYS, READER, copies.RESTORE):
-            self.assertEqual(ask(there, role=other), "Deny", other)
+        there, before = render(tried=tried, family_writes=days)["records"], render(tried=tried)["records"]
+        for mine, theirs in (("list", "removed"), ("removed", "list")):
+            who = f"arn:aws:iam::{ACCOUNT}:role/family-stage-rehearsal-restore-{mine}"
+            ask = lambda policy, action="s3:PutObject", name=f"family-{mine}.json", at="2027-01-20T16:00:00Z", role=who, extra=tls: decide(policy, role, action, resource=f"{records}/restore-reports/r1/{name}", extra={**extra, "aws:CurrentTime": at})
+            self.assertEqual((ask(there), ask(there, name=f"family-{mine}-2.json"), ask(there, at=days["from"])), ("NoGrant",) * 3)  # not stopped: its own policy allows it
+            for at in ("2027-01-17T23:59:59Z", days["until"]):
+                self.assertEqual(ask(there, at=at), "Deny", at)
+            for name in (f"family-{theirs}.json", "evidence.json", "for-gathering.json", "stated.json", "x"):
+                self.assertEqual(ask(there, name=name), "Deny", name)
+            for action in ("s3:GetObject", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutObjectRetention"):
+                self.assertEqual(ask(there, action), "Deny", action)
+            self.assertEqual(ask(there, extra=copies.TLS), "Deny", "never over another")
+            self.assertEqual(ask(before), "Deny", "without those days it has no right")
+            for other in (DEPLOYS, READER, copies.RESTORE, f"arn:aws:iam::{ACCOUNT}:role/family-stage-restore-{mine}"):
+                self.assertEqual(ask(there, role=other), "Deny", other)
 
     def test_staging_s_own_roles_have_no_right_to_them_either(self):
         for who, policy in ((copies.LOCKS, self.stage["locks"]["role_policy"]), (copies.COPIER, self.stage["copies"]["copier_policy"])):

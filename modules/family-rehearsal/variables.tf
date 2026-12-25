@@ -67,18 +67,17 @@ variable "copier_shut" {
   }
 }
 
-variable "list_writer" {
-  type        = object({ role_arn = string, from = string, until = string })
+variable "family_writes" {
+  type        = object({ from = string, until = string })
   default     = null
-  description = "The role of the task that writes Family's own list for a restore (family-list.json) among the records of the one that is tried, and from when until when it may, in UTC: three days at most."
+  description = "From when until when two tasks of Family's own, <name>-rehearsal-restore-list and -removed, may each write one file among the records of the restore that is tried (family-list.json, family-removed.json), in UTC: five days at most."
   validation {
-    condition = var.list_writer == null ? true : (var.list_writer.role_arn == "arn:aws:iam::${var.account_id}:role/${var.name}-restore-list" &&
-      alltrue([for at in [var.list_writer.from, var.list_writer.until] : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", at))]) &&
-    try(timecmp(var.list_writer.until, var.list_writer.from) > 0 && timecmp(var.list_writer.until, timeadd(var.list_writer.from, "72h")) <= 0, false))
-    error_message = "The role <name>-restore-list of this account, and two times in UTC, the second at most three days after the first."
+    condition = var.family_writes == null ? true : (alltrue([for at in [var.family_writes.from, var.family_writes.until] : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", at))]) &&
+    try(timecmp(var.family_writes.until, var.family_writes.from) > 0 && timecmp(var.family_writes.until, timeadd(var.family_writes.from, "120h")) <= 0, false))
+    error_message = "Two times in UTC, the second at most five days after the first."
   }
   validation {
-    condition     = var.list_writer == null || var.tried != null
+    condition     = var.family_writes == null || var.tried != null
     error_message = "There are records only while a restore is tried."
   }
 }
