@@ -2300,7 +2300,7 @@ Nobody can reach production yet. This is where the checks happen that need a run
 
 Every Sunday the newest dump is restored in the backup account, checked and thrown away. It has to have passed before anybody's household is there.
 
-- **Switch:** `family_weekly_restore_enabled` (#1581). The five steps are in "Family production's weekly test restore".
+- **Switch:** `family_weekly_restore_enabled` (#1581). The four steps are in "Family production's weekly test restore".
 - **Needs:** a dump younger than 30 hours with a household in it, and the image that made it, by its digest (dolphin-labs-hq/dolphin-labs#10546).
 - **Only the owner:** the yes.
 - **It works when** a run started by hand ends with exit code 0, and `family-backup-weekly-restore-overdue` is off within 6 hours after that. **Expect** that alarm
@@ -2455,7 +2455,7 @@ only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days 
 **A whole copy of nothing.** `family-backup-dump-hollow` compares the newest dump with every one that is still kept. It fires when the newest has less than 70 percent
 of the rows of any of them, a household or a table fewer, no row left in a table that no household is without, or another erasure ledger, when the
 ledger's number went back, or when they can't be compared. Which it was stands in the log of `family-backup-dump-watch`. The good dumps are kept for 21
-days from their upload, so there is that long to find out. It rings once a day, about five hours after the nightly dump, for as long as it's true. If the smaller database is right, such as after a restore,
+days from their upload, so there is that long to find out. It goes on through every further night. If the smaller database is right, such as after a restore,
 `family_backup_dumps_accepted_from` names the upload time from which dumps count.
 
 **Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
@@ -2545,8 +2545,7 @@ Record these results before public traffic:
    it return to OK before the next: `aws cloudwatch set-alarm-state` shows that each one
    reaches the owner on both channels. With a synthetic dump past its lock still there, take away
    the purge's permission to delete, and see `dump-purge-failed`. Switch off the watcher's schedule,
-   and see both `dump-unwatched`. For `dump-hollow`, set `family_backup_dumps_accepted_from` to a day in the future, which is a finding of its own, see it ring
-   on two days running, and set it back. For
+   and see both `dump-unwatched`. For
    `dump-overdue`, run a test copy of the watcher alone with `OVERDUE` set to one hour, over a
    synthetic dump two hours old whose lock still holds, and see a count above 0 for each
    bucket before the alarm. Also check that an administrator's copy of a dump, inside the
@@ -2665,9 +2664,6 @@ production's schedule was given at `family-backup/dump:current` here.
 
 - **What it may do:** read the copies in `us-west-1`, with their key. It writes to nothing but its log, and its network lets nothing in and only
   https out. The first container fetches the copy, the second tests it. ECS gives a role to the whole task, so the second has the same one.
-- **Which names it finds:** with `family_weekly_restore_names_only` only the store, the images and the log (`names.tf`). A program that would send the copy elsewhere finds no address
-  there, unless it already has a number instead of a name. A refused name stands in `/aws/route53resolver/family-weekly-restore` with `BLOCK`. A restore that stops for want of one
-  didn't pass, and is noticed like any other.
 - **What it says:** one line in `/ecs/family-weekly-restore`, with counts and the kind of fault, never anything from a row.
 - **The alarm** `family-backup-weekly-restore-overdue` fires after 8 days without a pass, so a day after a week that failed. A pass is a
   task that ran as the schedule starts it, and whose program ended by itself with exit code 0.
@@ -2692,7 +2688,6 @@ production's schedule was given at `family-backup/dump:current` here.
    aws ecs run-task --region us-west-1 --cli-input-json file://start.json
    ```
    The alarm ends within 6 hours of the first pass. After a week that was missed it can take 18.
-5. Set `family_weekly_restore_names_only = true`, apply, and do step 4 once more. **Before anybody's household is there.** If it stops, the log of names says which one is missing.
 
 **For a real restore** there is another role, `family-backup-restore-reader`: it reads the copies in both Regions and nothing else, and only the
 administration instances can take it, for an hour at a time. Both of them are in `us-west-1`. It comes with the store for the copies, and the weekly task can't use it.
