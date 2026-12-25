@@ -111,7 +111,7 @@ class HandOutTests(unittest.TestCase):
             task["taskDefinitionArn"] = definition
             task["containers"][0]["name"], task["overrides"] = "rehearsal", {"containerOverrides": [{"name": "rehearsal"}]}
         self.account.statement = self.account.rules("off", None)  # it doesn't ask about the rules: nothing it opens or writes is real
-        (self.account.folder / "session-rehearsal.json").write_text('{"for": "rehearsal", "end": "@END@"}')
+        (self.account.folder / "session-rehearsal.json").write_text('{"for": "rehearsal", "end": "@END@", "pair": "@PAIR@"}')
         settings = {**SETTINGS, "programs": {**PROGRAMS, "rehearsal": own}}
         self.enterContext(mock.patch.dict(SETTINGS, settings))
         self.account.owner({"op": "accept", "program": "rehearsal", "definition": definition, "digest": DIGEST, "why": "ejc3/aws#1"}, NOW)
@@ -127,6 +127,7 @@ class HandOutTests(unittest.TestCase):
         asked, = self.account.assumed
         self.assertEqual(asked["RoleArn"], SETTINGS["practice_role"])
         self.assertIn("rehearsal", asked["Policy"])
+        self.assertIn('"pair": "2"', asked["Policy"])  # as it was approved: only that pair's locks
         self.assertIn("\nenvironment: rehearsal\n", self.account.messages[-1])
         self.assertIn("\npurpose: rehearsal\n", self.account.messages[-1])
         self.assertTrue(self.account.messages[-1].startswith("Family recovery key (stage), REHEARSAL with made-up households: the session"))
