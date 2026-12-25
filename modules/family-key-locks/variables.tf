@@ -50,3 +50,13 @@ variable "federation" {
     error_message = "audience and subject must be exact values: no wildcards, spaces or empty strings."
   }
 }
+
+variable "restore" {
+  type        = object({ role_arn = string, vpc = string })
+  default     = null
+  description = "Once a whole restore may reach these tables from the account of the copies: the role that a session for it is made of (modules/family-recovery-key), and the network it runs in. It reads and writes the new pair's own locks, one at a time, and of every other lock only whether it was wiped. Null: nobody but the service."
+  validation {
+    condition     = var.restore == null ? true : can(regex("^arn:aws:iam::[0-9]{12}:role/${var.name}-key-copies-restore$", var.restore.role_arn)) && can(regex("^vpc-[0-9a-z]+$", var.restore.vpc))
+    error_message = "The one role that this environment's recovery key names for a restore, and the restores' own network."
+  }
+}

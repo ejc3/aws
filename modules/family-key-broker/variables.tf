@@ -94,3 +94,13 @@ variable "alarm_topic_arn" {
     error_message = "A key with a replica is production's: it needs alarm_topic_arn so both Regions alarm."
   }
 }
+
+variable "restore" {
+  type        = object({ role_arn = string, vpc = string })
+  default     = null
+  description = "Once a whole restore may use the wrapping key from the account of the copies: the role that a session for it is made of (modules/family-recovery-key), and the network it runs in. It wraps and unwraps root keys with the primary, and reaches neither the replica nor the key that people are found by. Null: nobody but the broker."
+  validation {
+    condition     = var.restore == null ? true : can(regex("^arn:aws:iam::[0-9]{12}:role/${var.name}-key-copies-restore$", var.restore.role_arn)) && can(regex("^vpc-[0-9a-z]+$", var.restore.vpc))
+    error_message = "The one role that this environment's recovery key names for a restore, and the restores' own network."
+  }
+}

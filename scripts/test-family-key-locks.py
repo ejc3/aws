@@ -36,17 +36,17 @@ HISTORY = ("dynamodb:UpdateContinuousBackups", "dynamodb:CreateBackup", "dynamod
 EVERYONE = [ADMIN, ROLE, KMS_ROLE, *OTHERS]
 
 
-def render():
+def render(restore=None):
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-key-locks/policies.tf").read_text(), re.M | re.S)[1]
     inputs = {
         "name": "family-stage", "account_id": ACCOUNT, "admin_role_arn": ADMIN,
         "regions": {"first": "us-west-1", "second": "us-west-2"},
-        "federation": {"oidc_provider_arn": broker.PROVIDER, "audience": "sts.amazonaws.com", "subject": "example-directory"},
+        "federation": {"oidc_provider_arn": broker.PROVIDER, "audience": "sts.amazonaws.com", "subject": "example-directory"}, "restore": restore,
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
     names = ["trust_policy", "role_policy", "guard_policy", "outsiders_policy"]
     expression = ("jsonencode({ " + ", ".join(f"{n} = jsondecode(local.{n})" for n in names)
-                  + ", tables = [for p in local.table_policies : jsondecode(p)], size = length(local.guard_policy) })\n")
+                  + ", tables = [for p in local.table_policies : jsondecode(p)], size = length(local.guard_policy), sizes = [length(local.guard_policy), length(local.outsiders_policy)] })\n")
     with tempfile.TemporaryDirectory(prefix="family-key-locks-test-") as tmp:
         Path(tmp, "main.tf").write_text(text + "locals {\n" + body + "}\n")
         out = subprocess.run(["terraform", "console", "-no-color"], input=expression, capture_output=True, text=True,
@@ -99,6 +99,45 @@ class LockTableTests(unittest.TestCase):
         # and it is attached to that account, once
         main = (ROOT / "modules/family-key-locks/main.tf").read_text()
         self.assertEqual(re.findall(r"policy_id = aws_organizations_policy\.outsiders\.id\s+target_id = (\S+)", main), ["var.account_id"])
+
+    def test_a_restore_reaches_its_own_new_locks_and_of_the_others_only_whether_they_were_wiped(self):
+        """The account of the copies runs it. Its session is narrower still (modules/family-recovery-key)."""
+        other, vpc = "444455556666", "vpc-0123456789abcdef0"
+        restore = f"arn:aws:iam::{other}:role/family-stage-key-copies-restore"
+        r = render({"role_arn": restore, "vpc": vpc})
+        here = {"aws:PrincipalAccount": other, "aws:SourceIdentity": "approval-example", "aws:SourceVpc": vpc}
+        fields = lambda *names: {"dynamodb:Attributes": list(names)}
+        for policy, table in zip(r["tables"], TABLES):
+            may = lambda action, lock, who=restore, **extra: decide(policy, who, action, resource=table, extra={**here, "dynamodb:LeadingKeys": [lock], **extra})
+            outside = lambda action, who=restore, **extra: decide(r["outsiders_policy"], who, action, resource=table, extra={**here, **extra})
+            for action in ONE:
+                self.assertEqual(may(action, "lr3_example"), "Allow")
+                self.assertEqual(outside(action, **{"dynamodb:LeadingKeys": ["lr3_example"]}), "NoGrant")
+                # from elsewhere, or not by an approval
+                for wrong in ({"aws:SourceVpc": "vpc-1"}, {"aws:SourceVpc": None}, {"aws:SourceIdentity": "somebody"}, {"aws:SourceIdentity": None}):
+                    given = {**here, "dynamodb:LeadingKeys": ["lr3_example"], **wrong}
+                    self.assertEqual(decide(policy, restore, action, resource=table, extra={k: v for k, v in given.items() if v is not None}), "NoGrant", wrong)
+                # another role of that account, and the restore's name in this one
+                self.assertEqual(may(action, "lr3_example", who=f"arn:aws:iam::{other}:role/example"), "Deny")
+                self.assertEqual(outside(action, who=f"arn:aws:iam::{other}:role/example", **{"dynamodb:LeadingKeys": ["lr3_example"]}), "Deny")
+                self.assertEqual(may(action, "lr3_example", who=f"arn:aws:iam::{ACCOUNT}:role/family-stage-key-copies-restore"), "Deny")
+            # a lock in use: never written, never read, and only whether it was wiped is said
+            self.assertEqual(may("dynamodb:PutItem", "l_example"), "Deny")
+            self.assertEqual(outside("dynamodb:PutItem", **{"dynamodb:LeadingKeys": ["l_example"]}), "Deny")
+            self.assertEqual(may("dynamodb:PutItem", "l_example", **fields("id", "wipedAt")), "Deny")
+            for given, there in ((fields("id", "wipedAt"), "Allow"), (fields("wipedAt"), "Allow"), ({}, "NoGrant"), (fields("id", "lock"), "NoGrant"), (fields("lock"), "NoGrant"), (fields("id", "wipedAt", "lock"), "NoGrant")):
+                self.assertEqual(may("dynamodb:GetItem", "l_example", **given), there, given)
+            for action in (*MANY, *PARTIQL):
+                self.assertEqual(may(action, "lr3_example", **fields("id", "wipedAt")), "Deny", action)
+            for action in ("dynamodb:PutResourcePolicy", "dynamodb:DescribeTable", "dynamodb:ExportTableToPointInTime", "dynamodb:Scan"):
+                self.assertEqual(outside(action), "Deny", action)  # whatever a table's policy says
+            # and the service as before
+            for action in ONE:
+                self.assertEqual(decide(policy, ROLE, action, resource=table, extra={"dynamodb:LeadingKeys": ["l_example"]}), "NoGrant")
+                self.assertEqual(decide(policy, ADMIN, action, resource=table), "Deny")
+        self.assertEqual(r["guard_policy"], self.r["guard_policy"])
+        for size in r["sizes"]:
+            self.assertLess(size, 5120)
 
     def test_nobody_lists_the_locks_or_turns_on_anything_that_keeps_or_loses_one(self):
         for table in TABLES:

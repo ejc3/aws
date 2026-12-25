@@ -50,7 +50,7 @@ OTHERS = [
 IN_ACCOUNT = [p for p in OTHERS if p.startswith(f"arn:aws:iam::{ACCOUNT}:")]
 
 
-def render(replica):
+def render(replica, restore=None):
     """The module's policies.tf locals, rendered by Terraform itself with fixture inputs."""
     body = re.search(r"^locals \{\n(.*?)^\}", POLICIES, re.M | re.S)[1]
     inputs = {
@@ -62,6 +62,7 @@ def render(replica):
         "federation": {"issuer_url": ISSUER, "audience": f"family-{'prod' if replica else 'stage'}-key-broker",
                        "subject": "example-directory"},
         "alarm_topic_arn": TOPIC if replica else None,
+        "restore": restore,
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
     arns = [PRIMARY_ARN, REPLICA_ARN] if replica else [PRIMARY_ARN]
@@ -106,6 +107,12 @@ def condition_holds(op, key, expected, request):
         return actual is not None and any(fnmatchcase(actual, p) for p in as_list(expected))
     if op == "ForAllValues:StringNotLike":  # true as well when the request has no such key, as in IAM
         return not any(fnmatchcase(have, want) for have in actual or [] for want in as_list(expected))
+    if op == "ForAllValues:StringLike":
+        return all(any(fnmatchcase(have, want) for want in as_list(expected)) for have in actual or [])
+    if op == "ForAnyValue:StringNotLike":  # false when the request has no such key
+        return any(not any(fnmatchcase(have, want) for want in as_list(expected)) for have in actual or [])
+    if op == "Null":
+        return (key not in request) == (str(expected).lower() == "true")
     if op == "ForAllValues:StringEquals":
         return all(v in as_list(expected) for v in (actual or []))
     if op == "StringEquals":
@@ -180,6 +187,26 @@ class KeyPolicyTests(unittest.TestCase):
                         self.assertNotEqual(decide(policy, broker, action, context=context), "Allow")
             for action in ("kms:GenerateDataKey", "kms:ReEncryptFrom", "kms:DescribeKey", "kms:CreateGrant"):
                 self.assertNotEqual(decide(policy, broker, action, context=ROOT_CONTEXT), "Allow")
+
+    def test_a_restore_wraps_and_unwraps_root_keys_with_the_primary_and_nothing_else(self):
+        """The account of the copies runs it: one role there, from its own network, in a session that an approval made."""
+        vpc, restore = "vpc-0123456789abcdef0", "arn:aws:iam::444455556666:role/family-prod-key-copies-restore"
+        r = render(True, {"role_arn": restore, "vpc": vpc})
+        here, root = {"aws:SourceIdentity": "approval-example", "aws:SourceVpc": vpc}, {"dolphin-identity": "root/r1/account/a1"}
+        for action in ("kms:Encrypt", "kms:Decrypt"):
+            self.assertEqual(decide(r["primary"], restore, action, context=root, extra=here), "Allow")
+            self.assertEqual(decide(r["primary"], f"arn:aws:iam::{ACCOUNT}:role/family-prod-key-broker", action, context=root), "Allow")
+            for context, extra in (({}, here), ({"dolphin-identity": "app/x"}, here), ({**root, "more": "x"}, here), (root, {}), (root, {**here, "aws:SourceVpc": "vpc-1"}), (root, {**here, "aws:SourceIdentity": "somebody"})):
+                self.assertEqual(decide(r["primary"], restore, action, context=context, extra=extra), "NoGrant", (context, extra))
+            self.assertEqual(decide(r["primary"], "arn:aws:iam::444455556666:role/example", action, context=root, extra=here), "Deny")
+            self.assertEqual(decide(r["replica"], restore, action, context=root, extra=here), "Deny")
+            for key in ("find", "find_replica"):  # with the right context as well
+                self.assertEqual(decide(r[key], restore, action, context=root, extra=here), "Deny", key)
+        for key in ("primary", "replica", "find", "find_replica"):
+            for action in ("kms:GenerateDataKey", "kms:ReEncryptFrom", "kms:ReEncryptTo", "kms:GenerateMac", "kms:VerifyMac", "kms:CreateGrant", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:DescribeKey"):
+                self.assertNotEqual(decide(r[key], restore, action, context=root, extra=here), "Allow", (key, action))
+        for key in ("replica", "find", "find_replica", "identity_guard", "key_guard", "trust", "guard"):
+            self.assertEqual(r[key], self.prod[key], key)
 
     def test_no_principal_deletes_or_disables_a_key_the_administering_role_included(self):
         for policy, broker in self.pairs:
