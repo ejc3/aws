@@ -14,6 +14,7 @@ import urllib.request
 
 TOKEN, CHAT = re.compile(r"[0-9]{1,20}:[A-Za-z0-9_-]{1,128}"), re.compile(r"[1-9][0-9]{0,23}")  # a chat with one person, never a group
 LASTS = 15 * 60  # seconds in which an approval has to be used (approver.py)
+MADE_UP = ("", ", PRACTICE with made-up copies", ", REHEARSAL with made-up households")
 CALLS = {
     "RunTask": "started a restore", "StartTask": "started a restore", "ExecuteCommand": "attached to a restore",
     "RegisterTaskDefinition": "registered what a restore runs", "AssumeRole": "took the role that starts a restore",
@@ -47,8 +48,9 @@ def text(event, topic, environment, now):
     raw = sns.get("Message") if isinstance(sns, dict) and sns.get("TopicArn") == topic else None
     if not isinstance(raw, str):
         return None
-    begins = f"Family recovery key ({environment}): "  # as both functions do (tests/test_approver.py)
-    if re.fullmatch(re.escape(begins) + r"[^\x00-\x09\x0b-\x1f\x7f-\x9f]{1,2000}", raw):
+    # as both functions begin (approver.headline; tests/test_approver.py): what opens nothing real says so there
+    begins = next((one for one in (f"Family recovery key ({environment}){made_up}: " for made_up in MADE_UP) if raw.startswith(one)), None)
+    if begins and re.fullmatch(r"[^\x00-\x09\x0b-\x1f\x7f-\x9f]{1,2000}", raw[len(begins):]):
         if "\nCODE: " not in raw:
             return raw
         # A code that comes after its end, perhaps after a newer one, would spend that one's approval.
