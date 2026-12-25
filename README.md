@@ -420,7 +420,7 @@ code spends the approval: make another, and only the newest one counts. For prac
 | `clean_device = true` | in the window in which it was approved | the owner has a device that no program of ours reaches |
 | `code_mailbox = true` | in one mailbox alone, opened on the owner's own phone and nowhere else | without such a device. Its address is `family_restore_codes` in the people's secret. It gets all messages of the restores in place of the usual mail; Telegram gets them without the code |
 
-A plan with both is refused, and so is a mailbox that is the owner's usual one.
+A plan with both is refused, and so is a mailbox that is the owner's usual one. **A plan shows that address.** So no plan of these goes into an issue or a pull request, which are public.
 
 **In the owner's own window** (`family-owner-sign-in.tf`) nobody sends them a program to paste. They fetch `scripts/family-approve.sh` from `main` with the line below, whose commit and
 checksum stand on the jumpbox's page. The window compares the checksum and runs nothing if it doesn't fit. Then they type one line for each step, `accept ...` or `approve ...`. It shows in words what would be done, waits for `yes`, and sends that one request. What they compare is the same whoever sent the line, so what
@@ -444,6 +444,7 @@ copies themselves end within 20. A restore that is running is stopped first (`aw
 role can then be taken from an administration machine as well, until a time that stands in the code. Nothing else changes: the key's policy, the bucket's and the rules on the account stay the reviewed ones.
 
 1. A reviewed change sets `by_hand = { until = "<UTC, to the minute>", in = "#<its own number>" }` for the environment in `family-recovery-key.tf`. Apply it at most two hours before that time: earlier or later it opens nothing.
+   **A time that wasn't used is taken out, or set to one that has passed, before anything else is applied.** Set too far ahead it opens nothing at first, and then any other apply within its last two hours would.
    **The plan shows two changes in place,** both on `family-<env>-key-copies-restore`: who may take it, and what it may do. Anything else stops it. Announce it first (`scripts/family-announce.sh`).
 2. On an administration machine, with the management account's role: `aws sts assume-role --role-arn <that role> --role-session-name by-hand --duration-seconds 3600`, **less than an hour before that time.** Only this name is let in. The session stays in that
    window's environment and goes to no other machine and into no file. Then the program that reads one copy (dolphin-labs `services/identity/restore/open-once.ts`).
