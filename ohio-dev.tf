@@ -12,6 +12,9 @@
 # (deleting the move AMIs) and retires the stopped us-west-1 box after Ohio's first backup completes.
 
 locals {
+  # True whenever an fcvm-metal-arm instance is active in either region.
+  fcvm_arm_enabled = var.enable_firecracker_ohio_instance || var.enable_firecracker_instance
+
   # Canonical active fcvm-metal-arm pointers. While enable_firecracker_ohio_instance is true,
   # all single-instance IAM pins and operator allowlists follow the live Ohio box without
   # widening trust to both regions at once.
@@ -39,7 +42,7 @@ variable "firecracker_ohio_instance_type" {
 variable "firecracker_ohio_move_from_instance_id" {
   description = "Stopped us-west-1 fcvm-metal-arm instance to clone into us-east-2; set to \"\" after Ohio checks out and is backed up"
   type        = string
-  default     = "i-0c9f4f4869c2d9357"
+  default     = ""
 }
 
 # ============================================================ inter-region peering to us-west-1 main VPC
@@ -255,6 +258,8 @@ resource "aws_instance" "firecracker_dev_ohio" {
 
   lifecycle {
     create_before_destroy = true
+    # Sole live copy of fcvm-metal-arm's root volume after Phase 3 retires us-west-1.
+    prevent_destroy = true
     ignore_changes = [
       ami,
       user_data,
@@ -387,7 +392,7 @@ resource "aws_backup_plan" "ohio_dev" {
     target_vault_name = aws_backup_vault.ohio_dev.name
     schedule          = "cron(0 6 * * ? *)"
     start_window      = 60
-    completion_window = 180
+    completion_window = 480
     lifecycle {
       delete_after = 7
     }
@@ -398,7 +403,7 @@ resource "aws_backup_plan" "ohio_dev" {
     target_vault_name = aws_backup_vault.ohio_dev.name
     schedule          = "cron(0 6 ? * SUN *)"
     start_window      = 60
-    completion_window = 180
+    completion_window = 480
     lifecycle {
       delete_after = 30
     }
@@ -415,7 +420,7 @@ resource "aws_backup_plan" "ohio_dev" {
     target_vault_name = aws_backup_vault.ohio_dev.name
     schedule          = "cron(0 6 1 * ? *)"
     start_window      = 60
-    completion_window = 300
+    completion_window = 720
     lifecycle {
       cold_storage_after = 30
       delete_after       = 365
