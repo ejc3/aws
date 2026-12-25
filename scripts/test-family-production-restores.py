@@ -237,7 +237,7 @@ class SameAsStaging(unittest.TestCase):
 
     APART = {
         "family_key_copies": {"federation": "each environment's own issuer"},
-        "family_recovery_key": {"rehearsal": "staging alone has one"},
+        "family_recovery_key": {"rehearsal": "staging alone has one", "serves": "production alone restores the service itself; staging tries that on its rehearsal"},
         "family_owner_sign_in": {},
     }
     ONE_WORD = (  # production's word for the same thing, and staging's
