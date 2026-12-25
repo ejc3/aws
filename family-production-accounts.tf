@@ -198,7 +198,14 @@ module "family_prod_account" {
   recovery = {
     region       = local.family_recovery_region
     peer_vpc_arn = data.aws_vpc.selected.arn
-    actions      = concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)
+    actions = concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions,
+    local.family_key_broker_prod_on ? local.family_key_broker_recovery_actions : [])
+    # The identity service's second lock table (family-key-locks.tf), with the calls that make and guard it.
+    dynamodb_replica_table = local.family_key_broker_prod_on ? "family-prod-key-locks" : null
+    dynamodb_table_actions = local.family_key_broker_prod_on ? [
+      "dynamodb:DeleteResourcePolicy", "dynamodb:DescribeTimeToLive", "dynamodb:GetResourcePolicy",
+      "dynamodb:PutResourcePolicy", "dynamodb:TagResource", "dynamodb:UntagResource",
+    ] : []
   }
   email_sender = var.family_production_email_enabled ? merge(local.family_production_sender, {
     configuration_set        = module.family_production_email[0].configuration_set
