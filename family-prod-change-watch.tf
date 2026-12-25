@@ -45,7 +45,7 @@
 # with its own account-owned token) and use it for the audit token below.
 #
 # THE DRILL, on staging, before anything depends on it. Apply with
-#   -var family_prod_change_watch_enabled=true -var 'family_prod_change_watch_workers=["family-identity-stage"]'
+#   -var 'family_prod_change_watch_workers=["family-identity-stage"]'
 # and see each of these, looking in the logs at what Cloudflare recorded:
 #   1. A harmless change to family-identity-stage by another token than the release's: one mail, one Telegram.
 #   2. A refused attempt (a write with a token that may not make it): told, as not successful.
@@ -74,7 +74,7 @@
 
 variable "family_prod_change_watch_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Tell of changes to Family production at Cloudflare that are not a release."
 }
 
@@ -136,7 +136,7 @@ variable "family_prod_change_watch_durable_object_namespace_ids" {
 variable "family_prod_change_watch_hostnames" {
   type        = set(string)
   default     = null
-  description = "Production's hostnames. Null is those of the API, the sync connection and the mail; add the website's when it has one."
+  description = "Production's hostnames. Null is those of the API, the sync connection, the mail, the identity service and the website."
 }
 
 variable "family_prod_change_watch_access_app_ids" {
@@ -177,7 +177,13 @@ locals {
     try(module.family_prod_account.production_tunnels.sync, ""),
   ])
   family_prod_change_watch_notify = concat(aws_sns_topic.family_prod_change_watch[*].arn, var.family_prod_change_watch_enabled ? [aws_sns_topic.cost_alerts.arn] : [])
-  family_prod_change_watch_hosts  = var.family_prod_change_watch_hostnames == null ? [local.family_production_api_host, local.family_production_sync_host, local.family_email_sender.domain] : tolist(var.family_prod_change_watch_hostnames)
+  family_prod_change_watch_hosts = var.family_prod_change_watch_hostnames != null ? tolist(var.family_prod_change_watch_hostnames) : [
+    local.family_production_api_host,
+    local.family_production_sync_host,
+    local.family_email_sender.domain,
+    "family-identity.dolphin-labs.dev",
+    "family.dolphin-labs.dev",
+  ]
   family_prod_change_watch_apps = concat(tolist(var.family_prod_change_watch_access_app_ids),
   [for app in values(cloudflare_zero_trust_access_application.family_production_public) : app.id])
   family_prod_change_watch_policies = concat(tolist(var.family_prod_change_watch_access_policy_ids),

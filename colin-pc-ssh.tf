@@ -200,7 +200,7 @@ resource "aws_secretsmanager_secret_policy" "colin_pc_ssh_access" {
 
 resource "aws_iam_role_policy" "dev_server_colin_pc_ssh" {
   # Only while fcvm-arm exists: the grant names its instance.
-  count = var.enable_firecracker_instance ? 1 : 0
+  count = local.fcvm_arm_enabled ? 1 : 0
   name  = "read-colin-pc-ssh"
   role  = aws_iam_role.dev_server.id
   policy = jsonencode({
