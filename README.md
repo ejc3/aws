@@ -5369,7 +5369,7 @@ email.
 ### Family production's changes at Cloudflare
 
 `family-prod-change-watch.tf` tells the owner, by mail and Telegram, of changes to Family production at Cloudflare that
-are not a release. It is off (`family_prod_change_watch_enabled`). The file's header has what it watches, what to do at
+are not a release. It is on (`family_prod_change_watch_enabled`). The file's header has what it watches, what to do at
 the first apply, and the drill to run on staging.
 
 ### Family staging's alarms
