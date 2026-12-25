@@ -365,7 +365,7 @@ resource "aws_iam_role_policy" "dev_server_claw_master_windows_pc" {
       Effect    = "Allow"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.claw_master_windows_pc_access.arn
-      Condition = { StringEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } }
+      Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn } }
     }]
   })
 }

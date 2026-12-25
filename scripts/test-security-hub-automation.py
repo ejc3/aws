@@ -51,22 +51,25 @@ SSH_GROUPS = {
     "us-west-1": [
         "[aws_security_group.nextjs_dev.arn]",
         "aws_security_group.firecracker_dev[*].arn",
-        "aws_security_group.x86_dev[*].arn",
-        "aws_security_group.jumpbox_2[*].arn",
         "[module.pbox_fallback_us_west_1.security_group_arn]",
     ],
     "us-west-2": ["[module.pbox_fallback_us_west_2.security_group_arn]"],
     "us-east-1": ["[module.pbox_fallback_us_east_1.security_group_arn]"],
 }
 # The groups the open-SSH rule names, by file: their internet-facing ingress must stay tcp 22 and 2022 only (and, on the
-# Next.js box's group, 2023: Connor's container's Eternal Terminal), because
+# Next.js box's group, 2023-2025: Connor's, Colin's, and Colton's containers' Eternal Terminal), because
 # the suppression is per group and would also hide a new public port on one of them.
 SSH_GROUP_SOURCES = {
     "nextjs-dev.tf": "nextjs_dev",
     "firecracker-dev.tf": "firecracker_dev",
+    "modules/pbox-fallback-site/main.tf": "this",
+}
+# Groups that have already migrated off public SSH/ET to the Cloudflare tunnel (per-app-admin-vpn.tf):
+# none may carry 0.0.0.0/0 or ::/0 ingress, and none may stay suppressed in public-ssh-by-design.
+TUNNEL_ONLY_SSH_GROUPS = {
+    "ohio-dev.tf": "firecracker_dev_ohio",
     "x86-dev.tf": "x86_dev",
     "jumpbox2.tf": "jumpbox_2",
-    "modules/pbox-fallback-site/main.tf": "this",
 }
 DEFAULT_GROUPS = {
     "main": (None, "local.vpc_id"),
@@ -81,6 +84,7 @@ DEFAULT_GROUPS = {
     "staging_east1_default": ("aws.staging_dr", "data.aws_vpc.staging_east1_default.id"),
     "dolphin_west1_default": ("aws.dolphin", "data.aws_vpc.dolphin_west1_default.id"),
     "dolphin_build": ("aws.dolphin", "each.value"),
+    "family_weekly_restore": ("aws.family_backup", "module.family_weekly_restore[0].vpc_id"),
 }
 
 
@@ -287,7 +291,10 @@ class SecurityHubAutomation(unittest.TestCase):
                                                   ['"arn:aws:ecs:us-west-1:${%s}:service/dolphin/redis"' % DOLPHIN,
                                                    '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/redis-stage"' % DOLPHIN,
                                                    '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/rundown-collector"' % DOLPHIN,
-                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-costume-stage"' % DOLPHIN], [], 9),
+                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-costume-stage"' % DOLPHIN,
+                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-landing"' % DOLPHIN,
+                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-landing-shadow"' % DOLPHIN,
+                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-ci-controller"' % DOLPHIN], [], 9),
             "dolphin-config-custom-recorder-role-by-design": (["Config.1"], "", [], [], 10),
             "dolphin-labs-webhook-public-url-by-design": (["Lambda.1"], "EQUALS",
                                                           ['"arn:aws:lambda:us-west-1:${%s}:function:dolphin-labs-webhook"' % DOLPHIN],
@@ -413,8 +420,8 @@ class SecurityHubAutomation(unittest.TestCase):
                 if "0.0.0.0/0" in ingress or "::/0" in ingress:
                     ports = (attr(ingress, "from_port"), attr(ingress, "to_port"), attr(ingress, "protocol"))
                     allowed = {("22", "22", '"tcp"'), ("2022", "2022", '"tcp"')}
-                    if path == "nextjs-dev.tf":  # Connor's container's Eternal Terminal (local.nextjs_ct_et_ports)
-                        allowed.add(("2023", "2023", '"tcp"'))
+                    if path == "nextjs-dev.tf":  # Member containers' Eternal Terminal ports (local.nextjs_ct_et_ports)
+                        allowed.update({("2023", "2023", '"tcp"'), ("2024", "2024", '"tcp"'), ("2025", "2025", '"tcp"')})
                     self.assertIn(ports, allowed, (path, ingress))
             # A rule added from outside the resource would escape the check above: there must be none. Root groups are
             # referenced from root files, the module's group from the module's own files.
@@ -425,6 +432,19 @@ class SecurityHubAutomation(unittest.TestCase):
                 for kind in ("aws_security_group_rule", "aws_vpc_security_group_ingress_rule"):
                     for _, body in blocks(text, r'resource "%s" "[^"]+"' % kind):
                         self.assertIsNone(ref.search(body), (other, kind))
+
+    def test_tunnel_only_groups_have_no_public_ingress(self):
+        for path, name in TUNNEL_ONLY_SSH_GROUPS.items():
+            text = strip_comments((ROOT / path).read_text())
+            found = blocks(text, r'resource "aws_security_group" "%s"' % name)
+            self.assertEqual(len(found), 1, path)
+            for _, ingress in blocks(found[0][1], r"(?m)^\s*(?:dynamic \")?ingress\"?"):
+                self.assertNotIn("0.0.0.0/0", ingress, (path, ingress))
+                self.assertNotIn("::/0", ingress, (path, ingress))
+                if name == "jumpbox_2":
+                    self.assertNotIn("nextjs_dev", ingress, (path, ingress))
+                    self.assertNotIn("x86_dev", ingress, (path, ingress))
+                    self.assertNotIn("firecracker", ingress, (path, ingress))
 
     def test_security_hub_limits(self):
         orders = [r["order"] for r in self.rules] + [self.ssh["order"]]

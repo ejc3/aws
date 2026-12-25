@@ -110,7 +110,7 @@ jobs:
         run: |
           python3 -S -B scripts/test-family-outside.py
           python3 -S -B scripts/test-family-backup-age.py
-      - name: dolphin-family (deploy token in a main-only environment, runners behind a closed gate)
+      - name: dolphin-family (no deploy token, a main-only environment, runners behind a closed gate)
         run: python3 -S -B scripts/test-dolphin-family.py
       - name: "Family TestFlight role: dolphin-labs testflight-family.yml on main in its environment, reads the key only; the environment main-only (dolphin-labs-family-testflight.tf)"
         run: python3 -S -B scripts/test-dolphin-labs-family-testflight.py
@@ -120,6 +120,8 @@ jobs:
         run: python3 -S -B scripts/test-dolphin-labs-ci-logs.py
       - name: dolphin-labs' objects' Worker gets exactly its secrets, each environment from its own sources
         run: python3 -S -B scripts/test-dolphin-objects-secrets.py
+      - name: The sync's switches have a key of their own in each environment, and the functions never get it
+        run: python3 -S -B scripts/test-dolphin-sync-switch-keys.py
       - name: dolphin-labs' merge queue batch branches are the queue App's alone
         run: python3 -S -B scripts/test-dolphin-labs-merge-queue-ruleset.py
       - name: Dolphin Labs staging check token is scoped to the canonical hostname and main-only deploy environment
@@ -131,26 +133,40 @@ jobs:
         run: python3 -S -B scripts/test-dolphin-labs-lights.py
       - name: dolphin-labs' Family staging check token is scoped to family-stage's hostname and main-only deploy environment
         run: python3 -S -B scripts/test-family-stage-check.py
+      - name: "Family staging's website files: a private bucket kept as written for 30 days, a token for its objects only, a signing key of its own (family-stage-files.tf)"
+        run: python3 -S -B scripts/test-family-stage-files.py
       - name: "Family staging's checking account: administration only, main-only in dolphin-labs, its values in no file or output (family-stage-check-account.tf)"
         run: python3 -S -B scripts/test-family-stage-check-account.py
       - name: "Family staging's alarms: on, and the Telegram secret put together without anybody seeing it (family-staging-alerts.tf)"
         run: python3 -S -B scripts/test-family-staging-alerts.py
+      - name: "Family production's alarms: no plan needs a private value, and the bot's secret is filled without anybody seeing it (scripts/family-alerts-secret.sh)"
+        run: python3 -S -B scripts/test-family-alerts-secret.py
+      - name: "Family production changed at Cloudflare outside a release is told: off by default, only a release's own calls left out, a run that could not look is an alarm (family-prod-change-watch.tf)"
+        run: python3 -S -B scripts/test-family-prod-change-watch.py
       - name: "Family staging identity: all of its hostname behind Access but the two federation documents AWS reads, and a signing key made once and never shown (family-identity-stage.tf)"
         run: |
           python3 -S -B scripts/test-family-identity-stage.py
           node --test scripts/test-family-identity-stage-key.mjs
+          node --test scripts/test-family-note-key.mjs
+          python3 -S -B scripts/test-family-directory-access.py
       - name: "Family staging MCP: both switches off by default, the family allowlist only, an administration-only container, no address or value in a file (family-mcp-stage.tf)"
         run: python3 -S -B scripts/test-family-mcp-stage.py
       - name: "Lights staging MCP: nothing routed yet, the family allowlist only, an administration-only container, no address or value in a file (lights-mcp-stage.tf)"
         run: python3 -S -B scripts/test-lights-mcp-stage.py
+      - name: "Lights production MCP: nothing routed yet, a sign-in, storage and shared secret of its own, admitting whom the production page admits, and a loader for its container alone (lights-mcp-prod.tf)"
+        run: python3 -S -B scripts/test-lights-mcp-prod.py
       - name: the Lights phone's sign-in skips Access only on /api/v1/*, and its key stays in the Lights container
         run: python3 -S -B scripts/test-lights-signin.py
       - name: "Lights receipts by email: one literal rule to the Worker, the parser calls Haiku 5.5 only, the Worker's key invokes it through its IAM URL only, the deploy updates code only"
         run: python3 -S -B scripts/test-lights-receipts.py
       - name: "Lights production: the domain, its Access and the open paths come in their ORDER, its key, user and buckets are its own, and the loader loads Terraform's container with two Browserbase names"
         run: python3 -S -B scripts/test-lights-prod.py
+      - name: "Lights' Apple key: the owner's container puts it and never reads it, only administration reads it, and both loaders load it as four names or not at all"
+        run: python3 -S -B scripts/test-lights-apple-key.py
       - name: Lights staging skips Access on exactly /privacy, /support and the visitor page /v/*
         run: python3 -S -B scripts/test-lights-public-pages.py
+      - name: "Lights production receipts by email: its own parser, address and settings, each site's key invokes only its own function, and staging is untouched"
+        run: python3 -S -B scripts/test-lights-receipts-prod.py
       - name: dolphin-labs podcasts R2 (a private bucket, a token for its objects only, written to the Dolphin account)
         run: python3 -S -B scripts/test-dolphin-labs-podcasts.py
       - name: dolphin-labs live logs R2 (a read-only token for that bucket's objects, written to the Dolphin account)
@@ -292,6 +308,8 @@ jobs:
         run: node --version && node --test scripts/test-pc-enroll.mjs
       - name: PC enrollment Terraform (owner-only Access, strict TLS, no default endpoint, exact grants)
         run: python3 -S -B scripts/test-pc-enroll-terraform.py
+      - name: "Family staging's test inbox (keeps only Family's sender with DMARC passed; hands it to one workflow's token; an empty 404 to everybody else; offline)"
+        run: node --version && node --test scripts/test-family-test-inbox.mjs
       - name: Astryx Swift TestFlight invitations Worker (Turnstile first, @meta.com only, per-IP and daily limits, App Store Connect outcomes, no address logged; offline)
         run: node --version && node --test scripts/test-astryx-join.mjs
       - name: "Astryx Swift TestFlight invitations Terraform (public through a bypass for exactly its host, a managed Turnstile widget, KV limits, the App Manager key only, off until its secret exists)"
@@ -534,12 +552,16 @@ jobs:
 
       - name: "app accounts (modules/app-account) and the Family account: guardrails, one exact apply role, Access on the sign-in path only, the API's paths exactly (family-account.tf)"
         run: python3 -S -B scripts/test-app-account.py
+      - name: "Family's practice trial: no right to anything, and its script stops the task however it ends (offline)"
+        run: python3 -S -B scripts/test-family-practice-trial.py
       - name: Family staging image promotion, retry recovery and CI permissions (offline)
         run: python3 -S -B scripts/test-family-stage-api.py
       - name: Family production staging-proof, release journal and rollback tests (offline)
         run: |
           python3 -S -B modules/family-api-release/tests/test_release.py
           python3 -S -B modules/family-api-release/tests/test_snapshots.py
+          python3 -S -B modules/family-dump-image/tests/test_image.py
+          python3 -S -B modules/family-weekly-restore/tests/test_weekly.py
           python3 -S -B modules/family-backup/tests/test_dumps.py
           python3 -S -B modules/family-scratch-expiry/tests/test_scratch.py
           python3 -S -B scripts/test-family-production-copies.py
@@ -564,7 +586,7 @@ jobs:
           fixture=scripts/fixtures/fcvm-coordinator-log-lines.txt
           revision=$(head -n 1 "$fixture")
           for file in cert.rs hosts.rs mod.rs store.rs text_check.rs; do
-            curl -fsS --retry 2 --max-time 15 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
+            curl -fsS --retry 6 --retry-all-errors --retry-max-time 150 --max-time 20 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
               awk -v file="$file" '{ print file ":" NR ":" $0 }'
           done | grep -Fxf "$fixture" | diff -u <(tail -n +2 "$fixture") -
 
@@ -574,7 +596,7 @@ jobs:
           fixture=scripts/fixtures/fcvm-coordinator-prod-log-lines.txt
           revision=$(head -n 1 "$fixture")
           for file in agents.rs cert.rs hosts.rs live.rs mod.rs store.rs text_check.rs turnstile.rs; do
-            curl -fsS --retry 2 --max-time 15 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
+            curl -fsS --retry 6 --retry-all-errors --retry-max-time 150 --max-time 20 "https://raw.githubusercontent.com/ejc3/fcvm/$revision/src/fleet/coord/$file" |
               awk -v file="$file" '{ print file ":" NR ":" $0 }'
           done | grep -Fxf "$fixture" | diff -u <(tail -n +2 "$fixture") -
 

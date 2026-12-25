@@ -155,11 +155,13 @@ resource "aws_security_group" "runner" {
     to_port   = 22
     protocol  = "tcp"
     self      = true # fcvm runner-to-runner only
-    cidr_blocks = [
-      "${aws_eip.jumpbox[0].public_ip}/32",              # jumpbox (management host)
-      "${aws_eip.firecracker_dev_next[0].public_ip}/32", # fcvm-metal-arm dev server
-      "${aws_eip.x86_dev[0].public_ip}/32",              # fcvm-metal-x86 dev server
-    ]
+    cidr_blocks = concat(
+      [
+        "${aws_eip.jumpbox[0].public_ip}/32", # jumpbox (management host)
+        "${aws_eip.x86_dev[0].public_ip}/32", # fcvm-metal-x86 dev server
+      ],
+      [for ip in local.fcvm_arm_active_public_ips : "${ip}/32"], # active fcvm-metal-arm dev server
+    )
     description = "SSH from fcvm runners (self) + operator EIPs (jumpbox, dev servers); SSM elsewhere"
   }
 

@@ -863,7 +863,7 @@ resource "aws_iam_role" "boot_race_driver" {
         Effect    = "Allow"
         Principal = { AWS = aws_iam_role.dev_server.arn }
         Action    = "sts:AssumeRole"
-        Condition = { ArnEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } }
+        Condition = { ArnEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn } }
       },
       {
         Sid       = "OnlyBenchmarkWorkerEni"

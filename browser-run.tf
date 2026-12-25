@@ -10,7 +10,7 @@
 #
 # Exactly one permission group: Browser Run Write on this Cloudflare account.
 data "cloudflare_account_api_token_permission_groups_list" "browser_rendering_write" {
-  count      = var.enable_firecracker_instance ? 1 : 0
+  count      = var.enable_firecracker_ohio_instance ? 1 : 0
   provider   = cloudflare.token_minter
   account_id = var.cloudflare_account_id
   name       = "Browser Run Write"
@@ -20,18 +20,19 @@ data "cloudflare_account_api_token_permission_groups_list" "browser_rendering_wr
 # The host IPv6 is assigned after the ENI is created. Re-read the ENI after that step instead of
 # using the empty snapshot from a newly created interface.
 data "aws_network_interface" "browser_run_arm" {
-  count = var.enable_firecracker_instance ? 1 : 0
-  id    = aws_network_interface.firecracker_dev[count.index].id
+  provider = aws.ohio
+  count    = var.enable_firecracker_ohio_instance ? 1 : 0
+  id       = aws_network_interface.firecracker_dev_ohio[count.index].id
 
-  depends_on = [terraform_data.firecracker_dev_host_ipv6]
+  depends_on = [terraform_data.firecracker_dev_ohio_host_ipv6]
 }
 
 locals {
   browser_run_dev_role = aws_iam_role.dev_server.arn
   # Secrets Manager's resource-policy validator rejects ec2:SourceInstanceARN. EC2 is the sole
   # trusted assumer of this role and sets aws:userid to the unique role ID plus the instance ID.
-  browser_run_arm_userids = [for instance in aws_instance.firecracker_dev : "${aws_iam_role.dev_server.unique_id}:${instance.id}"]
-  browser_run_arm_ipv4    = [for eip in aws_eip.firecracker_dev_next : "${eip.public_ip}/32"]
+  browser_run_arm_userids = [for instance in aws_instance.firecracker_dev_ohio : "${aws_iam_role.dev_server.unique_id}:${instance.id}"]
+  browser_run_arm_ipv4    = [for eip in aws_eip.firecracker_dev_ohio : "${eip.public_ip}/32"]
   browser_run_arm_ipv6 = flatten([
     for eni in data.aws_network_interface.browser_run_arm : [for ip in eni.ipv6_addresses : "${ip}/128"]
   ])
@@ -98,7 +99,7 @@ resource "aws_secretsmanager_secret_policy" "cloudflare_browser_run" {
 }
 
 resource "cloudflare_account_token" "browser_run" {
-  count      = var.enable_firecracker_instance ? 1 : 0
+  count      = var.enable_firecracker_ohio_instance ? 1 : 0
   provider   = cloudflare.token_minter
   account_id = var.cloudflare_account_id
   name       = "browser-run-terraform"
@@ -124,7 +125,7 @@ resource "cloudflare_account_token" "browser_run" {
 }
 
 resource "aws_secretsmanager_secret_version" "cloudflare_browser_run" {
-  count     = var.enable_firecracker_instance ? 1 : 0
+  count     = var.enable_firecracker_ohio_instance ? 1 : 0
   secret_id = aws_secretsmanager_secret.cloudflare_browser_run.id
   secret_string = jsonencode({
     account_id = var.cloudflare_account_id

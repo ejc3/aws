@@ -235,6 +235,11 @@ class ProductionAccountTests(unittest.TestCase):
             self.assertRegex(settings, rf"(?m)^\s*{re.escape(key)}\s*=\s*aws\.{alias}$")
         self.assertIn("depends_on", settings)
         self.assertIn("aws_organizations_policy_attachment.family_backup_ledger", settings)
+        # what an apply does to the ledger's second side, its policy included, is among what the account's rule lets through there
+        allowed = re.search(r"recovery_table_actions = .*? : \[\n(.*?)\n  \]", (MOD / "account.tf").read_text(), re.S)[1]
+        self.assertIn('resource "aws_dynamodb_resource_policy" "ledger_copy"', (ROOT / "modules/family-backup/ledger.tf").read_text())
+        for action in ("CreateTableReplica", "DescribeTable", "PutResourcePolicy", "GetResourcePolicy", "DeleteResourcePolicy"):
+            self.assertIn(f'"dynamodb:{action}"', allowed)
         guard = block('resource "aws_organizations_policy" "family_backup_ledger"', source)
         self.assertIn('"dynamodb:CreateTableReplica"', guard)
         self.assertIn(':${module.family_backup_account.account_id}:table/${local.family_erasure_ledger_name}', guard)
@@ -316,6 +321,7 @@ class StageTests(unittest.TestCase):
         for path in ("/family/v1/native/token", "/family/v1/site/token", "/family/v1/refresh", "/family/v1/sign-out", "/family/native/login", "/healthz",
                      # Family's own sign-in (Sign in with Apple, email codes, adding a way, Apple's notifications).
                      "/family/v1/native/apple", "/family/v1/native/email/start", "/family/v1/native/email/verify",
+                     "/family/v1/site/email/start", "/family/v1/site/email/verify",  # the website's own way
                      "/family/v1/native/methods", "/family/v1/native/methods/email/verify",
                      "/family/v1/native/apple/notifications"):
             self.assertTrue(api.search(path), path)
@@ -372,6 +378,25 @@ class EmailTests(unittest.TestCase):
         self.assertNotEqual(domain, "dolphin-labs.dev")
         self.assertIn("zone_id         = var.dolphin_zone_id", sender)
         self.assertRegex(sender, r'from_local_part = "[a-z0-9.+-]+"')
+
+    def test_production_shares_that_sender_until_a_domain_of_its_own_is_chosen(self):
+        mail = (ROOT / "family-production-email.tf").read_text()
+        self.assertRegex(block('variable "family_production_sender"', mail), r"\n  default\s+= null\n")
+        sender = block("family_production_sender = {", mail)
+        for field in ("domain", "zone_id"):
+            self.assertRegex(sender, rf"{field}\s+= try\(var\.family_production_sender\.{field}, local\.family_email_sender\.{field}\)")
+        # Neither below staging's domain nor above it, and only with its own zone.
+        variable = block('variable "family_production_sender"', mail)
+        self.assertIn('endswith(".${try(var.family_production_sender.domain, "")}", ".${local.family_email_sender.domain}")', variable)
+        self.assertIn('endswith(".${local.family_email_sender.domain}", ".${try(var.family_production_sender.domain, "")}")', variable)
+        self.assertIn('endswith(".${var.family_production_sender.domain}", ".${self.name}")', block('data "cloudflare_zone" "family_production_sender"', mail))
+        # Staging owns the return address's records of the shared domain, and nobody those of another one.
+        self.assertRegex(sender, r"manage_mail_from_dns\s+= var\.family_production_sender != null")
+        # The identity and its DMARC record are of the same domain.
+        self.assertIn("merge(local.family_production_sender, {", block('module "family_prod_account"', PRODUCTION))
+        module = block('module "family_production_email"', mail)
+        self.assertRegex(module, r"sender_domain\s+= local\.family_production_sender\.domain")
+        self.assertRegex(module, r"zone_id\s+= local\.family_production_sender\.zone_id")
 
 
 

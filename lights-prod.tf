@@ -32,9 +32,10 @@
 #              with SMOKE_SITE=production), reading /privacy and /support with no token, as App Review does.
 #
 # Off in production until their own production keys exist (each its own pull request, as on staging): photos of your gear
-# (a Rekognition user and an archive bucket), receipts by email (a parser and an address), parcel tracking, and a house's
+# (a Rekognition user and an archive bucket), parcel tracking, and a house's
 # own sequences (their S3 archive and LIGHTS_OWN_ARCHIVE, as lights-own-shows.tf; the bucket alone keeps them off). The
-# Worker says each is off on /api/health.
+# Worker says each is off on /api/health. Receipts by email waits on
+# lights-receipts-prod.tf's second switch.
 #
 # ORDER. The custom domain needs the Worker, and nothing may skip Access before the Worker can verify Access's own token
 # (lights-signin.tf's ORDER, for the same reason):
@@ -99,6 +100,10 @@ locals {
     },
     # The audience of the host's application, which exists from step 2.
     local.lights_prod_domain ? { ACCESS_AUD = cloudflare_zero_trust_access_application.lights_prod[0].aud } : {},
+    # Receipts by email: production's own parser and address (lights-receipts-prod.tf).
+    local.lights_prod_receipts_env,
+    # The agent server: the secret it shares with the site, and its address once it has one (lights-mcp-prod.tf).
+    local.lights_mcp_prod_site_secrets,
   )
 }
 
@@ -158,6 +163,13 @@ resource "random_bytes" "lights_prod_token_key" {
 resource "aws_secretsmanager_secret_version" "lights_prod" {
   secret_id     = aws_secretsmanager_secret.workers_prod["lights/terraform"].id
   secret_string = jsonencode(local.lights_prod_worker_env)
+
+  # A loader can read the new secret version as soon as it exists, and the receipts settings change nothing this version
+  # depends on by reference when they are routed. So it waits for the key's grant and the mail rule by name.
+  depends_on = [
+    aws_iam_user_policy.lights_vision_worker_prod_receipts,
+    cloudflare_email_routing_rule.lights_receipts_prod,
+  ]
 
   lifecycle {
     precondition {

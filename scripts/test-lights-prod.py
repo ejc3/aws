@@ -7,6 +7,7 @@ only the two Browserbase names, run here for real against stub `aws` and `npx`."
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -166,6 +167,15 @@ elif "--secret-id browserbase/credentials " in a:
     if p is None:
         sys.exit(254)
     print(p)
+elif "--secret-id lights/tracking-api-key " in a + " ":
+    p = os.environ.get("FAKE_TRACKING")
+    if p is None:
+        sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
+    if p == "DENIED":
+        sys.stderr.write("An error occurred (AccessDeniedException)\n"); sys.exit(254)
+    print(p)
+elif "--secret-id lights/apple-key" in a:
+    sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
 elif "cloudflare-workers-deploy-token" in a:
     print("cfat_fake-deploy-token-value-for-the-test-0000000000")
 else:
@@ -194,16 +204,25 @@ class LoaderTests(unittest.TestCase):
             p.write_text(body)
             p.chmod(p.stat().st_mode | stat.S_IEXEC)
         self.log, self.stdin, self.aws_log = self.tmp / "npx.log", self.tmp / "npx.stdin", self.tmp / "aws.log"
+        # The loader reads the site file beside itself: run a copy, so these tests say which site holds tracking.
+        scripts = self.tmp / "scripts"
+        scripts.mkdir()
+        for name in (SCRIPT.name, "lights-apple-key.py"):
+            shutil.copy(SCRIPT.parent / name, scripts / name)
+        self.script, self.site_file = scripts / SCRIPT.name, scripts / "lights-tracking-site.txt"
+        self.site_file.write_text("staging\n")
 
-    def run_loader(self, managed=MANAGED, browserbase=BROWSERBASE):
+    def run_loader(self, managed=MANAGED, browserbase=BROWSERBASE, tracking=None):
         env = dict(os.environ, PATH="%s:%s" % (self.tmp, os.environ["PATH"]), NPX_LOG=str(self.log),
                    NPX_STDIN=str(self.stdin), AWS_LOG=str(self.aws_log))
-        for name, value in (("FAKE_MANAGED", managed), ("FAKE_BROWSERBASE", browserbase)):
+        for f in (self.log, self.aws_log):
+            f.unlink(missing_ok=True)
+        for name, value in (("FAKE_MANAGED", managed), ("FAKE_BROWSERBASE", browserbase), ("FAKE_TRACKING", tracking)):
             if value is None:
                 env.pop(name, None)
             else:
                 env[name] = value if isinstance(value, str) else json.dumps(value)
-        r = subprocess.run(["bash", str(SCRIPT), "lights"], capture_output=True, text=True, env=env, timeout=60)
+        r = subprocess.run(["bash", str(self.script), "lights"], capture_output=True, text=True, env=env, timeout=60)
         return r, r.stdout + r.stderr
 
     def test_it_loads_terraforms_container_and_two_browserbase_names_into_lights_prod(self):
@@ -233,6 +252,63 @@ class LoaderTests(unittest.TestCase):
                 r, out = self.run_loader(managed, browserbase)
                 self.assertNotEqual(r.returncode, 0, out)
                 self.assertFalse(self.log.exists(), "no partial update of the production Worker")
+
+    KEY = "test-tracking-key-0123456789"
+    LOADED = {**MANAGED, "BROWSERBASE_API_KEY": "fake-browser-key-938", "BROWSERBASE_PROJECT_ID": "fake-project-938"}
+
+    def tracking_reads(self):
+        return [c for c in self.aws_log.read_text().splitlines() if "tracking" in c]
+
+    def test_a_site_file_that_names_neither_site_refuses_the_load(self):
+        for text in ("", "both\n", "Production\n", " production\n", "staging production\n", "production\r\n", None):
+            with self.subTest(text=text):
+                if text is None:
+                    self.site_file.unlink()
+                else:
+                    self.site_file.write_bytes(text.encode())
+                r, out = self.run_loader(tracking=self.KEY)
+                self.assertEqual(r.returncode, 2, out)
+                self.assertIn("must say exactly staging or production", out)
+                self.assertFalse(self.aws_log.exists(), "nothing is read")
+                self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_when_production_holds_tracking_it_gets_the_key(self):
+        self.site_file.write_text("production\n")
+        r, out = self.run_loader(tracking=self.KEY)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), {**self.LOADED, "LIGHTS_TRACKING_API_KEY": self.KEY})
+        self.assertEqual(len(self.tracking_reads()), 1)
+        self.assertNotIn(self.KEY, out + self.log.read_text())
+        self.assertNotIn("secret delete", out)
+
+    def test_production_loads_without_a_tracking_value_and_refuses_a_denied_read(self):
+        self.site_file.write_text("production\n")
+        r, out = self.run_loader()
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn("lights/tracking-api-key has no value yet", out)
+        self.assertEqual(json.loads(self.stdin.read_text()), self.LOADED)
+        r, out = self.run_loader(tracking="DENIED")
+        self.assertEqual(r.returncode, 1, out)
+        self.assertIn("AccessDeniedException", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_when_staging_holds_tracking_production_never_reads_the_key_and_says_how_to_delete_it(self):
+        r, out = self.run_loader(tracking=self.KEY)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(self.tracking_reads(), [])
+        self.assertEqual(json.loads(self.stdin.read_text()), self.LOADED)
+        line = "wrangler secret delete LIGHTS_TRACKING_API_KEY --name lights-prod"
+        self.assertEqual(len([l for l in out.splitlines() if line in l]), 1, out)
+        self.assertNotIn("delete", self.log.read_text(), "the loader never deletes a name itself")
+
+    def test_the_tracking_name_cannot_come_from_terraform_on_either_setting(self):
+        for site in ("staging", "production"):
+            with self.subTest(site=site):
+                self.site_file.write_text(site + "\n")
+                r, out = self.run_loader(managed={**self.MANAGED, "LIGHTS_TRACKING_API_KEY": "from-terraform-0123"}, tracking=self.KEY)
+                self.assertNotEqual(r.returncode, 0, out)
+                self.assertIn("LIGHTS_TRACKING_API_KEY is in a container", out)
+                self.assertFalse(self.log.exists(), "wrangler must not run")
 
 
 BROWSERBASE = LoaderTests.BROWSERBASE

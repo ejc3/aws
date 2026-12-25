@@ -8,6 +8,7 @@ container, workers-stage/dolphin-labs/terraform (dolphin-labs-stage-fantasy.tf),
 hostname-level Access application's aud."""
 import json
 import os
+import shutil
 import re
 import stat
 import subprocess
@@ -80,11 +81,14 @@ class FantasyAudTests(unittest.TestCase):
         self.assertIn("block_public_policy = true", pol)
         self.assertNotRegex(code(FANTASY_TF), r"dev_server|nextjs_dev|sts:AssumeRole")
 
-    def test_the_value_is_the_hostname_applications_aud_and_nothing_else(self):
+    def test_the_values_are_the_hostname_applications_aud_and_the_sync_switches_key(self):
         ver = block(FANTASY_TF, 'resource "aws_secretsmanager_secret_version"', "dolphin_labs_stage_terraform")
         self.assertIn("secret_id = aws_secretsmanager_secret.dolphin_labs_stage_terraform.id", ver)
         names = re.findall(r"^\s+([A-Z][A-Z0-9_]*)\s+=\s+(.+)$", ver, re.M)
-        self.assertEqual(names, [("FANTASY_ACCESS_AUD", "cloudflare_zero_trust_access_application.dolphin_labs_stage_check.aud")])
+        self.assertEqual(names, [("FANTASY_ACCESS_AUD", "cloudflare_zero_trust_access_application.dolphin_labs_stage_check.aud"),
+                                 # The key of the sync's switches (dolphin-sync-config.tf).
+                                 ("SYNC_CONFIG_SECRET", 'random_password.dolphin_sync_config["staging"].result')])
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.dolphin_labs_stage_terraform]", ver)
         # Not the shared Worker-native application: hostname-level Access wins on the Worker's own hostname.
         self.assertNotIn("cloudflare_zero_trust_access_application.workers_stage.aud", code(FANTASY_TF))
         # The precondition ties it to the application on the Worker's own hostname.
@@ -162,11 +166,18 @@ class LoaderTests(unittest.TestCase):
             p.chmod(p.stat().st_mode | stat.S_IEXEC)
         self.log, self.stdin, self.env = self.tmp / "npx.log", self.tmp / "npx.stdin", self.tmp / "npx.env"
         self.aws_log = self.tmp / "aws.log"
+        # The loader reads the site file beside itself: run a copy, so these tests say which site holds tracking.
+        scripts = self.tmp / "scripts"
+        scripts.mkdir()
+        for name in (SCRIPT.name, "lights-apple-key.py"):
+            shutil.copy(SCRIPT.parent / name, scripts / name)
+        self.script, self.site_file = scripts / SCRIPT.name, scripts / "lights-tracking-site.txt"
+        self.site_file.write_text("staging\n")
 
     MANAGED = {"MODERATION_AWS_ACCESS_KEY_ID": "AKIAFAKEMODERATION01", "MODERATION_AWS_SECRET_ACCESS_KEY": "moderation-secret-0123",
                "MODERATION_AWS_REGION": "us-west-1", "MODERATION_TEXT_REGION": "us-west-2"}
 
-    FANTASY = {"FANTASY_ACCESS_AUD": "test-fantasy-audience"}
+    FANTASY = {"FANTASY_ACCESS_AUD": "test-fantasy-audience", "SYNC_CONFIG_SECRET": "test-sync-config-key"}
     DEFAULT = object()
 
     def run_loader(self, *args, stage_json=None, managed_json=DEFAULT, **extra_env):
@@ -182,7 +193,7 @@ class LoaderTests(unittest.TestCase):
                 env[name] = value
             else:
                 env.pop(name, None)
-        r = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60)
+        r = subprocess.run(["bash", str(self.script), *args], capture_output=True, text=True, env=env, timeout=60)
         return r, r.stdout + r.stderr
 
     def test_it_loads_exactly_the_container_into_the_matching_worker(self):
@@ -223,6 +234,10 @@ class LoaderTests(unittest.TestCase):
     def test_family_identity_takes_its_signing_key_and_nothing_else(self):
         key = {"kid": "example", "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-0123456789"}}
         whole = {"AWS_FEDERATION_SIGNING_KEYS": json.dumps([key])}
+        account = "parent-" + "a1" * 16 + "@family-smoke.invalid SAMPTE23SAMPTE23"
+        accounts = account + "\n" + account.replace("parent", "other").replace("a1", "b2")
+        drawn = "ab" * 16
+        one, two = (f"check+{drawn}{more}@family-test.dolphin-labs.dev" for more in ("", "-second"))
         for bad, why in (
             ({**whole, "SERVICE": "on"}, "nothing else"),
             ({**whole, "KEY_WRAP_KEY": "example:00"}, "nothing else"),
@@ -232,6 +247,24 @@ class LoaderTests(unittest.TestCase):
             ({**whole, "APP_TOKEN_KEY": "0" * 64}, "not a name and an Ed25519 seed"),
             ({**whole, "COPIES_SIGNING_KEY": "0" * 64}, "not a name and an Ed25519 seed"),
             ({**whole, "APP_TOKEN_KEY": "example:" + "0" * 64 + ":" + "0" * 64}, "not a name and an Ed25519 seed"),
+            ({**whole, "CHECK_ACCOUNTS": account}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "CHECK_ACCOUNTS": f"{account}\n{account}\n{account}"}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "CHECK_ACCOUNTS": accounts.replace("family-smoke.invalid", "example.com")}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "CHECK_ACCOUNTS": accounts.replace("SAMPTE23", "SAMPLE01")}, "not two addresses at family-smoke.invalid"),
+            ({**whole, "REVIEW_ADDRESS": "example"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": "a@example.com a+second@example.com"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": one}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {one}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{two} {one}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one}  {two}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one}, {two}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two} {two}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two}\n"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two}".replace("family-test", "example")}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two.replace(drawn, 'cd' * 16)}"}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two}".replace(drawn, drawn[1:])}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": f"{one} {two}".replace(drawn, "example")}, "not two addresses drawn by the script"),
+            ({**whole, "REVIEW_ADDRESS": account.split()[0]}, "not two addresses drawn by the script"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "not json"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "[]"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{"kid": "example"}])}, "not a list of P-256"),
@@ -239,13 +272,19 @@ class LoaderTests(unittest.TestCase):
             r, out = self.run_loader("family-identity", stage_json=json.dumps(bad))
             self.assertNotEqual(r.returncode, 0, out)
             self.assertIn(why, out)
+            self.assertNotIn("a1a1", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
         seed = "example:" + "ab" * 32
-        for more in ({"APP_TOKEN_KEY": seed}, {"COPIES_SIGNING_KEY": seed}, {"APP_TOKEN_KEY": seed, "COPIES_SIGNING_KEY": seed}):
+        checks = {"CHECK_ACCOUNTS": accounts, "REVIEW_ADDRESS": f"{one} {two}"}
+        for more in (
+            {"APP_TOKEN_KEY": seed}, {"COPIES_SIGNING_KEY": seed}, {"APP_TOKEN_KEY": seed, "COPIES_SIGNING_KEY": seed},
+            checks, {"APP_TOKEN_KEY": seed, **checks}, {"REVIEW_ADDRESS": f"{one} {two}"},
+        ):
             r, out = self.run_loader("family-identity", stage_json=json.dumps({**whole, **more}))
             self.assertEqual(r.returncode, 0, out)
             self.assertEqual(json.loads(self.stdin.read_text()), {**whole, **more})
-            self.assertNotIn("abab", out)
+            for shown in ("abab", "a1a1", "SAMPTE23"):
+                self.assertNotIn(shown, out)
         r, out = self.run_loader("family-identity", stage_json=json.dumps(whole))
         self.assertEqual(r.returncode, 0, out)
         self.assertEqual(json.loads(self.stdin.read_text()), whole)
@@ -305,7 +344,8 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(len(reads), 1, self.aws_calls())
         self.assertIn("KEY=ASIAFAKEDOLPHIN PROFILE=- DEFAULT=-", reads[0])  # read in the Dolphin account
         self.assertIn("secret bulk --name dolphin-labs-stage", self.log.read_text())
-        self.assertNotIn("test-fantasy-audience", out)
+        for value in self.FANTASY.values():
+            self.assertNotIn(value, out)
         stage = SCRIPT.read_text()
         self.assertIn("dolphin-labs | dolphin-maps) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID MANAGED_CONTAINER=1 ;;", stage)
 
@@ -317,7 +357,7 @@ class LoaderTests(unittest.TestCase):
         r, out = self.run_loader("dolphin-labs", stage_json=json.dumps({"AUTH_SECRET": "x-0123456789"}),
                                  managed_json=json.dumps({"OTHER_NAME": "x-0123456789"}))
         self.assertNotEqual(r.returncode, 0, out)
-        self.assertIn("missing required names: FANTASY_ACCESS_AUD", out)
+        self.assertIn("missing required names: FANTASY_ACCESS_AUD, SYNC_CONFIG_SECRET", out)
         r, out = self.run_loader("dolphin-labs", stage_json=json.dumps({"AUTH_SECRET": "x-0123456789"}), managed_json=None)
         self.assertEqual(r.returncode, 1, out)
         self.assertIn("workers-stage/dolphin-labs/terraform", out)
@@ -561,8 +601,55 @@ class LoaderTests(unittest.TestCase):
         managed = {**self.LIGHTS, "LIGHTS_TRACKING_API_KEY": "from-terraform-0123"}
         r, out = self.run_loader("lights", managed_json=json.dumps(managed), FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE), FAKE_TRACKING="test-tracking-key-0123456789")
         self.assertNotEqual(r.returncode, 0, out)
-        self.assertIn("LIGHTS_TRACKING_API_KEY is in both", out)
+        self.assertIn("LIGHTS_TRACKING_API_KEY is in a container", out)
         self.assertFalse(self.log.exists())
+
+    def load_lights(self, managed=None, **extra):
+        self.log.unlink(missing_ok=True)
+        self.aws_log.unlink(missing_ok=True)
+        return self.run_loader("lights", managed_json=json.dumps(managed or self.LIGHTS),
+                               FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE), **extra)
+
+    def test_a_site_file_that_names_neither_site_refuses_the_load(self):
+        for text in ("", "both\n", "Staging\n", " staging\n", "staging production\n", "staging\r\n", None):
+            with self.subTest(text=text):
+                if text is None:
+                    self.site_file.unlink()
+                else:
+                    self.site_file.write_bytes(text.encode())
+                r, out = self.load_lights(FAKE_TRACKING="test-tracking-key-0123456789")
+                self.assertEqual(r.returncode, 2, out)
+                self.assertIn("must say exactly staging or production", out)
+                self.assertFalse(self.aws_log.exists(), "nothing is read")
+                self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_when_production_holds_tracking_staging_never_reads_the_key(self):
+        self.site_file.write_text("production\n")
+        r, out = self.load_lights(FAKE_TRACKING="test-tracking-key-0123456789")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertFalse([c for c in self.aws_calls() if "tracking" in c])
+        self.assertEqual(json.loads(self.stdin.read_text()), {**self.LIGHTS, **self.BROWSERBASE})
+
+    def test_the_site_without_tracking_says_how_to_delete_the_name(self):
+        line = "wrangler secret delete LIGHTS_TRACKING_API_KEY --name lights-stage"
+        r, out = self.load_lights()
+        self.assertEqual(r.returncode, 0, out)
+        self.assertNotIn("secret delete", out)
+        self.site_file.write_text("production\n")
+        r, out = self.load_lights()
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(len([l for l in out.splitlines() if line in l]), 1, out)
+        self.assertNotIn("delete", self.log.read_text(), "the loader never deletes a name itself")
+
+    def test_the_site_without_tracking_refuses_the_name_from_a_container(self):
+        self.site_file.write_text("production\n")
+        r, out = self.load_lights(managed={**self.LIGHTS, "LIGHTS_TRACKING_API_KEY": "from-terraform-0123"})
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("LIGHTS_TRACKING_API_KEY is in a container", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_the_committed_site_file_names_one_site(self):
+        self.assertIn((SCRIPT.parent / "lights-tracking-site.txt").read_text(), ("staging\n", "production\n"))
 
 if __name__ == "__main__":
     unittest.main(buffer=True)

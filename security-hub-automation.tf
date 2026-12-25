@@ -122,9 +122,9 @@ locals {
   ]
 
   # EC2.18 / EC2.19 (open to the internet) on exactly the groups that open SSH (22) and Eternal Terminal (2022; on the
-  # Next.js box's group also 2023, Connor's container's) to the world, by design TODAY: key-only SSH is one of the fleet's
+  # Next.js box's group also 2023-2025, Connor's, Colin's, and Colton's containers') to the world, by design TODAY: key-only SSH is one of the fleet's
   # two ways in. A new or other group opened to the internet still alerts. The suppression is per group, not per port, so
-  # the test pins these groups' public ports to 22 and 2022 (and that one 2023).
+  # the test pins these groups' public ports to 22 and 2022 (and 2023-2025 on nextjs-dev).
   security_hub_open_ssh_rule = {
     name                = "public-ssh-by-design"
     order               = 7
@@ -138,8 +138,6 @@ locals {
     "us-west-1" = concat(
       [aws_security_group.nextjs_dev.arn],
       aws_security_group.firecracker_dev[*].arn,
-      aws_security_group.x86_dev[*].arn,
-      aws_security_group.jumpbox_2[*].arn,
       [module.pbox_fallback_us_west_1.security_group_arn],
     )
     "us-west-2" = [module.pbox_fallback_us_west_2.security_group_arn]
@@ -180,8 +178,8 @@ locals {
     {
       name                = "dolphin-redis-public-ip-by-design"
       order               = 9
-      description         = "ECS.2 on the Dolphin Redis (production and staging), rundown-collector and Costume Party staging services only: each takes a public IP to egress (no NAT in the account), sits behind no load balancer, and its security group allows no inbound (dolphin-aws). Any other service still alerts."
-      note                = "Dolphin Redis (prod and stage), rundown-collector and Costume staging: public IP for egress only, no inbound rule, no load balancer (dolphin-aws). security-hub-automation.tf"
+      description         = "ECS.2 on the Dolphin Redis (production and staging), rundown-collector, Costume Party staging, dolphin-landing, dolphin-landing-shadow, and dolphin-ci-controller services only: each takes a public IP to egress (no NAT in the account), sits behind no load balancer, and its security group allows no inbound (dolphin-aws). Any other service still alerts."
+      note                = "Dolphin Redis (prod and stage), rundown-collector, Costume staging, dolphin-landing, dolphin-landing-shadow, and dolphin-ci-controller: public IP for egress only, no inbound rule, no load balancer (dolphin-aws). security-hub-automation.tf"
       controls            = ["ECS.2"]
       resource_comparison = "EQUALS"
       resource_ids = [
@@ -189,6 +187,9 @@ locals {
         "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/redis-stage",
         "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/rundown-collector",
         "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/dolphin-costume-stage",
+        "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/dolphin-landing",
+        "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/dolphin-landing-shadow",
+        "arn:aws:ecs:us-west-1:${data.aws_caller_identity.dolphin.account_id}:service/dolphin/dolphin-ci-controller",
       ]
       resource_tags = []
     },

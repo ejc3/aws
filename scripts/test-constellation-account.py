@@ -44,8 +44,11 @@ class ConstellationAccountTests(unittest.TestCase):
         self.assertEqual(role.count("Principal ="), 2)
 
     def test_the_pin_is_fcvm_arm_or_an_arn_no_instance_has(self):
-        self.assertIn("try(aws_instance.firecracker_dev[0].arn, ", TF)
-        self.assertIn(":instance/fcvm-arm-not-running", TF)
+        self.assertIn("constellation_applier_instance_arn = local.fcvm_arm_active_instance_arn", TF)
+        ohio_tf = (ROOT / "ohio-dev.tf").read_text()
+        self.assertIn("aws_instance.firecracker_dev_ohio[0].arn", ohio_tf)
+        self.assertIn("aws_instance.firecracker_dev[0].arn", ohio_tf)
+        self.assertIn(":instance/fcvm-arm-not-running", ohio_tf)
 
     def test_the_dev_box_grant_names_exactly_that_role(self):
         grant = block('resource "aws_iam_policy" "dev_server_constellation_terraform"')

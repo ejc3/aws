@@ -47,24 +47,42 @@ resource "aws_security_group" "x86_dev" {
     create_before_destroy = true
   }
 
-  # SSH access
-  ingress {
-    from_port        = 22
-    to_port          = 22
-    protocol         = "tcp"
-    cidr_blocks      = ["0.0.0.0/0"]
-    ipv6_cidr_blocks = ["::/0"]
-    description      = "SSH access"
+  # Closed to the public internet: reached from the owner's devices through jumpbox's
+  # cloudflared-admin tunnel (per-app-admin-vpn.tf), from the jumpboxes directly, and from
+  # the other dev boxes via dev-hop (dev-hop-key.tf). SSM Session Manager remains break-glass.
+  dynamic "ingress" {
+    for_each = length(concat(
+      aws_eip.jumpbox[*].public_ip,
+      aws_eip.jumpbox_2[*].public_ip,
+      aws_eip.nextjs_dev[*].public_ip,
+      local.fcvm_arm_active_public_ips,
+    )) > 0 ? [1] : []
+    content {
+      from_port = 22
+      to_port   = 22
+      protocol  = "tcp"
+      cidr_blocks = [for ip in concat(
+        aws_eip.jumpbox[*].public_ip,
+        aws_eip.jumpbox_2[*].public_ip,
+        aws_eip.nextjs_dev[*].public_ip,
+        local.fcvm_arm_active_public_ips,
+      ) : "${ip}/32"]
+      description = "SSH from jumpboxes (including Cloudflare tunnel) and dev-hop peers"
+    }
   }
 
-  # Eternal Terminal (persistent SSH sessions)
-  ingress {
-    from_port        = 2022
-    to_port          = 2022
-    protocol         = "tcp"
-    cidr_blocks      = ["0.0.0.0/0"]
-    ipv6_cidr_blocks = ["::/0"]
-    description      = "Eternal Terminal"
+  dynamic "ingress" {
+    for_each = length(concat(aws_eip.jumpbox[*].public_ip, aws_eip.jumpbox_2[*].public_ip)) > 0 ? [1] : []
+    content {
+      from_port = 2022
+      to_port   = 2022
+      protocol  = "tcp"
+      cidr_blocks = [for ip in concat(
+        aws_eip.jumpbox[*].public_ip,
+        aws_eip.jumpbox_2[*].public_ip,
+      ) : "${ip}/32"]
+      description = "Eternal Terminal from jumpboxes (including Cloudflare tunnel)"
+    }
   }
 
   # All outbound traffic
