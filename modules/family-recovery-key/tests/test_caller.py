@@ -64,7 +64,7 @@ class CallerTests(unittest.TestCase):
         self.refused("does not read", sts=answer("arn:aws:iam::111122223333:user/example"))
         self.refused("no restore program", sts=answer(WHO.replace("example-task", "another-role")))
         self.refused("no restore program", sts=answer(WHO.replace("111122223333", "444455556666")))
-        self.refused("no restore program", purpose="restore")
+        self.refused("no restore program", purpose="rehearsal")
         self.refused("no task of the restores' cluster", sts=answer(WHO.replace(TASK_ID, "approval-0123")))
         self.refused("no task of the restores' cluster", cluster=CLUSTER.replace("us-west-1", "us-west-2"))
 

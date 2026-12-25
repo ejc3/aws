@@ -67,12 +67,14 @@ class HandOutTests(unittest.TestCase):
 
     def test_a_try_of_the_way_opens_no_copy_and_says_so(self):
         for pair, name in ((900001, "way"), (999999, "way"), (900000, "restore")):
-            self.assertEqual(self.whole(pair, restore=f"r_{pair}")["status"], "ok")
+            given = self.whole(pair, restore=f"r_{pair}")
+            self.assertEqual((given["status"], given["try"]), ("ok", name == "way"))
             statement = json.loads(self.account.assumed[-1]["Policy"])["Statement"][0]
             self.assertEqual((statement["Sid"], statement["Names"]), (name, f"lr{pair}_*"))
             for message in self.account.messages[-2:]:  # the approval's and the use's
                 self.assertEqual(", A TRY OF THE WAY that opens no copy: " in message, name == "way")
         self.assertEqual(self.whole(2, restore="r_first")["status"], "ok", "a try takes no number from a real restore")
+        self.assertNotIn("try", self.account.ask(self.account.approve(restore="r_other")))
 
     def test_a_number_that_does_not_read_goes_into_no_policy(self):
         for wrong in ("0", "1", "03", "3_*", "3\",\"*", "1000000", "-3", "3.0", ""):

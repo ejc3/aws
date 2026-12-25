@@ -5,7 +5,7 @@ For "trial" and "restore" it goes on only while the organization's rules are on:
 been refused one harmless change. "practice" and "rehearsal" take another role, which can open nothing real.
 
 A restore's task calls it: {"purpose": "trial", "code": "ABCDEFGH", "caller": {...}}
-It answers {"status": "ok", "session": {...}}, or one of none, spent, ended, number, wrong, refused.
+It answers {"status": "ok", "session": {...}}, for a whole restore with "try": true or false beside it (a try's session opens no copy), or one of none, spent, ended, number, wrong, refused.
 
 A whole restore ("restore") can read and write only the locks of the one new pair that was approved: its number goes into the session. Each number is given to one restore, and for a day.
 """
@@ -255,7 +255,9 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
     # AWS's records then say which restore each use was for, and by which approval (scripts/family-recovery-key-say.py)
     session = clients.sts.assume_role(RoleArn=role, RoleSessionName=f"restore-{approval['restore']['S']}", SourceIdentity=name_,
                                       DurationSeconds=SESSION, Policy=policy)["Credentials"]
-    return {"status": "ok", "approval": number, "session": {"AccessKeyId": session["AccessKeyId"], "SecretAccessKey": session["SecretAccessKey"],
+    # the program goes by both, the number that a person typed and this, and stops if they differ
+    tries = {"try": int(pair) >= approver.TRIES} if purpose == "restore" else {}
+    return {"status": "ok", **tries, "approval": number, "session": {"AccessKeyId": session["AccessKeyId"], "SecretAccessKey": session["SecretAccessKey"],
                                         "SessionToken": session["SessionToken"], "Expiration": iso(end)}}
 
 
