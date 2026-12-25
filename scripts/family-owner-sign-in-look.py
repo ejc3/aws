@@ -7,6 +7,7 @@ And on the jumpbox, before the rule goes on, where it prints each registered key
   python3 scripts/family-owner-sign-in-look.py before "$(terraform output -json family_owner_sign_in | jq -c .stage)"
 """
 
+import datetime
 import hashlib
 import json
 import os
@@ -57,7 +58,7 @@ def user_as_made(iam, name, reviewed, keys_known):
     # As the FIDO Alliance had it at the registration. A passkey that a browser keeps has the same kind of name and no certificate, and level 1 doesn't say that it's hardware.
     for one in devices:
         level = (iam.get_mfa_device(SerialNumber=one, UserName=name).get("Certifications") or {}).get("FIDO") if HARDWARE in one else None
-        if HARDWARE in one and level not in LEVELS and hashed(one) not in reviewed["uncertified"]:
+        if HARDWARE in one and level not in LEVELS and (level or hashed(one) not in reviewed["uncertified"]):  # excused only where AWS knows none
             wrong.append(f"{name} has a key without a certificate of level 2 or more (AWS says {level or 'none'}; {hashed(one)})")
     if len(devices) != reviewed["count"]:
         wrong.append(f"{name} has {len(devices)} hardware keys, and not {reviewed['count']}")
@@ -122,7 +123,7 @@ def rules_missing(organizations, expected):
     return sorted(set(expected["rules"]) - there)
 
 
-def look(iam, organizations, expected, before=False):
+def look(iam, organizations, expected, before=False, now=None):
     """(what is wrong, {user: its keys' ARNs}). `before` the last rule goes on, neither it nor the keys' names are known yet."""
     wrong, keys = [], {}
     for name, reviewed in sorted(expected["users"].items()):
@@ -135,6 +136,8 @@ def look(iam, organizations, expected, before=False):
     for role in expected["roles"]:
         wrong += role_as_made(iam, role, expected)
     wrong += way_in_as_made(iam, expected["mend"])
+    if (now or datetime.datetime.now(datetime.timezone.utc)) < datetime.datetime.fromisoformat((expected.get("any_level_until") or "2000-01-01T00:00:00Z").replace("Z", "+00:00")):
+        wrong.append(f"the account takes any key until {expected['any_level_until']}, a passkey that a browser keeps too")
     if not before:
         wrong += [f"the rule {name}, which protects it, is off or says something else" for name in rules_missing(organizations, expected)]
     return wrong, keys

@@ -97,16 +97,18 @@ resource "aws_organizations_policy" "guardrails" {
         # Alliance's list once, at the registration. A passkey that a browser keeps has no certificate, nor has a code from an app, and afterwards they
         # couldn't be told from a key. A negated condition is true as well when the request says nothing of it, or AWS knows no level.
         {
-          Sid       = "OnlyACertifiedHardwareKey"
-          Effect    = "Deny"
-          Action    = "iam:EnableMFADevice"
-          Resource  = "*"
-          Condition = { StringEquals = { "iam:RegisterSecurityKey" = "Activate" }, StringNotEquals = { "iam:FIDO-certification" = ["L2", "L2plus", "L3", "L3plus"] } }
+          Sid      = "OnlyACertifiedHardwareKey"
+          Effect   = "Deny"
+          Action   = "iam:EnableMFADevice"
+          Resource = "*"
+          # With a time given it refuses again from then on by itself, without an apply.
+          Condition = merge({ StringEquals = { "iam:RegisterSecurityKey" = "Activate" }, StringNotEquals = { "iam:FIDO-certification" = ["L2", "L2plus", "L3", "L3plus"] } },
+          { for operator, time in { DateGreaterThan = { "aws:CurrentTime" = var.person_keys_of_any_level_until } } : operator => time if var.person_keys_of_any_level_until != null })
         },
         { Sid = "NoCodeFromAnApp", Effect = "Deny", Action = "iam:EnableMFADevice", Resource = "*", Condition = { Null = { "iam:RegisterSecurityKey" = "true" } } },
         { Sid = "NorIsOneMade", Effect = "Deny", Action = "iam:CreateVirtualMFADevice", Resource = "*" },
         { Sid = "NoOtherCredentialForAProgram", Effect = "Deny", Action = ["iam:CreateServiceSpecificCredential", "iam:UploadSSHPublicKey", "iam:UploadSigningCertificate"], Resource = "*" },
-      ] : s if length(var.person_users) > 0 && !(s.Sid == "OnlyACertifiedHardwareKey" && var.person_keys_of_any_level)], [
+      ] : s if length(var.person_users) > 0], [
       {
         # aws:RequestedRegion is the endpoint, not where a bucket goes.
         Sid      = "DenyBucketsOutsideTheAppsRegion"

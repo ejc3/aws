@@ -81,8 +81,8 @@ resource "aws_organizations_policy_attachment" "rule" {
   depends_on = [aws_iam_user.owner, aws_iam_user_policy.owner, aws_iam_account_password_policy.there]
   lifecycle {
     precondition {
-      condition     = strcontains(var.guardrails.content, "OnlyACertifiedHardwareKey")
-      error_message = "The account takes a key of any level at the moment. That ends first (any_level = false)."
+      condition     = var.any_level_until == null
+      error_message = "A key of any level may still be registered, or could be until a moment ago. That setting is emptied first, and the check runs once more after it."
     }
     precondition {
       # Taken off by hand it isn't put back by an apply, which could be in the middle of the owner's mending. It stops instead, and nothing is applied until it's back.

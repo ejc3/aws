@@ -168,9 +168,9 @@ run "and_nothing_is_said_while_it_is_there" {
 run "the_rule_waits_while_any_key_is_taken" {
   command = plan
   variables {
-    rule_on    = true
-    attach     = true
-    guardrails = { target = "ou-example", name = "example-guardrails", content = "NoCodeFromAnApp NorIsOneMade DenyAccessKeys" }
+    rule_on         = true
+    attach          = true
+    any_level_until = "2027-01-08T20:00:00Z"
   }
   expect_failures = [aws_organizations_policy_attachment.rule]
 }

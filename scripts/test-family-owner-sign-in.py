@@ -7,6 +7,7 @@ evidence about the policies' text. What AWS does with it is tried on staging, by
 Run from the repo root:  python3 -S -B scripts/test-family-owner-sign-in.py
 """
 import contextlib
+from datetime import datetime, timezone
 import importlib.util
 import io
 import json
@@ -35,6 +36,8 @@ known = broker.condition_holds
 def condition_holds(op, key, expected, request):
     if op == "NumericLessThan":  # a request that doesn't say it doesn't meet it
         return key in request and float(request[key]) < float(expected)
+    if op == "DateGreaterThan":
+        return key in request and request[key] > expected
     return known(op, key, expected, request)
 
 
@@ -55,12 +58,12 @@ def terraform(body, inputs, expression):
     return json.loads(json.loads(out.stdout.strip()))
 
 
-def render(any_level=False):
+def render(any_level=None):
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-owner-sign-in/policies.tf").read_text(), re.M | re.S)[1]
     r = terraform(body, {"name": "family-stage", "account_id": ACCOUNT, "management_account_id": "444455556666", "roles": ROLES, "keys": {"everyday": [], "spare": []}}, "jsonencode({ user = jsondecode(local.user_policy), rule = jsondecode(local.rule), mend_trust = jsondecode(local.mend_trust), mend = jsondecode(local.mend_policy), size = length(local.rule) })")
     # the account's basic limits, as they are once these users are named
     limits = re.search(r'resource "aws_organizations_policy" "guardrails" \{.*?content = (jsonencode\(.*?\n  \}\))', (ROOT / "modules/app-account/account.tf").read_text(), re.S)[1]
-    inputs = {"person_users": ["family-stage-owner", "family-stage-owner-spare"], "global_actions": ["iam:*", "sts:*", "organizations:*"], "second_region_tables": None, "region": "us-west-1", "person_keys_of_any_level": any_level}
+    inputs = {"person_users": ["family-stage-owner", "family-stage-owner-spare"], "global_actions": ["iam:*", "sts:*", "organizations:*"], "second_region_tables": None, "region": "us-west-1", "person_keys_of_any_level_until": any_level}
     r["registration"] = terraform('  allowed_regions = ["us-west-1"]\n  bucket_regions = ["us-west-1"]\n  second_region = "none"\n  limits = ' + limits + "\n", inputs, "local.limits")
     return r
 
@@ -124,9 +127,10 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Activate", "iam:FIDO-certification": level}), "Deny")
         self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Activate"}), "Deny")  # a passkey that a browser keeps
         self.assertEqual(registering(), "Deny")  # a code from an app
-        opened = render(any_level=True)["registration"]  # for a key that AWS knows no level for
-        any_key = lambda **extra: decide(opened, ADMIN, "iam:EnableMFADevice", resource=OWNER, extra=extra)
-        self.assertEqual([any_key(**{"iam:RegisterSecurityKey": "Activate"}), any_key(), decide(opened, ADMIN, "iam:CreateVirtualMFADevice", resource="*")], ["NoGrant", "Deny", "Deny"])
+        opened = render(any_level="2027-01-08T20:00:00Z")["registration"]  # for a key that AWS knows no level for
+        for now, there in (("2027-01-08T19:59:59Z", "NoGrant"), ("2027-01-08T20:00:01Z", "Deny"), ("2027-02-01T00:00:00Z", "Deny")):  # and it closes by itself
+            any_key = lambda **extra: decide(opened, ADMIN, "iam:EnableMFADevice", resource=OWNER, extra={"aws:CurrentTime": now, **extra})
+            self.assertEqual([any_key(**{"iam:RegisterSecurityKey": "Activate"}), any_key(), decide(opened, ADMIN, "iam:CreateVirtualMFADevice", resource="*")], [there, "Deny", "Deny"], now)
         self.assertEqual(decide(self.r["registration"], ADMIN, "iam:CreateVirtualMFADevice", resource="*"), "Deny")
         for action in ("CreateAccessKey", "CreateServiceSpecificCredential", "UploadSSHPublicKey", "UploadSigningCertificate"):
             self.assertEqual(decide(self.r["registration"], ADMIN, f"iam:{action}", resource=OWNER), "Deny")
@@ -268,8 +272,19 @@ class LookTests(unittest.TestCase):
         expected = account.expected()
         expected["users"]["family-stage-owner"]["uncertified"] = [key]
         self.assertEqual(look.look(account, account, expected)[0], [])
+        account.change = {"get_mfa_device": lambda SerialNumber, UserName: {"Certifications": {"FIDO": "L1" if SerialNumber.endswith("two-Y") else "L2"}}}
+        self.assertEqual(len(look.look(account, account, expected)[0]), 1)  # AWS knows its level, and it's too low: that isn't what the excuse is for
         account.change = {"get_mfa_device": lambda **_: {}}
         self.assertEqual(len(look.look(account, account, expected)[0]), 2)  # the others aren't excused with it
+
+    def test_as_long_as_any_key_is_taken_it_is_told(self):
+        account = Account(self.r, self.trusts)
+        for before in (True, False):
+            expected = {**account.expected(not before), "any_level_until": "2027-01-08T20:00:00Z"}
+            for hour, there in ((19, 1), (21, 0)):
+                found = look.look(account, account, expected, before, datetime(2027, 1, 8, hour, tzinfo=timezone.utc))[0]
+                self.assertEqual(sum("takes any key until 2027-01-08T20:00:00Z" in one for one in found), there)
+                self.assertEqual(len(found), there)
 
     def test_one_key_less_is_told_daily_and_does_not_keep_the_rule_off(self):
         account = Account(self.r, self.trusts)
@@ -318,7 +333,9 @@ class LookTests(unittest.TestCase):
 class WiringTests(unittest.TestCase):
     def test_it_is_off_and_the_account_admits_only_these_names(self):
         text, account = (ROOT / "family-owner-sign-in.tf").read_text(), (ROOT / "family-account.tf").read_text()
-        self.assertRegex(text, r"stage = \{\n\s+enabled\s+= false\n\s+#.*\n\s+#.*\n\s+clean_device = false\n\s+#.*\n\s+how_many\s+= \{ everyday = 1 \}\n\s+keys\s+= \{ everyday = \[\] \}.*\n\s+#.*\n\s+any_level\s+= false\n\s+uncertified = \[\]\n\s+rule_on\s+= false\n\s+attach\s+= false")
+        block = re.search(r"^  family_owner_sign_in = \{\n(.*?)^  \}", text, re.M | re.S)[1]
+        settings = {name: value.split(" #")[0].strip() for name, value in re.findall(r"^ {6}(\w+)\s+= (.*)$", block, re.M)}
+        self.assertEqual(settings, {"enabled": "false", "clean_device": "false", "how_many": "{ everyday = 1 }", "keys": "{ everyday = [] }", "any_level_until": "null", "uncertified": "[]", "rule_on": "false", "attach": "false"})
         self.assertIn('local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []', account)
 
     def test_what_tells_the_owner_knows_the_name(self):
