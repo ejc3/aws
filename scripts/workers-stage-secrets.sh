@@ -17,7 +17,8 @@
 # dolphin-maps also gets dolphin-maps/musickit (Apple Music's developer-token key, dolphin-maps-musickit.tf), kept in THIS
 # account and read with the caller's own credentials; while it has no value the load goes on without it.
 # lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
-# LIGHTS_TRACKING_API_KEY, read the same way; while it has no value the load goes on without it and tracking stays off.
+# LIGHTS_TRACKING_API_KEY, read the same way, but only while scripts/lights-tracking-site.txt says staging; while it has no
+# value the load goes on without it and tracking stays off.
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
 # tokens and the copies of Family's keys are signed with, the checks' accounts and the two shown addresses; the load refuses any
 # other name.
@@ -41,6 +42,17 @@ case "$SITE" in
   family | lights) SOURCE_ACCOUNT="" MANAGED_CONTAINER=1 ;;
   *) SOURCE_ACCOUNT="" ;;
 esac
+
+# Which one site holds the 17TRACK key: scripts/lights-tracking-site.txt, `staging` or `production` (README, "Lights package
+# tracking"). 17TRACK has one webhook, so with the key on both sites one site's deletion would delete the other's parcels.
+TRACKING_SITE=""
+if [[ "$SITE" == lights ]]; then
+  TRACKING_SITE=$(cat "$(dirname "${BASH_SOURCE[0]}")/lights-tracking-site.txt") || TRACKING_SITE=""
+  case "$TRACKING_SITE" in
+    staging | production) ;;
+    *) echo "scripts/lights-tracking-site.txt must say exactly staging or production: nothing loaded" >&2; exit 2 ;;
+  esac
+fi
 
 read_container() {
   if [[ -z "$SOURCE_ACCOUNT" ]]; then
@@ -121,7 +133,9 @@ fi
 # The 17TRACK key (lights/tracking-api-key): a plain string in THIS account, read with the caller's own credentials. With no
 # value yet the site is loaded without it (the Worker reports tracking off); any other failure refuses the whole load.
 TRACKING=""
-if [[ "$SITE" == lights ]]; then
+if [[ "$SITE" == lights && "$TRACKING_SITE" != staging ]]; then
+  echo "tracking is production's (scripts/lights-tracking-site.txt): if $WORKER's /api/health still says tracking is on, run: wrangler secret delete LIGHTS_TRACKING_API_KEY --name $WORKER" >&2
+elif [[ "$SITE" == lights ]]; then
   TKERR=$(mktemp)
   if ! TRACKING=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id lights/tracking-api-key --query SecretString --output text 2>"$TKERR"); then
     TRACKING=""
@@ -251,11 +265,13 @@ if sys.argv[1] == "family-identity":
         whole = False
     if not whole:
         sys.exit("AWS_FEDERATION_SIGNING_KEYS is not a list of P-256 signing keys (scripts/family-identity-stage-key.mjs makes it)")
-tracking = os.environ.get("TRACKING", "").strip()
-if sys.argv[1] == "lights" and tracking:
+if sys.argv[1] == "lights":
+    # Refused on either site: from a container it would reach the site that does not hold tracking.
     if "LIGHTS_TRACKING_API_KEY" in merged:
-        sys.exit("LIGHTS_TRACKING_API_KEY is in both containers: each name has one owner (lights/tracking-api-key)")
-    merged["LIGHTS_TRACKING_API_KEY"] = tracking
+        sys.exit("LIGHTS_TRACKING_API_KEY is in a container: each name has one owner (lights/tracking-api-key)")
+    tracking = os.environ.get("TRACKING", "").strip()
+    if tracking:
+        merged["LIGHTS_TRACKING_API_KEY"] = tracking
 for k, v in json.loads(os.environ.get("APPLE_KEY") or "{}").items():
     if k in merged:
         sys.exit("%s is in two containers: each name has one owner (lights-apple-key.tf)" % k)
