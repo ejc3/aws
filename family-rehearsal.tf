@@ -10,7 +10,8 @@
 # and after the apply, before the directory's next deploy: scripts/family-rehearsal-check.py, with AWS's own simulator.
 # OFF, in this order, each a change of its own:
 #   1. aws = "no-sign-in": the provider and the three roles go, so that nobody can sign in by that address any more
-#   2. the Worker, and then its address (dolphin-labs and its access here)
+#   2. the Worker, and then its address (dolphin-labs and its access here). There the environment comes out of the deploy's check too,
+#      or the rules loosened for it stay in the code after everything is gone
 #   3. aws = "none": tables, bucket, log and keys go. A key is gone 7 days later; it opens nothing in them and costs nothing
 #   4. null: the reminder, the budget and the second table's name in the account's rule go
 #
