@@ -58,7 +58,12 @@ export async function draw() {
       },
       next: Array.from({ length: RESTORES }, (_, i) => seedKey(`family-rehearsal-copies-${i + 1}`)),
     },
-    fill: { REHEARSAL_ACCOUNTS: JSON.stringify({ fixed, shown }), REHEARSAL_FAMILY_KEY: seedKey("family-rehearsal") },
+    fill: {
+      REHEARSAL_ACCOUNTS: JSON.stringify({ fixed, shown }),
+      REHEARSAL_FAMILY_KEY: seedKey("family-rehearsal"),
+      // a test key for the rehearsal: the Worker never gets it, and nothing but the rehearsal takes its public half
+      REHEARSAL_TEST_KEY: seedKey("family-rehearsal-test"),
+    },
   };
 }
 
@@ -96,6 +101,7 @@ export async function make({ aws = cli, account = familysAccount() } = {}) {
     `${OWN} and ${FILL} are stored. Next: \`load\``,
     "The public halves, for dolphin-labs (no secrets):",
     `  FAMILY_NOTE_KEYS         ${publicHalf(fill.REHEARSAL_FAMILY_KEY)}`,
+    `  the test key             ${publicHalf(fill.REHEARSAL_TEST_KEY)}`,
     `  the copies' key, now     ${publicHalf(own.worker.COPIES_SIGNING_KEY)}`,
     ...own.next.map((key, i) => `  for restore ${i + 1}            ${publicHalf(key)}`),
   ].join("\n");

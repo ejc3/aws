@@ -127,8 +127,8 @@ resource "aws_secretsmanager_secret" "family_identity_rehearsal" {
   tags                    = { Name = "family-rehearsal/identity", Managed = "terraform" }
 }
 
-# What dolphin-labs' program needs that fills the directory and compares afterwards: the four made-up accounts, and the made-up key with which it
-# plays Family's part. In Family's staging account, where that repository's workflows sign in; one workflow on main reads it, and nobody else.
+# What dolphin-labs' program needs that fills the directory and compares afterwards: the four made-up accounts, the made-up key with which it
+# plays Family's part, and a test key for the rehearsal. In Family's staging account, where that repository's workflows sign in; one workflow on main reads it, and nobody else.
 resource "aws_secretsmanager_secret" "family_identity_rehearsal_fill" {
   provider                = aws.family
   count                   = local.family_identity_rehearsal_on

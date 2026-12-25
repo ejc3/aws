@@ -64,6 +64,12 @@ test("it draws everything anew, says public halves alone, and puts no secret on 
     assert.ok(a.calls.every(({ args }) => !args.join(" ").includes(s)));
   }
   assert.ok(said.includes(publicHalf(fill.REHEARSAL_FAMILY_KEY)));
+  // the test key is a key of its own, lies with the filling program's alone, and only its public half is said
+  assert.match(fill.REHEARSAL_TEST_KEY, /^family-rehearsal-test:[0-9a-f]{64}$/);
+  assert.ok(said.includes(publicHalf(fill.REHEARSAL_TEST_KEY)));
+  assert.ok(!a.stored["family-rehearsal/identity"].includes("family-rehearsal-test"));
+  const seeds = [...Object.values(own.worker), ...own.next, fill.REHEARSAL_FAMILY_KEY].map((v) => v.split(":").at(-1));
+  assert.ok(!seeds.includes(fill.REHEARSAL_TEST_KEY.split(":")[1]));
   assert.equal(new Set([own.worker.COPIES_SIGNING_KEY, ...own.next].map((k) => k.split(":")[1])).size, RESTORES + 1);
   assert.equal(new Set([own.worker.COPIES_SIGNING_KEY, ...own.next].map((k) => k.split(":")[0])).size, RESTORES + 1);
   // both sides have the same four accounts, in the two forms
