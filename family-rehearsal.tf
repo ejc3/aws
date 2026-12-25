@@ -102,6 +102,23 @@ module "family_rehearsal" {
   depends_on = [module.family_account] # the rule on Regions admits the second table first
 }
 
+# While the rehearsal is there: the reading role of the owner's own machine (family-stage-operator-roles.tf) may read its minute's lines, which have numbers and no name. In a try somebody has to see within a quarter of an
+# hour which line was the last. Of staging's own copies it may read nothing.
+resource "aws_iam_role_policy" "family_rehearsal_minutes" {
+  provider = aws.family
+  for_each = module.family_rehearsal
+  name     = "read-the-rehearsals-minutes"
+  role     = aws_iam_role.family_stage_read.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["logs:FilterLogEvents", "logs:GetLogEvents"]
+      Resource = "arn:aws:logs:${var.aws_region}:${module.family_account.account_id}:log-group:${each.value.rehearsal.log_group}:*"
+    }]
+  })
+}
+
 output "family_rehearsal" {
   description = "What the rehearsal's directory is configured with (no credentials)."
   value       = one(values(module.family_rehearsal)[*].rehearsal)

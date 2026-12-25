@@ -115,6 +115,17 @@ class ShutTests(unittest.TestCase):
         self.assertIn("have passed", " ".join(text.split()))
 
 
+class ReadingTests(unittest.TestCase):
+    def test_this_machine_reads_the_rehearsals_lines_while_it_is_there_and_nothing_of_stagings(self):
+        text = (ROOT / "family-rehearsal.tf").read_text()
+        rule = re.search(r'^resource "aws_iam_role_policy" "family_rehearsal_minutes" \{\n(.*?)^\}', text, re.M | re.S)[1]
+        self.assertIn("for_each = module.family_rehearsal\n", rule)
+        self.assertIn("role     = aws_iam_role.family_stage_read.name\n", rule)
+        self.assertEqual(re.findall(r'"(\w+:\w+)"', rule), ["logs:FilterLogEvents", "logs:GetLogEvents"])
+        self.assertEqual(re.findall(r"log-group:(.*?):\*", rule), ["${each.value.rehearsal.log_group}"])
+        self.assertIn('log_group  = "/family/${local.prefix}-copies"', (ROOT / "modules/family-rehearsal/policies.tf").read_text())
+
+
 class PolicyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
