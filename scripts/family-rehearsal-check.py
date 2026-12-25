@@ -11,6 +11,12 @@ The other direction, that nobody else reaches the rehearsal's things, is in thos
 a role. So it is asked for real, by the role this looks with, which may do everything in the account: an item that doesn't exist in each
 table, and a use of each key as a dry run, which does nothing even if it's let through. Each has to be refused. The store lets that role in,
 to end it one day, so there the offline test is all there is; and a dry run of an opening needs something sealed, so sealing stands for both.
+
+A second look goes before the directory's first deploy too, while no lock is in the tables. On the owner's own machine, which may take the reading role:
+
+  python3 scripts/family-rehearsal-check.py "arn:aws:iam::<Family's staging account>:role/family-stage-read"
+
+Both tables have to refuse that role a whole row and the lock, and answer when it asks only whether a row is there. It asks for a row that doesn't exist.
 """
 
 import sys
@@ -123,6 +129,27 @@ def check(aws):
     return wrong + asked_for_real(aws, found)
 
 
+READER = ":role/family-stage-read"
+ASKED = {"a whole row": None, "the lock": ["lock"], "the lock beside the id": ["id", "lock"], "whether a row is there and was wiped": ["id", "wipedAt"]}
+
+
+def check_reader(aws):
+    """What the tables don't do as they have to for the reading role. AWS judges the right before it looks for the row, so a made-up one is enough."""
+    wrong = []
+    for region in REGIONS:
+        for what, names in ASKED.items():
+            # by a stand-in: "lock" is a word of DynamoDB's own, and the request would be refused for that
+            named = {} if names is None else {"ProjectionExpression": ", ".join(f"#{name}" for name in names), "ExpressionAttributeNames": {f"#{name}": name for name in names}}
+            try:
+                aws("dynamodb", region).get_item(TableName=f"{OURS}key-locks", Key={"id": {"S": "there is none"}}, **named)
+                answer = "answered"
+            except Exception as error:
+                answer = "refused" if refused(error) else type(error).__name__
+            if answer != ("answered" if names == ["id", "wipedAt"] else "refused"):
+                wrong.append(f"{region}, asked for {what}: {answer}")
+    return wrong
+
+
 def main(arguments):
     if len(arguments) != 1 or not arguments[0].startswith("arn:aws:iam::"):
         print('usage: family-rehearsal-check.py "$(terraform output -raw family_rehearsal_admin_role)"', file=sys.stderr)
@@ -130,14 +157,17 @@ def main(arguments):
     import boto3
     taken = boto3.client("sts").assume_role(RoleArn=arguments[0], RoleSessionName="family-rehearsal-check")["Credentials"]
     keys = {"aws_access_key_id": taken["AccessKeyId"], "aws_secret_access_key": taken["SecretAccessKey"], "aws_session_token": taken["SessionToken"]}
-    made = {}
+    made, reader = {}, arguments[0].endswith(READER)
     try:
-        wrong = check(lambda name, region: made.setdefault((name, region), boto3.client(name, region_name=region, **keys)))
+        wrong = (check_reader if reader else check)(lambda name, region: made.setdefault((name, region), boto3.client(name, region_name=region, **keys)))
     except Exception as error:
         print(f"NOT CHECKED: {error}. The directory waits until this has run.", file=sys.stderr)
         return 1
     for line in wrong:
         print(f"FOUND: {line}")
+    if reader:
+        print("The directory waits, and the reading role's exception goes out of the tables' policy." if wrong else "Both tables refuse the reading role a whole row and the lock, and tell it whether a row is there.")
+        return 1 if wrong else 0
     print("The directory waits." if wrong else "The rehearsal's three roles do their own work and reach nothing else in the account, and its keys and tables refuse even the role that may do everything there.")
     return 1 if wrong else 0
 

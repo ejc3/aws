@@ -146,6 +146,15 @@ locals {
       },
       {
         # The reader sees whether a row is there and when it was wiped, never the lock in it: it has to name what it asks for, and may name only these two.
+        # A request that names nothing gets the whole row, and AWS may still count the row's own id as named. What tells it apart is Select, which AWS sets to ALL_ATTRIBUTES then.
+        Sid       = "AReaderAsksForNoWholeRow"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "dynamodb:GetItem"
+        Resource  = arn
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arns.key-locks }, StringNotEquals = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" } }
+      },
+      {
         Sid       = "AReaderNamesWhatItAsksFor"
         Effect    = "Deny"
         Principal = "*"

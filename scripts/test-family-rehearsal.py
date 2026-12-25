@@ -224,14 +224,18 @@ class PolicyTests(unittest.TestCase):
 
     def test_the_reader_sees_whether_a_row_is_there_and_never_the_lock(self):
         for policy, table in zip(self.r["tables"], TABLES):
-            ask = lambda who, action="dynamodb:GetItem", **extra: decide(policy, who, action, resource=table, extra=extra)
+            ask = lambda who, action="dynamodb:GetItem", select="SPECIFIC_ATTRIBUTES", **extra: decide(policy, who, action, resource=table, extra={"dynamodb:Select": select, **extra})
             for names in (["id"], ["wipedAt"], ["id", "wipedAt"]):
                 self.assertEqual(ask(READER, **{"dynamodb:Attributes": names}), "NoGrant", names)  # not stopped: its own policy allows it
                 for who in EVERYONE:
                     self.assertEqual(ask(who, **{"dynamodb:Attributes": names}), "NoGrant" if who == LOCKS else "Deny", who)
             for names in (["lock"], ["id", "lock"], ["id", "wipedAt", "lock"]):
                 self.assertEqual(ask(READER, **{"dynamodb:Attributes": names}), "Deny", names)
-            self.assertEqual(ask(READER), "Deny", "a request that names nothing gets the whole row")
+            self.assertEqual(ask(READER), "Deny")
+            for counted in ({}, {"dynamodb:Attributes": ["id"]}):  # whether AWS counts the row's own id as named or not
+                self.assertEqual(ask(READER, select="ALL_ATTRIBUTES", **counted), "Deny", "a request that names nothing gets the whole row")
+                self.assertEqual(decide(policy, READER, "dynamodb:GetItem", resource=table, extra=counted), "Deny", "nor if AWS doesn't say")
+            self.assertEqual(decide(policy, LOCKS, "dynamodb:GetItem", resource=table), "NoGrant", "the directory itself reads whole rows")
             for action in ITEMS[1:]:
                 self.assertEqual(ask(READER, f"dynamodb:{action}", **{"dynamodb:Attributes": ["id"]}), "Deny", action)
 
@@ -397,6 +401,36 @@ class Account:
         extra = {one["ContextKeyName"]: one["ContextKeyValues"] if one["ContextKeyType"] == "stringList" else one["ContextKeyValues"][0] for one in ContextEntries}
         said = [decide(self.roles[PolicySourceArn], PolicySourceArn, action, resource=ResourceArns[0], extra=extra) == "Allow" or (action, ResourceArns[0]) in self.also for action in ActionNames]
         return {"EvaluationResults": [{"EvalActionName": action, "EvalDecision": "allowed" if yes else "implicitDeny"} for action, yes in zip(ActionNames, said)]}
+
+
+class ReaderAtAwsTests(unittest.TestCase):
+    """The second look: a stand-in for the two tables that goes by their rendered policies."""
+
+    def look(self, change=lambda policy: policy, **also):
+        check, tables = load("family-rehearsal-check").check_reader, dict(zip(("us-west-1", "us-west-2"), render()["tables"]))
+
+        def client(name, region):
+            def get_item(TableName, Key, ProjectionExpression=None, ExpressionAttributeNames=None):
+                named = [ExpressionAttributeNames[one] for one in ProjectionExpression.split(", ")] if ProjectionExpression else ["id"]
+                extra = {"dynamodb:Attributes": named, "dynamodb:Select": "SPECIFIC_ATTRIBUTES" if ProjectionExpression else "ALL_ATTRIBUTES", **also}
+                if decide(change(tables[region]), READER, "dynamodb:GetItem", resource=f"arn:aws:dynamodb:{region}:{ACCOUNT}:table/{TableName}", extra=extra) == "Deny":
+                    raise Refusal("AccessDeniedException")
+                return {}
+            return mock.Mock(get_item=get_item)
+        return check(client)
+
+    def without(self, sid):
+        return lambda policy: {"Statement": [one for one in policy["Statement"] if one["Sid"] != sid]}
+
+    def test_the_tables_as_written_pass(self):
+        self.assertEqual(self.look(), [])
+
+    def test_a_table_that_gives_out_a_whole_row_or_the_lock_is_found(self):
+        self.assertEqual(self.look(self.without("AReaderAsksForNoWholeRow")), [f"{region}, asked for a whole row: answered" for region in ("us-west-1", "us-west-2")])
+        self.assertEqual(len(self.look(self.without("AndNeverTheLock"))), 4)
+
+    def test_a_table_that_refuses_the_reader_everything_is_found(self):
+        self.assertEqual(self.look(**{"dynamodb:Select": "something else"}), [f"{region}, asked for whether a row is there and was wiped: refused" for region in ("us-west-1", "us-west-2")])
 
 
 class SimulatorTests(unittest.TestCase):
