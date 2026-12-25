@@ -116,6 +116,20 @@ resource "aws_secretsmanager_secret_policy" "family_identity_stage_review" {
   aws_secretsmanager_secret.stage_workers_agent_access.arn, aws_secretsmanager_secret.family_identity_stage_review.arn)
 }
 
+# The ten made-up addresses of a rehearsal, whose code the service really mails, to Family's test inbox (family-stage-test-inbox.tf). For the
+# same readers, and made and written the same way (`tests`).
+resource "aws_secretsmanager_secret" "family_identity_stage_tests" {
+  name        = "workers-stage-agents/family-identity-tests"
+  description = "The ten made-up addresses of a rehearsal at Family's staging identity service (addresses)"
+  tags        = { Name = "workers-stage-agents/family-identity-tests", Managed = "terraform" }
+}
+
+resource "aws_secretsmanager_secret_policy" "family_identity_stage_tests" {
+  secret_arn = aws_secretsmanager_secret.family_identity_stage_tests.arn
+  policy = replace(aws_secretsmanager_secret_policy.stage_workers_agent_access.policy,
+  aws_secretsmanager_secret.stage_workers_agent_access.arn, aws_secretsmanager_secret.family_identity_stage_tests.arn)
+}
+
 # The Worker's own URLs, workers.dev and previews, held off: Access covers the hostname above and not those. dolphin-labs'
 # deploy keeps them off as well; this puts back what a dashboard change or another holder of the deploy token turns on.
 import {

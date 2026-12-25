@@ -565,6 +565,11 @@ identity to the policy that sends the codes (dolphin-labs' task policy today, `f
 in through the key service), keeping the `ses:FromAddress` condition, and nothing wider. If no key appears,
 the Email Routing activity log says whether the message reached the Worker.
 
+**For a rehearsal our agents read it too,** at a host of its own, `family-test-inbox-read.dolphin-labs.dev`. All of it is behind Access with the token
+`workers-stage-agents/access` alone, and the Worker checks Access's token itself. `POST /message` with `{"to": "<address>"}` gives what came for
+one of the drawn addresses (`review`, `tests`: below) and deletes it, as for the check. Every other address, method and token gets an empty 404.
+`family_stage_test_inbox_readable = false` takes that host away again.
+
 ### Family staging identity
 
 `family-identity-stage.tf` gives Family's staging identity service (dolphin-labs `services/identity`) its one address,
@@ -653,10 +658,11 @@ node scripts/family-identity-stage-key.mjs checks &&
 - **`review`** draws two addresses of Family's test inbox (above), for a made-up household of two. Whoever knows one of them can sign in with it, since its code is shown in
   the app, so the accounts behind both are a made-up household's and nobody's. Nobody types or picks them. What
   the service mails them stays in that inbox for a day and reaches nobody. Asked again, `review` makes nothing, and it fails where the container has an address that it didn't draw.
+- **`tests`** draws ten more addresses there, for a rehearsal of what the service mails. Their codes are really mailed and never shown, so whoever wants one reads the inbox.
 - **`load`** runs `scripts/workers-stage-secrets.sh family-identity`, and refuses while a deploy of the service is running. If one moved in between, it says that the new
   values may be lost: run it again then. The Worker's list of names wouldn't show that, since an old value has the same name.
-  Once the Worker has them, it puts the two shown addresses into `workers-stage-agents/family-identity-review` (`first`, `second`), where our agents read them. The
-  readers are those of `workers-stage-agents/access`.
+  Once the Worker has them, it puts the two shown addresses into `workers-stage-agents/family-identity-review` (`first`, `second`), and the ten of `tests`, if there are any,
+  into `workers-stage-agents/family-identity-tests` (`addresses`), where our agents read them. The readers of both are those of `workers-stage-agents/access`.
 - **If somebody has learned a check's code:** `checks anew`, then `load`, until it says `loaded`. The addresses stay, and whoever signed in with an old code is out within an hour. What to
   clean up in its household is in dolphin-labs' document. For two new shown addresses:
   `review anew`, then `load`. While staging lets in listed accounts alone, whoever signed in with an old one is out within half an hour, and new addresses are new
