@@ -240,7 +240,7 @@ same, so the service fills a new one from the other. **Not tried yet:** the rehe
    table and set its policy, and refuses everything else as before.
 3. **Apply, and check that one Region** as in step 3 above, before the filling: deletion protection, no stream, recovery `DISABLED`, no backup (`list-backups`), the policy there, and `get-item` refused to the
    administering role. Write the answers into the pull request. **Never restore one from anywhere:** an old table brings destroyed keys back.
-4. **The filling is dolphin-labs' step:** a deploy of the service with `LOCKS_FILL=<Region>:<a word made for this one time>`. The healthy Region has to stand first in `AWS_LOCKS_REGIONS`. If the first one was lost, the same
+4. **The filling is dolphin-labs' step** (KEY-COPIES.md there, "A lock table that was lost"): a deploy of the service with `LOCKS_FILL=<Region>:<a word made for this one time>`. The healthy Region has to stand first in `AWS_LOCKS_REGIONS`. If the first one was lost, the same
    deploy swaps them, and the check before a deploy refuses it otherwise. The service writes the markers of everything that was destroyed first, then the locks.
 5. **The deploy's check is red then.** That's expected, since `/health` answers 503 until the table is filled, and nothing is taken back. Wait for `locks: ok`, then run the check again.
 6. `LocksLacking` and `LocksWrong` in the daily message are quiet again ("Family, seen from outside").
