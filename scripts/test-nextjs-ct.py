@@ -534,6 +534,14 @@ class EternalTerminalTests(unittest.TestCase):
         self.assertIn('iifname != \\"ve-*\\" fib daddr type local tcp dport $ET_PORT dnat to 10.88.$N.2:$ET_PORT', fw)
         self.assertIn('iifname != \\"ve-*\\" oifname \\"$IF\\" ip daddr 10.88.$N.2 tcp dport $ET_PORT ct status dnat accept', fw)
 
+    def test_per_app_admin_vpn_allows_extra_et_ports_to_nextjs_dev_only(self):
+        vpn = (ROOT / "per-app-admin-vpn.tf").read_text()
+        self.assertIn("distinct(values(local.nextjs_ct_et_ports))", vpn)
+        self.assertIn('net.dst.ip in {${aws_eip.nextjs_dev[0].public_ip}} and net.protocol == \\"tcp\\" and net.dst.port in {${join(" ", local.admin_per_app_nextjs_extra_et_ports)}}', vpn)
+        allow = block(vpn, 'resource "cloudflare_zero_trust_gateway_policy" "admin_per_app_allow"')
+        self.assertIn("traffic     = local.admin_per_app_allow_traffic", allow)
+        self.assertIn("identity.email == ${jsonencode(local.browser_manager_owner)}", allow)
+
 
 if __name__ == "__main__":
     unittest.main(buffer=True)
