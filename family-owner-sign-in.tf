@@ -32,9 +32,11 @@ locals {
   family_owner_sign_in = {
     stage = {
       enabled = false
-      keys    = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
-      rule_on = false
-      attach  = false # true in the change that sets rule_on, and false again in the next
+      # How many hardware keys each sign-in has. The check and the daily look want exactly that. A stolen key: one less here until the new one is there.
+      how_many = { everyday = 1 }
+      keys     = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
+      rule_on  = false
+      attach   = false # true in the change that sets rule_on, and false again in the next
     }
   }
   # Who takes the roles of a restore. Empty: the administration machine, on staging alone.
@@ -55,6 +57,7 @@ module "family_owner_sign_in_stage" {
   management_account_id = data.aws_caller_identity.current.account_id
   roles                 = ["family-stage-recovery-operator", "family-stage-recovery-key-end", "family-stage-restore-person"]
   keys                  = each.value.keys
+  how_many              = each.value.how_many
   rule_on               = each.value.rule_on
   attach                = each.value.attach
   guardrails            = module.family_account.guardrails

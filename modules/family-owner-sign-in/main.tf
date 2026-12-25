@@ -90,8 +90,8 @@ resource "aws_organizations_policy_attachment" "rule" {
       error_message = "This account has ten rules already, and AWS takes no eleventh. Put two into one, or one on the unit above it."
     }
     precondition {
-      condition     = alltrue([for who, count in local.count : length(var.keys[who]) == count])
-      error_message = "Not before every sign-in has its hardware keys: two for the everyday one (one on staging), one for the spare. The rule refuses to register any."
+      condition     = alltrue([for who, how_many in var.how_many : length(var.keys[who]) == how_many])
+      error_message = "Not before every sign-in has as many hardware keys as how_many says: the rule refuses to register any."
     }
   }
 }

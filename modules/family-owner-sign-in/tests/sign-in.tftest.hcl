@@ -24,6 +24,7 @@ variables {
   admin_role_arn        = "arn:aws:iam::111122223333:role/ExampleBootstrapRole"
   roles                 = ["family-prod-recovery-operator", "family-prod-restore-person"]
   guardrails            = { target = "ou-example", name = "example-guardrails", content = "OnlyACertifiedHardwareKey NoCodeFromAnApp NorIsOneMade DenyAccessKeys" }
+  how_many              = { everyday = 2, spare = 1 }
   keys = {
     everyday = ["1111111111111111111111111111111111111111111111111111111111111111", "2222222222222222222222222222222222222222222222222222222222222222"]
     spare    = ["3333333333333333333333333333333333333333333333333333333333333333"]
@@ -84,10 +85,36 @@ run "no_key_for_both" {
   expect_failures = [var.keys]
 }
 
-run "production_has_a_spare_one" {
+run "the_spare_one_may_come_later" {
   command = plan
-  variables { keys = { everyday = [] } }
-  expect_failures = [var.keys]
+  variables {
+    keys     = { everyday = [] }
+    how_many = { everyday = 2 }
+  }
+  assert {
+    condition     = length(aws_iam_user.owner) == 1
+    error_message = "The everyday one alone."
+  }
+}
+
+run "a_stolen_key_does_not_keep_the_rule_off" {
+  command = plan
+  variables {
+    keys     = { everyday = ["1111111111111111111111111111111111111111111111111111111111111111"], spare = ["3333333333333333333333333333333333333333333333333333333333333333"] }
+    how_many = { everyday = 1, spare = 1 }
+    rule_on  = true
+    attach   = true
+  }
+  assert {
+    condition     = length(aws_organizations_policy_attachment.rule) == 1
+    error_message = "With the number written down the rule goes on."
+  }
+}
+
+run "never_a_sign_in_without_a_key" {
+  command = plan
+  variables { how_many = { everyday = 0, spare = 1 } }
+  expect_failures = [var.how_many]
 }
 
 run "no_other_role_is_theirs" {

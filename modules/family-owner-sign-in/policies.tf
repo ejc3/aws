@@ -5,9 +5,6 @@ locals {
   names     = { for who in keys(var.keys) : who => who == "everyday" ? local.prefix : "${local.prefix}-${who}" }
   user_arns = { for who, name in local.names : who => "arn:aws:iam::${var.account_id}:user/${name}" }
   role_arns = [for role in var.roles : "arn:aws:iam::${var.account_id}:role/${role}"]
-  # How many keys each has, no more and no fewer. On staging one, to try the way.
-  count = { for who in keys(var.keys) : who => who == "everyday" && var.name != "family-stage" ? 2 : 1 }
-
   # It chooses one of its roles, and does nothing else: not even its own password or keys, which the rule below keeps from everybody else too.
   user_policy = jsonencode({
     Version = "2012-10-17"
