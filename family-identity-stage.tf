@@ -40,7 +40,7 @@ locals {
   # behind the sign-in and its refusals are seen there. The owner agreed to it for staging only, each once it is tested, on 2026-12-23
   # and 2026-12-24. Production and any other address are a new question to the owner. An address that is not on the second list is refused.
   # Access matches a path and what is under it, so each is one of the app's own, with nothing beneath it.
-  # What Family's iPhone app calls (#1600): six to sign in, and three to start a household, read how it stands and get its keys.
+  # What Family's iPhone app calls (#1600): six to sign in, and three to start a household, turn Family on in it and get its keys.
   family_identity_stage_people_paths = [
     "v1/app/signin-code-ask",
     "v1/app/signin-code-use",

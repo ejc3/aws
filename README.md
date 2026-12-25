@@ -634,6 +634,8 @@ node scripts/family-identity-stage-key.mjs checks &&
 - **`review`** takes the address of staging's review account from `people/addresses` (`family_stage_smoke.review_email`, "Family web staging"), and makes a second one of the
   same mailbox, for a made-up household of two: the same with `+second` before the `@`, or `-second` where there is a `+` already. Whoever knows one of them can
   sign in with it, since its code is shown in the app, so the accounts behind both are a made-up household's and nobody's.
+  **Whoever knows such an address can sign in as that made-up account,** since its code is shown to whoever asks: they can start a household there and read what others made with it.
+  So nobody uses it for anything of their own.
   **If it says that the address isn't there:** somebody who knows it runs `scripts/family-review-address.sh` in the applied checkout. It asks for the address twice without
   showing it, leaves everything else in `people/addresses` as it is, and then runs `review` and `load` itself. Up to the moment the address is stored, whatever is wrong changes nothing; after it, running
   the script again goes on from there. Asked again, `review` makes nothing, and it fails where the service's container has another address than `people/addresses`.
