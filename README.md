@@ -865,7 +865,7 @@ notification path is confirmed. Keep public email sign-in gated until the
 delivery checks pass.
 
 After those infrastructure checks, the owner approves the W5 request and monitored contact, confirms
-that people ask for the codes they get, that notices go only to people with an account, and that SES
+that people ask for the codes they get, that notices go only to people who have an account or had one until then, and that SES
 handles bounces and complaints, and handles any SES review questions. The jumpbox submits the
 production-access request for `family-prod` in `us-west-1`. Use the approved
 contact, `TRANSACTIONAL` mail type and a page of the Family website that opens without a sign-in and says what Family is.
@@ -873,7 +873,8 @@ On 2026-12-25 the first page and `/about/` asked for one; [the support page](htt
 privacy page didn't.
 
 Use this description in the request or its follow-up. **Before it goes out, compare it with what Family sends that day** and with the privacy page's
-list of mails: all three say the same. The website and the privacy page stand under the domain that the owner chose, and both open without a sign-in.
+list of mails: all three say the same. Whoever asks the jumpbox to send it does that, and says so in the issue that asks,
+with a look at whether any mail invites somebody by then: the description says that none does. The website and the privacy page stand under the domain that the owner chose, and both open without a sign-in.
 
 > Family is an app for households: a shared calendar, chores and lists. It
 > sends an eight-digit code when a person asks to sign in, and when they
