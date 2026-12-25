@@ -2300,7 +2300,7 @@ Nobody can reach production yet. This is where the checks happen that need a run
 
 Every Sunday the newest dump is restored in the backup account, checked and thrown away. It has to have passed before anybody's household is there.
 
-- **Switch:** `family_weekly_restore_enabled` (#1581). The four steps are in "Family production's weekly test restore".
+- **Switch:** `family_weekly_restore_enabled` (#1581). The five steps are in "Family production's weekly test restore".
 - **Needs:** a dump younger than 30 hours with a household in it, and the image that made it, by its digest (dolphin-labs-hq/dolphin-labs#10546).
 - **Only the owner:** the yes.
 - **It works when** a run started by hand ends with exit code 0, and `family-backup-weekly-restore-overdue` is off within 6 hours after that. **Expect** that alarm
@@ -2664,6 +2664,9 @@ production's schedule was given at `family-backup/dump:current` here.
 
 - **What it may do:** read the copies in `us-west-1`, with their key. It writes to nothing but its log, and its network lets nothing in and only
   https out. The first container fetches the copy, the second tests it. ECS gives a role to the whole task, so the second has the same one.
+- **Which names it finds:** with `family_weekly_restore_names_only` only the store, the images and the log (`names.tf`). A program that would send the copy elsewhere finds no address
+  there, unless it already has a number instead of a name. A refused name stands in `/aws/route53resolver/family-weekly-restore` with `BLOCK`. A restore that stops for want of one
+  didn't pass, and is noticed like any other.
 - **What it says:** one line in `/ecs/family-weekly-restore`, with counts and the kind of fault, never anything from a row.
 - **The alarm** `family-backup-weekly-restore-overdue` fires after 8 days without a pass, so a day after a week that failed. A pass is a
   task that ran as the schedule starts it, and whose program ended by itself with exit code 0.
@@ -2688,6 +2691,7 @@ production's schedule was given at `family-backup/dump:current` here.
    aws ecs run-task --region us-west-1 --cli-input-json file://start.json
    ```
    The alarm ends within 6 hours of the first pass. After a week that was missed it can take 18.
+5. Set `family_weekly_restore_names_only = true`, apply, and do step 4 once more. **Before anybody's household is there.** If it stops, the log of names says which one is missing.
 
 **For a real restore** there is another role, `family-backup-restore-reader`: it reads the copies in both Regions and nothing else, and only the
 administration instances can take it, for an hour at a time. Both of them are in `us-west-1`. It comes with the store for the copies, and the weekly task can't use it.

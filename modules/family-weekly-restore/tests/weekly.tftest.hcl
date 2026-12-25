@@ -223,3 +223,33 @@ run "never_by_a_tag_and_never_both_ways" {
   }
   expect_failures = [var.program]
 }
+
+run "it_finds_only_the_names_it_needs_once_that_is_on" {
+  command = apply
+  variables { names_only = true }
+  assert {
+    condition = aws_route53_resolver_firewall_domain_list.names["needed"].domains == toset([
+      "example-copies.s3.us-west-1.amazonaws.com.", "api.ecr.us-west-1.amazonaws.com.", "444455556666.dkr.ecr.us-west-1.amazonaws.com.",
+      "prod-us-west-1-starport-layer-bucket.s3.us-west-1.amazonaws.com.", "logs.us-west-1.amazonaws.com.", "public.ecr.aws.", "d5l0dvt14r5h8.cloudfront.net.",
+    ]) && aws_route53_resolver_firewall_domain_list.names["all"].domains == toset(["*."])
+    error_message = "The copies, the images and the log. No name with a star but the one that refuses."
+  }
+  assert {
+    condition = (
+      aws_route53_resolver_firewall_rule.needed[0].action == "ALLOW" && aws_route53_resolver_firewall_rule.all[0].action == "BLOCK" &&
+      aws_route53_resolver_firewall_rule.needed[0].priority < aws_route53_resolver_firewall_rule.all[0].priority &&
+      aws_route53_resolver_firewall_config.names[0].firewall_fail_open == "DISABLED" &&
+      aws_route53_resolver_firewall_rule_group_association.names[0].vpc_id == aws_vpc.this.id &&
+      aws_route53_resolver_query_log_config_association.names[0].resource_id == aws_vpc.this.id
+    )
+    error_message = "Everything else is refused, also when the check fails, and what was asked for is written down."
+  }
+}
+
+run "the_names_have_a_switch_of_their_own" {
+  command = plan
+  assert {
+    condition     = length(aws_route53_resolver_firewall_rule_group_association.names) == 0 && length(aws_route53_resolver_query_log_config.names) == 0
+    error_message = "Off until one restore has passed without it."
+  }
+}
