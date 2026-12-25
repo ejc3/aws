@@ -2127,8 +2127,8 @@ soon as step 3 is checked.
   environments, the role taken from `main` and refused elsewhere, a clean run of the snapshot check, the reserved slot, and
   `{"action":"barrier"}`. Try each refusal beside the same call from `main` succeeding, or it proves nothing. The snapshot hold needs a
   database and waits for step 13, and the rollback needs a release and waits for step 14.
-- **What it starts:** nothing. The repository variable `FAMILY_PROD_API_RELEASES` in dolphin-labs is made with the roles and says `off`. **Releases begin as a step of their own.** Before it, two things have to have been seen: the check after a
-  release has signed in once (dolphin-labs-hq/dolphin-labs#7638), and going back has been tried once. Then: `gh variable set FAMILY_PROD_API_RELEASES --body on --repo dolphin-labs-hq/dolphin-labs`. From then on each staging release tries a production run, which ends "skipped" for as long as
+- **What it starts:** nothing. The repository variable `FAMILY_PROD_API_RELEASES` in dolphin-labs is made with the roles and says `off`. **Releases begin as a step of their own.** Before it, the check after a release has to have signed in
+  once (dolphin-labs-hq/dolphin-labs#7638). After it, while only made-up people are there: two releases, then going back tried once, and only then the first real household. The command: `gh variable set FAMILY_PROD_API_RELEASES --body on --repo dolphin-labs-hq/dolphin-labs`. From then on each staging release tries a production run, which ends "skipped" for as long as
   production is stopped (#7639, #10420).
 - **Only the owner:** the yes to the roles, and the yes to the beginning. After that, releases go out without one.
 - **Back:** leave the switch on, because its two tables refuse to be deleted. **To stop releases, the same command with `--body off`.** Going back to an earlier release works with it off
