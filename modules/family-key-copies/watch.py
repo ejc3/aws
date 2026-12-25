@@ -85,15 +85,17 @@ def newest_sets(objects, at):
 
 
 def named_sets(ssm, record, now):
-    """The sets that somebody opened, by the record of it: the last of each generation, and for a day after it changed the one before."""
+    """The sets that somebody opened, by the record of it: at most one of each generation, and for a day those that a newer one took the place of."""
     try:
         said = json.loads(ssm.get_parameter(Name=record)["Parameter"]["Value"])
-        made = when(said["at"])
-        if said["v"] != 1 or made > now + timedelta(minutes=1):
+        if said["v"] != 1 or due_time(re.sub("[-:]", "", said["at"])) > now + timedelta(minutes=1):
             return []
-        return [name for name in (*said["sets"].values(), *(said["before"].values() if now - made <= LET_GO else [])) if isinstance(name, str)]
+        named = [name for generation, name in said["sets"].items() if is_known(name) and name.split("/")[1:3] == [generation, "set"]]
+        return named + [name for name, at in said["before"] if is_known(name) and timedelta(0) <= now - due_time(re.sub("[-:]", "", at)) <= LET_GO]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
     except Exception as error:
-        if isinstance(error, (ValueError, KeyError, TypeError, AttributeError)) or getattr(error, "response", {}).get("Error", {}).get("Code") == "ParameterNotFound":
+        if getattr(error, "response", {}).get("Error", {}).get("Code") == "ParameterNotFound":
             return []
         raise CannotTell(f"which set was opened last could not be read ({type(error).__name__})")
 

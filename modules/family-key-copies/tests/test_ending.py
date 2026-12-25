@@ -479,8 +479,11 @@ class Record:
         return {"Parameter": {"Value": self.said if isinstance(self.said, str) else json.dumps(self.said)}}
 
     def opened(self, name, at):
-        before = self.said["sets"] if isinstance(self.said, dict) else {}
-        self.said = {"v": 1, "at": f"{at:%Y-%m-%dT%H:%M:%SZ}", "sets": {**before, name.split("/")[1]: name}, "before": before}
+        """As scripts/family-recovery-key-say.py writes it."""
+        said, stamp = self.said if isinstance(self.said, dict) else {"sets": {}, "before": []}, f"{at:%Y-%m-%dT%H:%M:%SZ}"
+        generation = name.split("/")[1]
+        gone = [[said["sets"][generation], stamp]] if said["sets"].get(generation, name) != name else []
+        self.said = {"v": 1, "at": stamp, "sets": {**said["sets"], generation: name}, "restores": {}, "before": said["before"] + gone}
 
 
 def manifests(bucket):
@@ -528,7 +531,7 @@ class OpenedTests(unittest.TestCase):
         plain = store()
         run(plain)
         old = next(name for name in manifests(store()) if f"{1000 - 150:012}-" in name)
-        good = {"v": 1, "at": "2026-12-30T11:00:00Z", "sets": {G1: old}, "before": {}}
+        good = {"v": 1, "at": "2026-12-30T11:00:00Z", "sets": {G1: old}, "restores": {G1: "r_1"}, "before": []}
         b = store()
         self.purged(b, Record(good))
         self.assertGreater(len(b.names()), len(plain.names()))  # it is a good one that keeps it
@@ -541,6 +544,9 @@ class OpenedTests(unittest.TestCase):
                 self.purged(b, Record(wrong))
                 self.assertEqual(b.names(), plain.names())
                 self.assertEqual(self.overdue(b, Record(wrong)), 0)
+                # and the watcher, with its own code, believes no more than the purge
+                there_too = [name for name in watch.named_sets(Record(wrong), OPENED, b.now) if name != there]
+                self.assertEqual(there_too, [])
 
     def test_none_stays_past_twenty_days_whatever_the_record_says(self):
         for said in ("good", "unreadable"):
@@ -560,6 +566,20 @@ class OpenedTests(unittest.TestCase):
                     self.purged(b, record)
                 there = bool(first & set(b.objects))
                 self.assertEqual(there, quarter <= 4 * 20, (said, quarter / 4))
+
+    def test_two_newer_openings_within_the_hour_alarm_nobody(self):
+        b, record = Bucket(), Record()
+        for day in (14, 13, 2, 1):
+            b.whole_set(1000 - day * 10, 1005 - day * 10, days(day))
+        record.opened(manifests(b)[0], b.now - days(13))
+        self.purged(b, record)
+        self.assertEqual(len(manifests(b)), 3)  # the opened one and the two young ones
+        for name in manifests(b)[-2:]:
+            record.opened(name, b.now)
+            b.now += hours(1)
+        self.assertEqual(self.overdue(b, record), 0)  # the purge has a day for them
+        b.now += days(1) + hours(1)
+        self.assertGreater(self.overdue(b, record), 0)
 
     def test_the_watcher_counts_one_that_should_have_gone_after_twenty_days(self):
         for age, count in ((days(21), 0), (days(21) + hours(1), 4)):  # nobody purges here, and a purge has a day
@@ -623,9 +643,9 @@ class OpenedTests(unittest.TestCase):
     def test_what_the_script_writes_is_what_they_read(self):
         root = Path(__file__).resolve().parents[3]
         said = (root / "scripts/family-recovery-key-say.py").read_text()
-        self.assertIn('json.dumps({"v": 1, "at": written(now), "sets": {**before, generation: manifest}, "before": before})', said)
-        self.assertIn('place, generation = f"/family/{name}-recovery/opened-set"', said)
-        self.assertIn('opened_name  = "/family/${var.name}-recovery/opened-set"', re.sub(r"opened_name +=", "opened_name  =", (root / "modules/family-key-copies/policies.tf").read_text()))
+        self.assertIn('json.dumps({"v": 1, "at": written(now), "sets": {g: one for g, (one, _) in held.items()}, "restores": {g: restore for g, (_, restore) in held.items()}, "before": gone})', said)
+        self.assertIn('"set": f"/family/{name}-recovery/opened-set"', said)
+        self.assertRegex((root / "modules/family-key-copies/policies.tf").read_text(), r'opened_name\s+= "/family/\$\{var\.name\}-recovery/opened-set"')
 
 
 if __name__ == "__main__":

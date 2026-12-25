@@ -24,6 +24,9 @@ RULES = {"family-stage-recovery-key-guard": '{"Statement": [1]}', "family-stage-
 KEY = {**json.loads(lambdas.GIVEN), "account": "111122223333", "admin_role": "arn:aws:iam::111122223333:role/example", "rules": RULES}
 ALL = {**RULES, **KEY["restores"]["rules"]}
 PLACES = say.places("family-stage")
+APPROVAL = "0123456789abcdef" * 2
+SET = lambda first, g="g000001": f"copies/{g}/set/{first:012}-{first + 5:012}-{'a' * 32}"
+HOUR_LATER = NOW + timedelta(hours=1)
 LATER = NOW + timedelta(minutes=5)  # when an approved session began
 BY_A_RULE = lambdas.Failed("AccessDeniedException")
 BY_A_RULE.args = ("with an explicit deny in a service control policy",)
@@ -37,6 +40,7 @@ class Aws:
     def __init__(self):
         self.said, self.on, self.wrong, self.refusal, self.events, self.broken, self.entries = {}, dict(ALL), {}, BY_A_RULE, [], None, {"entries": 0}
         self.order, self.starts, self.runs, self.settings = [], BY_A_RULE_OF_IAM, BY_A_RULE, [{"name": "containerInsights", "value": "enabled"}]
+        self.objects, self.sets, self.broken_s3 = {}, set(), None
 
     # organizations
     def list_policies_for_target(self, TargetId, Filter, NextToken=None):
@@ -75,6 +79,28 @@ class Aws:
         if self.runs:
             raise self.runs
 
+    # the bucket of the runs' records and the one of the copies
+    def get_object(self, Bucket, Key):
+        assert Bucket == "family-stage-restore-records-111122223333"
+        if self.broken_s3 or Key not in self.objects:
+            raise self.broken_s3 or lambdas.Failed("NoSuchKey")
+        return {"Body": io.BytesIO(self.objects[Key].encode())}
+
+    def list_object_versions(self, Bucket, Prefix):
+        assert Bucket == "family-stage-key-copies-111122223333"
+        return {"Versions": [{"Key": one} for one in sorted(self.sets) if one.startswith(Prefix)], "DeleteMarkers": [{"Key": Prefix}]}
+
+    def read_whole(self, run, name, aws_too=True, /, **changed):
+        """A run that opened this set whole, as the restore's program writes it down, and AWS's record of it."""
+        self.sets.add(name)
+        self.objects[f"restore-reports/{run}/opening"] = json.dumps({"v": 1, "restore": run, "purpose": "trial", "approval": APPROVAL, "atMs": 1, "commit": "0" * 40, "opened": "whole", "set": name,
+                                                                         "passedOver": 0, "why": [], **changed})
+        if aws_too:
+            self.opened(NOW + timedelta(minutes=30))
+
+    def kept(self):
+        return json.loads(self.said[PLACES["set"]])
+
     def ecs(self, given):
         found = {"clusterName": "family-stage-restores", **({} if self.settings is None else {"settings": self.settings})}
         return types.SimpleNamespace(update_cluster_settings=self.update_cluster_settings, describe_clusters=lambda clusters, include: {"clusters": [found] if (clusters, include) == (["family-stage-restores"], ["SETTINGS"]) else []},
@@ -86,7 +112,7 @@ class Aws:
 
     def opened(self, at, **changed):
         record = {"eventTime": say.written(at), "resources": [{"ARN": KEY["arn"]}], "userIdentity": {"sessionContext": {
-            "sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/family-stage-key-copies-restore"}, "sourceIdentity": "approval-0123", "attributes": {"creationDate": say.written(LATER)}}}}
+            "sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/family-stage-key-copies-restore"}, "sourceIdentity": f"approval-{APPROVAL}", "attributes": {"creationDate": say.written(LATER)}}}}
         self.events.append({**record, **changed})
 
     def functions(self, changed=None):
@@ -104,7 +130,7 @@ class Aws:
         return {"Payload": io.BytesIO(json.dumps(self.entries).encode()), **({"FunctionError": "Unhandled"} if self.broken else {})}
 
     def run(self, *arguments, text=None, now=NOW, functions=None, beside=None):
-        clients = {"organizations": self, "ssm": self, "logs": self, "cloudtrail": self, "lambda": self.functions(functions), "iam": self.iam(beside or lambdas.beside()), "kms": beside or lambdas.beside(), "sns": beside or lambdas.beside(), "events": beside or lambdas.beside(), "ecs": self.ecs(beside or lambdas.beside()), "batch": beside or lambdas.beside()}
+        clients = {"organizations": self, "ssm": self, "logs": self, "cloudtrail": self, "s3": self, "lambda": self.functions(functions), "iam": self.iam(beside or lambdas.beside()), "kms": beside or lambdas.beside(), "sns": beside or lambdas.beside(), "events": beside or lambdas.beside(), "ecs": self.ecs(beside or lambdas.beside()), "batch": beside or lambdas.beside()}
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
             code = say.main(["family-stage", *arguments], text or json.dumps({"stage": KEY}), lambda key: clients, lambda: now)
         return code, out.getvalue()
@@ -203,67 +229,115 @@ class SayTests(unittest.TestCase):
 
     def test_an_opened_copy_is_said_by_awss_record_after_the_rules(self):
         self.aws.run("rules", "on")
+        self.aws.read_whole("r_1", SET(10), False)
         self.aws.opened(NOW + timedelta(minutes=30))
         self.aws.opened(NOW + timedelta(minutes=10))
-        self.assertEqual(self.aws.run("opened", "#1234", now=NOW + timedelta(hours=1))[0], 0)
+        self.assertEqual(self.aws.run("opened", "#1234", "r_1", now=NOW + timedelta(hours=1))[0], 0)
         self.assertEqual(self.aws.read("opened"), {"v": 1, "environment": "stage", "account": "111122223333", "key": KEY["arn"], "opened": "2027-01-05T12:30:00Z",
                                                    "opened_in": "ejc3/aws#1234", "rules_since": "2027-01-05T12:00:00Z", "written_at": "2027-01-05T13:00:00Z"})
 
-    def test_the_set_that_was_opened_is_named_for_what_deletes_the_copies(self):
-        place = "/family/family-stage-recovery/opened-set"
-        manifest = lambda first, g="g000001": f"copies/{g}/set/{first:012}-{first + 5:012}-{'a' * 32}"
+    def test_the_set_that_was_opened_whole_is_kept_until_a_newer_one_was(self):
         self.aws.run("rules", "on")
-        self.aws.opened(NOW + timedelta(minutes=30))
-        later = NOW + timedelta(hours=1)
-        self.assertIn("none is kept longer", self.aws.run("opened", "#1234", now=later)[1])
-        self.assertNotIn(place, self.aws.said)
-        kept = {}
-        for name, before in ((manifest(10), {}), (manifest(20), {"g000001": manifest(10)}), (manifest(5, "g000002"), {"g000001": manifest(20)})):
-            code, said = self.aws.run("opened", "#1234", name, now=later)
+        for restore, name, before in (("r_1", SET(10), []), ("r_2", SET(20), [[SET(10), "2027-01-05T13:00:00Z"]]), ("r_3", SET(5, "g000002"), [[SET(10), "2027-01-05T13:00:00Z"]])):
+            self.aws.read_whole(restore, name)
+            code, said = self.aws.run("opened", "#1234", restore, now=HOUR_LATER)
             self.assertEqual(code, 0, said)
-            kept[name.split("/")[1]] = name
-            self.assertEqual(json.loads(self.aws.said[place]), {"v": 1, "at": "2027-01-05T13:00:00Z", "sets": kept, "before": before})
-        for older in (manifest(20), manifest(10)):  # said twice, or late
-            was = self.aws.said[place]
-            self.assertIn("as new or newer", self.aws.run("opened", "#1234", older, now=later)[1])
-            self.assertEqual(self.aws.said[place], was)
-        for odd in ("x", "[]", '{"sets": 5}', '{"sets": {"g000001": "x"}}', '{"sets": {"g000002": "%s"}}' % manifest(99)):  # one that doesn't read is made anew
-            self.aws.said[place] = odd
-            self.assertEqual(self.aws.run("opened", "#1234", manifest(30), now=later)[0], 0)
-            self.assertEqual(json.loads(self.aws.said[place])["sets"], {"g000001": manifest(30)}, odd)
-        self.assertEqual(json.loads(self.aws.said[PLACES["opened"]])["opened"], "2027-01-05T12:30:00Z")
-        # nothing is named without AWS's record of an opening, nor for a question that doesn't read
+            self.assertIn(f"The set {name} is kept", said)
+            self.assertEqual(self.aws.kept()["before"], before)
+        self.assertEqual((self.aws.kept()["sets"], self.aws.kept()["restores"]), ({"g000001": SET(20), "g000002": SET(5, "g000002")}, {"g000001": "r_2", "g000002": "r_3"}))
+        was = self.aws.kept()["sets"]
+        self.assertIn("as new or newer", self.aws.run("opened", "#1234", "r_1", now=HOUR_LATER)[1])  # said late
+        self.assertEqual(self.aws.kept()["sets"], was)
+
+    def test_a_wrong_name_in_the_record_never_wins_over_a_real_opening(self):
+        self.aws.run("rules", "on")
+        self.aws.read_whole("r_1", SET(10))
+        high = f"copies/g000001/set/{'9' * 12}-{'9' * 12}-{'b' * 32}"
+        good = {"v": 1, "at": "2027-01-05T12:30:00Z", "before": []}
+        self.aws.objects["restore-reports/x_1/opening"] = json.dumps({**json.loads(self.aws.objects["restore-reports/r_1/opening"]), "restore": "x_1", "set": high})
+        self.aws.objects["restore-reports/x_2/opening"] = json.dumps({**json.loads(self.aws.objects["restore-reports/r_1/opening"]), "restore": "x_2", "set": SET(50), "approval": "9" * 32})
+        self.aws.sets |= {SET(50), SET(60)}
+        for text in (json.dumps({**good, "sets": {"g000001": high}, "restores": {"g000001": "r_1"}}),  # no such set, and no run that says so
+                     json.dumps({**good, "sets": {"g000001": high}, "restores": {"g000001": "x_1"}}),  # a run that says so, and no such set
+                     json.dumps({**good, "sets": {"g000001": SET(60)}, "restores": {"g000001": "r_1"}}),  # it is there, and the run opened another
+                     json.dumps({**good, "sets": {"g000001": SET(60)}, "restores": {"g000001": "never"}}), json.dumps({**good, "sets": {"g000001": SET(50)}, "restores": {"g000001": "x_2"}}),  # AWS has no record of its session
+                     json.dumps({**good, "sets": {"g000001": SET(60)}}), json.dumps({**good, "sets": {"g000002": SET(60)}, "restores": {"g000002": "r_1"}}), "x", "[]", "{}", '{"sets": 5}', "null"):
+            with self.subTest(record=text):
+                self.aws.said[PLACES["set"]] = text
+                code, said = self.aws.run("opened", "#1234", "r_1", now=HOUR_LATER)
+                self.assertEqual(code, 0, said)
+                self.assertEqual(self.aws.kept()["sets"], {"g000001": SET(10)})
+                # the rules going on again clears it as well, and keeps what was really opened
+                self.aws.said[PLACES["set"]] = text
+                self.assertEqual(self.aws.run("rules", "on", now=HOUR_LATER)[0], 0)
+                self.assertEqual(self.aws.kept()["sets"], {})
+                self.aws.run("rules", "on")
+
+    def test_when_the_rules_go_on_again_what_was_really_opened_stays_kept(self):
+        self.aws.run("rules", "on")
+        self.aws.read_whole("r_1", SET(10))
+        self.aws.run("opened", "#1234", "r_1", now=HOUR_LATER)
+        self.assertEqual(self.aws.run("rules", "on", now=NOW + timedelta(days=12))[0], 0)
+        self.assertEqual(self.aws.kept()["sets"], {"g000001": SET(10)})
+        self.aws.sets.clear()  # it has ended meanwhile
+        self.assertEqual(self.aws.run("rules", "on", now=NOW + timedelta(days=13))[0], 0)
+        self.assertEqual(self.aws.kept()["sets"], {})
+        self.aws.broken_s3 = lambdas.Failed("SlowDown")  # not known is not none
+        self.aws.said[PLACES["set"]] = json.dumps({"v": 1, "at": "2027-01-05T13:00:00Z", "sets": {"g000001": SET(10)}, "restores": {"g000001": "r_1"}, "before": []})
+        self.unsaid("SlowDown", "rules", "on")
+        self.assertEqual(self.aws.kept()["sets"], {"g000001": SET(10)})
+
+    def test_a_reading_that_was_not_whole_counts_for_nothing(self):
+        for changed, words in (({"opened": "older", "passedOver": 1, "why": ["wrong-hash"], "set": None}, "doesn't count: older (wrong-hash)"), ({"opened": "keys-missing"}, "doesn't count: keys-missing"),
+                               ({"opened": "none", "why": ["does-not-open", "part-missing"]}, "doesn't count: none (does-not-open, part-missing)"), ({"opened": "older", "why": ["entry-does-not-open", "example-secret"]}, "older (entry-does-not-open)"),
+                               ({"purpose": "practice"}, "it was practice"), ({"opened": "fine"}, "doesn't read"), ({"v": 2}, "doesn't read"), ({"restore": "r_2"}, "doesn't read"), ({"approval": None}, "doesn't read"),
+                               ({"approval": "x"}, "doesn't read"), ({"passedOver": 1}, "doesn't read"), ({"why": ["wrong-hash"]}, "doesn't read"), ({"set": "copies/x"}, "doesn't read"), ({"set": None}, "doesn't read")):
+            with self.subTest(changed=changed):
+                self.setUp()
+                self.aws.run("rules", "on")
+                self.aws.read_whole("r_1", SET(10), **changed)
+                code, said = self.aws.run("opened", "#1234", "r_1", now=HOUR_LATER)
+                self.assertEqual(code, 1)
+                self.assertIn(words, said)
+                self.assertNotIn("example-secret", said)
+                self.assertEqual(self.aws.read("opened"), {"v": 1, "being": "looked at"})
+                self.assertEqual(self.aws.kept()["sets"], {})
         self.setUp()
         self.aws.run("rules", "on")
-        self.unsaid("no record that a session from after", "opened", "#1234", manifest(10), which="opened", now=later)
-        self.assertNotIn(place, self.aws.said)
-        for arguments in (("opened", "#1234", "copies/x"), ("opened", "#1234", manifest(10) + "x"), ("rules", "on", manifest(10)), ("opened", "#1234", manifest(10), "x")):
+        self.unsaid("NoSuchKey", "opened", "#1234", "r_9", which="opened", now=HOUR_LATER)  # no such run
+        self.aws.read_whole("r_1", SET(10))
+        self.aws.sets.clear()
+        self.unsaid("isn't among the copies", "opened", "#1234", "r_1", which="opened", now=HOUR_LATER)
+        self.assertEqual(self.aws.kept()["sets"], {})
+        for arguments in (("opened", "#1234"), ("opened", "#1234", "a b"), ("opened", "#1234", "../x"), ("rules", "on", "r_1"), ("opened", "#1234", "r_1", "x")):
             self.assertEqual(self.aws.run(*arguments)[0], 2, arguments)
 
     def test_what_is_no_opening_under_the_rules_is_not_said(self):
-        later, stranger = NOW + timedelta(minutes=30), {"sessionContext": {"sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/other"}, "sourceIdentity": "approval-0123", "attributes": {"creationDate": say.written(LATER)}}}
+        later, stranger = NOW + timedelta(minutes=30), {"sessionContext": {"sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/other"}, "sourceIdentity": f"approval-{APPROVAL}", "attributes": {"creationDate": say.written(LATER)}}}
         ours = {"sessionIssuer": {"arn": "arn:aws:iam::111122223333:role/family-stage-key-copies-restore"}}
+        another = {"sessionContext": {**ours, "sourceIdentity": "approval-" + "9" * 32, "attributes": {"creationDate": say.written(LATER)}}}
         nameless = {"sessionContext": {**ours, "attributes": {"creationDate": say.written(LATER)}}}
         # handed out while the rules were off, or nobody knows when: it doesn't show that anybody gets one under them
-        older, undated = ({"sessionContext": {**ours, "sourceIdentity": "approval-0123", **more}} for more in ({"attributes": {"creationDate": say.written(NOW - timedelta(minutes=1))}}, {}))
+        older, undated = ({"sessionContext": {**ours, "sourceIdentity": f"approval-{APPROVAL}", **more}} for more in ({"attributes": {"creationDate": say.written(NOW - timedelta(minutes=1))}}, {}))
         for at, changed in ((NOW - timedelta(minutes=1), {}), (NOW, {}), (later, {"errorCode": "AccessDenied"}), (later, {"resources": [{"ARN": KEY["arn"][:-1] + "0"}]}), (later, {"userIdentity": stranger}),
-                            (later, {"userIdentity": nameless}), (later, {"userIdentity": older}), (later, {"userIdentity": undated}), (NOW + timedelta(hours=2), {})):
+                            (later, {"userIdentity": nameless}), (later, {"userIdentity": another}), (later, {"userIdentity": older}), (later, {"userIdentity": undated}), (NOW + timedelta(hours=2), {})):
             self.setUp()
             self.aws.run("rules", "on")
+            self.aws.read_whole("r_1", SET(10), False)
             self.aws.opened(at, **changed)
-            self.unsaid("no record that a session from after", "opened", "#1234", which="opened", now=NOW + timedelta(hours=1))
+            self.unsaid("no record that this run's session, from after", "opened", "#1234", "r_1", which="opened", now=NOW + timedelta(hours=1))
         self.setUp()
         self.aws.opened(later)
-        self.unsaid("is missing", "opened", "#1234", which="opened")
+        self.unsaid("is missing", "opened", "#1234", "r_1", which="opened")
         self.aws.on = {}
         self.aws.run("rules", "off")
-        self.unsaid("the rules are off", "opened", "#1234", which="opened")
+        self.unsaid("the rules are off", "opened", "#1234", "r_1", which="opened")
 
     def test_the_rules_are_looked_at_again_before_an_opening_is_said(self):
         self.aws.run("rules", "on")
         self.aws.opened(NOW + timedelta(minutes=30))
         self.aws.on = {}
-        self.unsaid("not on the account", "opened", "#1234", which="opened", now=NOW + timedelta(hours=1))
+        self.unsaid("not on the account", "opened", "#1234", "r_1", which="opened", now=NOW + timedelta(hours=1))
 
     def test_nothing_is_touched_for_a_question_it_does_not_understand(self):
         for arguments, text in ((("rules",), None), (("rules", "maybe"), None), (("opened", "later"), None), (("rules", "on"), "{}"), (("rules", "on"), '{"stage": null}'), (("rules", "on"), "x"),

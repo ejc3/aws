@@ -246,7 +246,7 @@ new copies among them, by a reviewed apply.
 It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
 
 Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days. Two sets it keeps longer, up to 20 days: the last
-whole one when no new one arrives, and the last one that somebody has opened, until a newer one was ("Family recovery key", step 7). If it can't read which that is, it ends
+whole one when no new one arrives, and the last one that was opened, until a newer one was ("Family recovery key", step 7). If it can't read which that is, it ends
 nothing younger than 20 days and fails, which is an alarm. The watcher, every hour, looks with other code and another role
 whether that happens, and compares its own listing with S3's inventory. Their alarms go to the staging account's
 `family-alerts` topic (`family-staging-alerts.tf`), so `family_staging_alerts_enabled` has to be on first.
@@ -371,15 +371,17 @@ which reads staging's records from the moment this is on and tells the owner of 
    rules: the same request allowed where it should be and refused where it shouldn't, and the message that followed. KEY-COPIES.md, "Each refusal is
    proved", has the list. For the key's end, use a key made for the test, never this one.
 5. Give the service the `family_recovery_key` output (the key's ARN and its public half), by a pull request in dolphin-labs. Only now does it seal copies to it.
-6. Open one of those, a made-up household's, in the same way, and say it: `… family-recovery-key-say.py family-stage opened '#1234'`, with the pull request that
-   has the run's results.
-   Stop the restore's task first: the check above runs again here, and AWS's record stays. The script finds AWS's own record that the key opened something in such a session; that it was the service's copy is in the
-   results. Until that is said, the identity service's release lets nobody but listed accounts sign in.
-7. **From then on, open a copy every week,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days. After
-   8 days without an opening that was said, the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. If saying it fails, say it again soon: until it's
-   said, the release's statement is gone too. The 8 days begin anew when the rules go on again, so after a lift open a copy soon.
-   **With the name of the set,** `… opened '#1234' copies/g000001/set/<name>`, the newest one that was opened whole by the run's results, that set is kept until a newer one was opened,
-   for at most 20 days. So when an opening fails, there are about 12 days to repair it, and not 3.
+6. Open one of those, a made-up household's, in the same way, and say it: `… family-recovery-key-say.py family-stage opened '#1234' <the restore's id>`, with the pull request that
+   says that it was the service's copy. Stop the restore's task first: the check above runs again here. The script goes by what the run wrote down itself, once and locked,
+   and by AWS's own record of that one approved session. **It counts only if the newest set was opened whole:** not if an older one was taken, a key was missing or nothing
+   opened. Until that is said, the identity service's release lets nobody but listed accounts sign in.
+7. **From then on, open a copy every week,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days.
+   - **Each opening needs a restore's id of its own.** What a run wrote down can't be written over, so one that broke off needs a new id as well.
+   - **After 8 days without an opening that was said,** the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. The 8 days begin anew when the
+     rules go on again, so after a lift open a copy soon.
+   - **The set that was opened is kept** until a newer one was opened, for 20 days, and nothing of it past 22. So when an opening fails, there are more than 10 days to repair it, not about 3. When the rules
+     go on again, the script looks at that record anew, since others could write it meanwhile: a set stays named only if the run and AWS say that it was opened, and if it's there.
+   - If saying it fails, say it again soon: until it's said, the release's statement is gone too.
 
 An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through
 `family-<env>-recovery-phone`. A code that comes after its 15 minutes isn't shown there. Try both ways, and how long each takes, in step 2. **The code counts, and
