@@ -609,10 +609,13 @@ class Hold(unittest.TestCase):
                 says.append(f"{env}: the rules are off and nothing says for which reviewed change")
             if key["rules_on"] and key["lifted"]:
                 says.append(f"{env}: the rules are on and off at once")
-        # Accepting and approving are still a machine's role to do, the one that applies as well. Staging may be built and practised with that;
-        # production waits until the owner's own sign-in is what calls the function (README).
-        by_a_machine = "ec2:SourceInstanceARN" in (root / "modules/family-recovery-key/policies.tf").read_text()
-        says += [f"{env}: not before the owner's own sign-in approves" for env, key in settings.items() if env != "stage" and by_a_machine and key.get("enabled")]
+        # Staging may be built and practised while a machine's role accepts and approves. Everywhere else only the owner's own sign-in does (README): the module refuses
+        # an environment without one, and the call hands over that environment's own.
+        people = re.search(r'^variable "people" \{\n.*?^\}', code(root / "modules/family-recovery-key/variables.tf"), re.M | re.S)
+        refuses = people and 'condition     = var.name == "family-stage" || length(var.people) > 0\n' in people[0]
+        for env in settings:
+            given = re.search(r'^module "family_recovery_key_%s" \{\n.*?^  people\s+= local\.family_owner_people\.%s$.*?^\}' % (env, env), text, re.M | re.S)
+            says += [] if env == "stage" or (refuses and given) else [f"{env}: not before the owner's own sign-in approves"]
         if any(key.get("enabled") or key.get("rules_on") or key.get("practised") for key in settings.values()):
             says += cls.missing(root)
         return says
@@ -691,10 +694,18 @@ class Hold(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="family-recovery-key-hold-") as tmp:
             root = self.copy(tmp)
             self.with_all_proofs(root)
-            file = root / "family-recovery-key.tf"
-            text = (ROOT / "family-recovery-key.tf").read_text().replace("stage", "prod")
-            file.write_text(re.sub(r"^(      enabled\s+= )false", r"\1true", text, flags=re.M))
-            self.assertEqual(self.problems(root), ["prod: not before the owner's own sign-in approves"])
+            file, variables = root / "family-recovery-key.tf", root / "modules/family-recovery-key/variables.tf"
+            text, module = re.sub(r"^(      enabled\s+= )false", r"\1true", file.read_text(), flags=re.M), variables.read_text()
+            file.write_text(text)
+            self.assertEqual(self.problems(root), [])
+            says = ["prod: not before the owner's own sign-in approves"]
+            for worse in ("local.family_owner_people.stage", "[]", "local.family_owner_people.prod != [] ? local.family_owner_people.prod : []"):
+                file.write_text(text.replace("= local.family_owner_people.prod\n", f"= {worse}\n"))
+                self.assertEqual(self.problems(root), says, worse)
+            file.write_text(text)
+            for worse in (module.replace('var.name == "family-stage" || length(var.people) > 0', "true"), module.replace('    condition     = var.name == "family-stage" ||', '    # condition     = var.name == "family-stage" ||')):
+                variables.write_text(worse)
+                self.assertEqual(self.problems(root), says)
 
     def test_each_proof_that_is_missing_holds_it(self):
         with tempfile.TemporaryDirectory(prefix="family-recovery-key-hold-") as tmp:
@@ -730,8 +741,8 @@ class Hold(unittest.TestCase):
             now = (root / "family-recovery-key.tf").read_text()
             for was, then in (("if local.family_recovery_key.stage.enabled }", "}"), ("rules_on          = local.family_recovery_key.stage.rules_on", "rules_on          = true"), (", terraform_data.family_recovery_key_gate]", "]"),
                               ("enabled   = false", "enabled   = var.example"), ("enabled   = false", 'enabled   = "false"'), ("practised         = local.family_recovery_key.stage.practised != null", "practised         = true")):
-                self.assertEqual(now.count(was), 1, was)
-                (root / "family-recovery-key.tf").write_text(now.replace(was, then))
+                self.assertGreaterEqual(now.count(was), 1, was)
+                (root / "family-recovery-key.tf").write_text(now.replace(was, then, 1))
                 self.assertNotEqual(self.problems(root), [], then)
             (root / "family-recovery-key.tf").write_text(now)
             for name, text in (("a.tf", 'module "family-recovery-key-prod" {\n  source = "./modules/family-recovery-key" # another\n}\n'), ("a.tf", 'module "a" {\n  source = "./modules/family-recovery-key/"\n}\n'),
@@ -753,6 +764,8 @@ class Hold(unittest.TestCase):
             rules = dict(enabled=True, rules_on=True, practised=self.PRACTISED)
             places = re.search(r"^locals \{\n  family_recovery_key_restores .*\n\}\n", text, re.M)[0]
             self.assertIn("stage = null", places)
+            places = re.sub(r", prod = try\(module.*\) \}", " }", places)  # production's has no place in this plan
+            self.assertNotIn("module.", places)
             # the rule on who may start a restore, as family-restore-rules.tf has it: not there, off, or on
             starts = lambda what: "locals {\n  family_restores = { %s }\n  family_rehearsal_tried = {}\n}\n" % what
             places += starts("")

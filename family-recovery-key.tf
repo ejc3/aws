@@ -29,12 +29,20 @@ locals {
       rules_with_a_rehearsal = false
       lifted                 = null # "#1234", only while the rules are off for a reviewed change
     }
+    # In the backup account (family-production-restores.tf). There only the owner's own sign-in approves, never a machine.
+    prod = {
+      enabled                = false
+      practised              = null
+      rules_on               = false
+      rules_with_a_rehearsal = false
+      lifted                 = null
+    }
   }
 }
 
 # Where a restore runs, from modules/family-restore-tasks. Not there yet.
 locals {
-  family_recovery_key_restores = { stage = null }
+  family_recovery_key_restores = { stage = null, prod = try(module.family_restore_prod["prod"].restores, null) }
 }
 
 resource "terraform_data" "family_recovery_key_gate" {
@@ -95,6 +103,29 @@ module "family_recovery_key_stage" {
   depends_on        = [module.family_account, aws_organizations_organization.security, terraform_data.family_recovery_key_gate]
 }
 
+module "family_recovery_key_prod" {
+  for_each = { for k, v in module.family_key_copies_prod : k => v if local.family_recovery_key.prod.enabled }
+  source   = "./modules/family-recovery-key"
+  providers = {
+    aws        = aws # the management account: the two rules
+    aws.copies = aws.family_backup
+  }
+  name              = "family-prod"
+  account_id        = module.family_backup_account.account_id
+  region            = local.family_primary_region
+  admin_role_arn    = "arn:aws:iam::${module.family_backup_account.account_id}:role/${local.family_production_appliers.bootstrap_role_name}"
+  copies            = { bucket = each.value.copies.bucket, log_group = each.value.copies.log_group }
+  operator_role_arn = local.family_production_appliers.pinned_role_arn # takes no role here: people does
+  people            = local.family_owner_people.prod
+  code_in_window    = local.family_owner_sign_in.prod.clean_device
+  rules_on          = local.family_recovery_key.prod.rules_on
+  practised         = local.family_recovery_key.prod.practised != null
+  restores          = local.family_recovery_key_restores.prod
+  owner_mail        = local.browser_manager_owner # as the alarms'
+  alarm_topic_arn   = one(module.family_backup_alerts[*].ingress_topic_arn)
+  depends_on        = [module.family_backup_account, aws_organizations_organization.security, terraform_data.family_recovery_key_gate]
+}
+
 output "family_recovery_key" {
   description = "What the identity service pins to seal the copies of its keys, per environment (a public key, no credentials)."
   value = {
@@ -102,6 +133,10 @@ output "family_recovery_key" {
     stage = try(merge(module.family_recovery_key_stage["stage"].recovery_key, { restores = {
       rules = try(module.family_restore_rules["stage"].rules, {})
       roles = try(module.family_restore_stage["stage"].roles, {})
+    } }), null)
+    prod = try(merge(module.family_recovery_key_prod["prod"].recovery_key, { restores = {
+      rules = try(module.family_restore_rules["prod"].rules, {})
+      roles = try(module.family_restore_prod["prod"].roles, {})
     } }), null)
   }
 }

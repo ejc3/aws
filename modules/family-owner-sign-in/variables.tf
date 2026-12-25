@@ -96,3 +96,8 @@ variable "any_level_until" {
   default     = null
   description = "Until when the account takes a key of any level (modules/app-account, person_keys_of_any_level_until). The last rule waits until this is empty."
 }
+
+variable "look_by" {
+  type        = string
+  description = "The management account's role of the daily look (family-owner-sign-in.tf), which alone may take this module's reading role."
+}

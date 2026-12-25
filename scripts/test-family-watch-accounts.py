@@ -704,7 +704,9 @@ class KeyCopies(Base):
         self.assertEqual(len(self.told(record("CreateRole"))), 1)
 
     def test_the_reader_is_given_what_the_module_names(self):
-        self.assertRegex(TF, r'KEY_COPIES\s+= jsonencode\(\{ for recovery in module\.family_recovery_key_stage : "staging" => merge\(recovery\.watched, \{ prefixes = concat\(recovery\.watched\.prefixes, \["family-stage-owner"\]\), roles = merge\(recovery\.watched\.roles, \{ mend = "family-stage-owner-mend" \}\) \}\) \}\)')
+        for env, account in (("stage", "staging"), ("prod", "backup")):  # production's restores run in the backup account
+            self.assertIn('{ for recovery in module.family_recovery_key_%s : "%s" => merge(recovery.watched, { prefixes = concat(recovery.watched.prefixes, ["family-%s-owner"]), roles = merge(recovery.watched.roles, { mend = "family-%s-owner-mend" }) }) }' % (env, account, env, env), TF)
+        self.assertRegex(TF, r"KEY_COPIES\s+= jsonencode\(merge\(\{ for recovery")
         self.assertIn('{ for name in keys(module.family_recovery_key_stage) : "staging" => module.family_account.account_id }', TF)
         given = re.search(r'output "watched" \{(.*?)\n\}', (ROOT / "modules/family-recovery-key/outputs.tf").read_text(), re.S)[1]
         for word in ("key   = aws_kms_key.recovery.arn", "restore = local.roles.restore", "operator = local.roles.operator", "key_end = local.roles.key_end", 'prefixes = ["${var.name}-key-copies", local.prefix]'):

@@ -21,6 +21,7 @@ variables {
   name                  = "family-prod"
   account_id            = "111122223333"
   management_account_id = "444455556666"
+  look_by               = "arn:aws:iam::444455556666:role/example-look"
   admin_role_arn        = "arn:aws:iam::111122223333:role/ExampleBootstrapRole"
   roles                 = ["family-prod-recovery-operator", "family-prod-restore-person"]
   guardrails            = { target = "ou-example", name = "example-guardrails", content = "OnlyACertifiedHardwareKey NoCodeFromAnApp NorIsOneMade DenyAccessKeys" }

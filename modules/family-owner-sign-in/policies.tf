@@ -71,4 +71,20 @@ locals {
       { Sid = "NothingElse", Effect = "Deny", NotAction = concat(local.mend_actions, ["iam:Get*", "iam:List*"]), Resource = "*" },
     ]
   })
+
+  look_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "iam:GetLoginProfile", "iam:GetMFADevice", "iam:GetUser", "iam:GetUserPolicy", "iam:ListAccessKeys", "iam:ListAttachedUserPolicies", "iam:ListGroupsForUser", "iam:ListMFADevices",
+          "iam:ListServiceSpecificCredentials", "iam:ListSigningCertificates", "iam:ListSSHPublicKeys", "iam:ListUserPolicies",
+        ]
+        Resource = values(local.user_arns)
+      },
+      { Effect = "Allow", Action = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies"], Resource = concat(local.role_arns, ["arn:aws:iam::${var.account_id}:role/${local.mend_role}"]) },
+      { Effect = "Allow", Action = "iam:ListVirtualMFADevices", Resource = "*" },
+    ]
+  })
 }

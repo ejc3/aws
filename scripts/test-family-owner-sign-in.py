@@ -334,13 +334,20 @@ class WiringTests(unittest.TestCase):
     def test_it_is_off_and_the_account_admits_only_these_names(self):
         text, account = (ROOT / "family-owner-sign-in.tf").read_text(), (ROOT / "family-account.tf").read_text()
         block = re.search(r"^  family_owner_sign_in = \{\n(.*?)^  \}", text, re.M | re.S)[1]
-        settings = {name: value.split(" #")[0].strip() for name, value in re.findall(r"^ {6}(\w+)\s+= (.*)$", block, re.M)}
-        self.assertEqual(settings, {"enabled": "false", "clean_device": "false", "how_many": "{ everyday = 1 }", "keys": "{ everyday = [] }", "any_level_until": "null", "uncertified": "[]", "rule_on": "false", "attach": "false"})
+        environments = dict(re.findall(r"^    (\w+) = \{\n(.*?)^    \}", block, re.M | re.S))
+        self.assertEqual(set(environments), {"stage", "prod"})
+        for env, keys in (("stage", 1), ("prod", 2)):  # production's everyday sign-in has two from the start
+            settings = {name: value.split(" #")[0].strip() for name, value in re.findall(r"^ {6}(\w+)\s+= (.*)$", environments[env], re.M)}
+            self.assertEqual(settings, {"enabled": "false", "clean_device": "false", "how_many": "{ everyday = %d }" % keys, "keys": "{ everyday = [] }", "any_level_until": "null", "uncertified": "[]", "rule_on": "false", "attach": "false"})
         self.assertIn('local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []', account)
+        backup = (ROOT / "family-production-accounts.tf").read_text().split('module "family_backup_account" {')[1].split("\n}\n")[0]
+        self.assertIn('local.family_owner_sign_in.prod.enabled ? [for who in keys(local.family_owner_sign_in.prod.keys) : who == "everyday" ? "family-prod-owner" : "family-prod-owner-${who}"] : []', backup)
+        self.assertRegex(backup, r"person_keys_of_any_level_until = local\.family_owner_sign_in\.prod\.any_level_until")
 
     def test_what_tells_the_owner_knows_the_name(self):
-        self.assertIn('["family-stage-owner"]', (ROOT / "family-watch-accounts.tf").read_text())
-        self.assertIn("module.family_owner_sign_in_stage : owner.organization_policies", (ROOT / "family-watch.tf").read_text())
+        for env in ("stage", "prod"):
+            self.assertIn(f'["family-{env}-owner"]', (ROOT / "family-watch-accounts.tf").read_text())
+            self.assertIn(f"module.family_owner_sign_in_{env} : owner.organization_policies", (ROOT / "family-watch.tf").read_text())
 
 
 if __name__ == "__main__":

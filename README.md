@@ -1982,6 +1982,7 @@ production backup and recovery" and "Family key broker (A7)".
 | 10 | The database's copy in the second Region (A5) | 6, 7, 9 | by size | $87.10 | written |
 | 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | $91.10 | #1539 |
 | 12 | The erasure ledger (A5) | 6 | $0.10 | $91.20 | #1585; its replay is dolphin-labs' and not built yet |
+| 11a | The copies of the keys, and who may open one | 1, 2, and all of it seen on staging. Its last part: 11 | $12, not in the sums here | $91.20 | written |
 | 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40.50 | $131.70 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880, its image #1580 |
 | 13a | The weekly test restore | 13 with a first dump | $1.50 | $133.20 | #1581, its program is dolphin-labs-hq/dolphin-labs#9402 |
 | 14 | The public address (A3, W7) | 13, and the launch list | $7.80 | $141 | #1545, its watcher is #1547 |
@@ -1991,7 +1992,7 @@ production backup and recovery" and "Family key broker (A7)".
 
 - each GB in a nightly dump, $1.70 a month, and each GB of the second Region's copy, about $0.10 to keep and $0.02 to send;
 - mails, $0.10 to $0.16 for a thousand;
-- the copies of the encryption keys (#1525, #1526, #1528, #1532), about $6.50, once they come to production;
+- step 11a, about $12: the copies of the encryption keys $6.50, the recovery key $3.80, the place where a restore runs $1.50, the daily look $0.20;
 - the yearly new material of three keys, each with its replica, up to $12 after two years (steps 6, 7 and 11);
 - cents that grow: each release's images ($0.10 for each GB) and the audit trail's record of the lock tables ($0.10 for 100,000 entries, in the
   management account).
@@ -2215,6 +2216,28 @@ us-west-2. With them come the role that uses them and the two tables with the lo
   have been proved, for about $6.50 more.
 - **Back:** none. **It is never switched off again:** the keys, the role and the tables refuse it, because without them no household can be
   read.
+
+### 11a. The copies of the keys, and who may open one
+
+The key service writes a copy of its directory of keys every hour into the backup account. Only a restore can open one, and only after the owner approved that one run. **It has to be
+there, and one copy opened, before anybody's household is.** The parts are staging's ("Family recovery key", "Family restores: where one runs", "Family: the owner's own sign-in for
+restores"). `family-production-restores.tf` has the settings and the order.
+
+| Part | Switch | Who does what |
+| --- | --- | --- |
+| **A. What everything stands on** | in one change: `copies` and `place` in `family_production_restores`, `prod.enabled` in `family_owner_sign_in` and in `family_recovery_key` | the owner passes on the mail's link within two days, and the jumpbox confirms with it |
+| **B. The owner's sign-in** | `keys` (step 4 there) | the owner sets the password and registers two keys, and tries the three roles |
+| **C. The practice** | `image`, and `endpoints_until` before each run | the owner accepts the program, and a day later practises on made-up copies |
+| **D. The rules** | three changes: `family_restores` with `family_restore_records`, then `practised` with `rules_on`, then `rule_on` | the owner opens a copy that was locked by hand, a day later |
+| **E. The service writes** | `family_production_copier`, once production's issuer answers. Then `armed` | the owner opens the first copy that the service locked |
+
+- **Each part has the owner's own yes.** A to D don't need the key service, so they can come before step 11's.
+- **The plan of A:** 160 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
+  Family's accounts learn of the new parts. **Of E:** 3 to add, the service's sign-in and its one role with its policy.
+- **Until E nobody can write a copy,** the role that applies included.
+- **Only the owner approves here.** Staging may be practised with a machine's role, production not: the plan refuses it.
+- **Cost:** $12 from A on.
+- **Back:** the place and the owner's sign-in can go. The store and the recovery key stay: a locked copy can't be deleted before its day, and without the key nobody could open one.
 
 ### 12. The erasure ledger
 

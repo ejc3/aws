@@ -200,3 +200,21 @@ run "never_to_a_machine" {
   variables { code_in_window = true }
   expect_failures = [var.code_in_window]
 }
+
+run "outside_staging_never_a_machine" {
+  command = plan
+  variables {
+    name   = "family-prod"
+    people = []
+    copies = { bucket = "family-prod-key-copies-111122223333", log_group = "/family/family-prod-key-copies" }
+    restores = {
+      cluster         = "family-prod-restores"
+      vpc             = "vpc-0123456789abcdef0"
+      subnets         = ["subnet-0123456789abcdef0"]
+      security_groups = ["sg-0123456789abcdef0"]
+      topic           = "family-prod-restore-uses"
+      runner          = { family = "family-prod-restore-keys", role = "family-prod-restore-keys", containers = ["restore"] }
+    }
+  }
+  expect_failures = [var.people]
+}

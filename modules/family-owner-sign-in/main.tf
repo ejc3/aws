@@ -99,3 +99,21 @@ resource "aws_organizations_policy_attachment" "rule" {
     }
   }
 }
+
+# For the daily look from outside: it reads what these users and roles have, and nothing else.
+resource "aws_iam_role" "look" {
+  provider = aws.there
+  name     = "${local.prefix}-look"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { AWS = var.look_by }, Action = "sts:AssumeRole" }]
+  })
+  tags = { Purpose = local.prefix, Managed = "terraform" }
+}
+
+resource "aws_iam_role_policy" "look" {
+  provider = aws.there
+  name     = "read-the-owners-sign-in"
+  role     = aws_iam_role.look.id
+  policy   = local.look_policy
+}

@@ -56,6 +56,10 @@ variable "people" {
     condition     = alltrue([for person in var.people : can(regex("^arn:aws:iam::${var.account_id}:user/${var.name}-owner(-spare)?$", person))])
     error_message = "Only the owner's sign-ins of this account, by the names of modules/family-owner-sign-in."
   }
+  validation {
+    condition     = var.name == "family-stage" || length(var.people) > 0
+    error_message = "Outside staging only the owner's own sign-in approves: never a machine."
+  }
 }
 
 variable "rules_on" {

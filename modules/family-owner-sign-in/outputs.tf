@@ -22,3 +22,7 @@ output "expected" {
 output "organization_policies" {
   value = { (aws_organizations_policy.rule.id) = aws_organizations_policy.rule.name }
 }
+
+output "look_role" {
+  value = aws_iam_role.look.arn
+}

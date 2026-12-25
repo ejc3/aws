@@ -57,10 +57,25 @@ locals {
       rule_on         = false
       attach          = false # true in the change that sets rule_on, and false again in the next
     }
+    # Two keys for the everyday sign-in. The spare one comes before the first household that isn't the owner's own: spare = 1, spare = [], by the steps for mending.
+    prod = {
+      enabled         = false
+      clean_device    = false
+      how_many        = { everyday = 2 }
+      keys            = { everyday = [] } # each hardware key by the SHA-256 of its ARN, from step 3
+      any_level_until = null              # "2027-01-08T20:00:00Z"
+      uncertified     = []
+      rule_on         = false
+      attach          = false # true in the change that sets rule_on, and false again in the next
+    }
   }
   # Who takes the roles of a restore. Empty: the administration machine, on staging alone.
-  family_owner_people = { stage = try(module.family_owner_sign_in_stage["stage"].people, []) }
-  family_owner_looked = { for env, owner in local.family_owner_sign_in : env => owner if owner.enabled }
+  family_owner_people = {
+    stage = try(module.family_owner_sign_in_stage["stage"].people, [])
+    prod  = try(module.family_owner_sign_in_prod["prod"].people, [])
+  }
+  family_owner_modules = merge(module.family_owner_sign_in_stage, module.family_owner_sign_in_prod)
+  family_owner_looked  = { for env, owner in local.family_owner_sign_in : env => owner if owner.enabled }
 }
 
 module "family_owner_sign_in_stage" {
@@ -74,6 +89,7 @@ module "family_owner_sign_in_stage" {
   account_id            = module.family_account.account_id
   admin_role_arn        = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
   management_account_id = data.aws_caller_identity.current.account_id
+  look_by               = aws_iam_role.family_owner_look[each.key].arn
   roles                 = ["family-stage-recovery-operator", "family-stage-recovery-key-end", "family-stage-restore-person"]
   keys                  = each.value.keys
   how_many              = each.value.how_many
@@ -95,9 +111,33 @@ resource "terraform_data" "family_owner_gate" {
   }
 }
 
+# Production's, in the backup account, where its restores run. With the place, the store and the recovery key in one change (family-production-restores.tf).
+module "family_owner_sign_in_prod" {
+  for_each = { for env, owner in local.family_owner_looked : env => owner if env == "prod" }
+  source   = "./modules/family-owner-sign-in"
+  providers = {
+    aws       = aws
+    aws.there = aws.family_backup
+  }
+  name                  = "family-prod"
+  account_id            = module.family_backup_account.account_id
+  admin_role_arn        = "arn:aws:iam::${module.family_backup_account.account_id}:role/${local.family_production_appliers.bootstrap_role_name}"
+  management_account_id = data.aws_caller_identity.current.account_id
+  look_by               = aws_iam_role.family_owner_look[each.key].arn
+  roles                 = ["family-prod-recovery-operator", "family-prod-recovery-key-end", "family-prod-restore-person"]
+  how_many              = each.value.how_many
+  keys                  = each.value.keys
+  uncertified           = each.value.uncertified
+  any_level_until       = each.value.any_level_until
+  rule_on               = each.value.rule_on
+  attach                = each.value.attach
+  guardrails            = module.family_backup_account.guardrails
+  depends_on            = [module.family_backup_account, aws_organizations_organization.security]
+}
+
 output "family_owner_sign_in" {
   description = "What scripts/family-owner-sign-in-look.py compares with what is there (no credentials)."
-  value       = { stage = try(module.family_owner_sign_in_stage["stage"].expected, null) }
+  value       = { for env in ["stage", "prod"] : env => try(local.family_owner_modules[env].expected, null) }
 }
 
 # ------------------------------------------------------------------------------------------ the daily look, from outside that account
@@ -126,43 +166,10 @@ resource "aws_iam_role_policy" "family_owner_look" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Effect = "Allow", Action = "sts:AssumeRole", Resource = aws_iam_role.family_owner_look_there[each.key].arn },
+      { Effect = "Allow", Action = "sts:AssumeRole", Resource = local.family_owner_modules[each.key].look_role },
       { Effect = "Allow", Action = ["organizations:DescribePolicy", "organizations:ListPoliciesForTarget"], Resource = "*" },
       { Effect = "Allow", Action = "sns:Publish", Resource = aws_sns_topic.cost_alerts.arn },
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.family_owner_look[each.key].arn}:*" },
-    ]
-  })
-}
-
-# In the account of the restores: it reads what these users have, and nothing else.
-resource "aws_iam_role" "family_owner_look_there" {
-  provider = aws.family
-  for_each = local.family_owner_looked
-  name     = "family-${each.key}-owner-look"
-  assume_role_policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = [{ Effect = "Allow", Principal = { AWS = aws_iam_role.family_owner_look[each.key].arn }, Action = "sts:AssumeRole" }]
-  })
-}
-
-resource "aws_iam_role_policy" "family_owner_look_there" {
-  provider = aws.family
-  for_each = local.family_owner_looked
-  name     = "read-the-owners-sign-in"
-  role     = aws_iam_role.family_owner_look_there[each.key].id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "iam:GetLoginProfile", "iam:GetMFADevice", "iam:GetUser", "iam:GetUserPolicy", "iam:ListAccessKeys", "iam:ListAttachedUserPolicies", "iam:ListGroupsForUser", "iam:ListMFADevices",
-          "iam:ListServiceSpecificCredentials", "iam:ListSigningCertificates", "iam:ListSSHPublicKeys", "iam:ListUserPolicies",
-        ]
-        Resource = "arn:aws:iam::${module.family_owner_sign_in_stage[each.key].expected.account}:user/family-${each.key}-owner*"
-      },
-      { Effect = "Allow", Action = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies"], Resource = [for role in concat(module.family_owner_sign_in_stage[each.key].expected.roles, [module.family_owner_sign_in_stage[each.key].expected.mend.role]) : "arn:aws:iam::${module.family_owner_sign_in_stage[each.key].expected.account}:role/${role}"] },
-      { Effect = "Allow", Action = "iam:ListVirtualMFADevices", Resource = "*" },
     ]
   })
 }
@@ -186,13 +193,13 @@ resource "aws_lambda_function" "family_owner_look" {
   source_code_hash = data.archive_file.family_owner_look.output_base64sha256
   environment {
     variables = {
-      EXPECTED = jsonencode(module.family_owner_sign_in_stage[each.key].expected)
-      READER   = aws_iam_role.family_owner_look_there[each.key].arn
+      EXPECTED = jsonencode(local.family_owner_modules[each.key].expected)
+      READER   = local.family_owner_modules[each.key].look_role
       TOPIC    = aws_sns_topic.cost_alerts.arn
-      WHERE    = { stage = "Family's staging" }[each.key]
+      WHERE    = { stage = "Family's staging", prod = "Family" }[each.key]
     }
   }
-  depends_on = [aws_iam_role_policy.family_owner_look, aws_iam_role_policy.family_owner_look_there]
+  depends_on = [aws_iam_role_policy.family_owner_look]
 }
 
 resource "aws_cloudwatch_event_rule" "family_owner_look" {
