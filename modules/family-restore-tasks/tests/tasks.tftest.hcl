@@ -6,6 +6,9 @@ mock_provider "aws" {
   mock_resource "aws_ecs_cluster" {
     defaults = { arn = "arn:aws:ecs:us-west-1:111111111111:cluster/family-stage-restores" }
   }
+  mock_resource "aws_vpc_endpoint" {
+    defaults = { dns_entry = [{ dns_name = "vpce-example.dynamodb.us-west-2.vpce.amazonaws.com", hosted_zone_id = "ZEXAMPLE" }] }
+  }
   mock_resource "aws_sns_topic" {
     defaults = { arn = "arn:aws:sns:us-west-1:111111111111:family-stage-restore-uses" }
   }
@@ -16,7 +19,7 @@ variables {
   account_id           = "111111111111"
   region               = "us-west-1"
   images               = { keys = "r.example/keys@sha256:0000000000000000000000000000000000000000000000000000000000000000", database = "r.example/db@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
-  person_principal     = "arn:aws:iam::222222222222:user/example-person"
+  person_principals    = ["arn:aws:iam::222222222222:user/example-person"]
   handout_function_arn = "arn:aws:lambda:us-west-1:111111111111:function:example-recovery-handout"
   records_bucket       = "example-restore-records"
   availability_zone    = "us-west-1a"
@@ -50,12 +53,20 @@ run "who_starts_cannot_say_what_runs" {
     error_message = "The person's role must not register a task definition or set the image."
   }
   assert {
-    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthPresent")
-    error_message = "The person's role needs a second factor."
+    condition     = strcontains(aws_iam_role_policy.person.policy, "ecs:ListTasks") && strcontains(aws_iam_role_policy.person.policy, "ecs:DescribeTaskDefinition")
+    error_message = "Whoever has to stop a task has to see which there are, and which image would run."
   }
   assert {
-    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
-    error_message = "The person's role is taken in its own Region."
+    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthPresent") && strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthAge") && aws_iam_role.person.max_session_duration == 3600
+    error_message = "The person's role needs a second factor within the hour, and lasts an hour."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role_policy.person.policy, "cloudshell:CreateSession") && !strcontains(aws_iam_role_policy.person.policy, "cloudshell:*") && !strcontains(aws_iam_role_policy.person.policy, "FileUploadUrls")
+    error_message = "A person gets the browser's command window, by name and without its transfers."
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
+    error_message = "A person may come from AWS's website, whose address is another Region's. A machine takes it in its own (below)."
   }
 }
 
@@ -90,19 +101,27 @@ run "an_image_by_tag_is_refused" {
 run "outside_staging_a_role_may_not_take_the_persons" {
   command = plan
   variables {
-    name             = "family-prod"
-    person_principal = "arn:aws:iam::222222222222:role/example-role"
+    name              = "family-prod"
+    person_principals = ["arn:aws:iam::222222222222:role/example-role"]
   }
-  expect_failures = [var.person_principal]
+  expect_failures = [var.person_principals]
+}
+
+run "never_a_person_and_a_machine_both" {
+  command = plan
+  variables {
+    person_principals = ["arn:aws:iam::222222222222:user/example-person", "arn:aws:iam::222222222222:role/example-role"]
+  }
+  expect_failures = [var.person_principals]
 }
 
 run "in_staging_the_administration_role_may_until_the_owner_has_a_sign_in" {
   command = apply
   variables {
-    person_principal = "arn:aws:iam::222222222222:role/example-role"
+    person_principals = ["arn:aws:iam::222222222222:role/example-role"]
   }
   assert {
-    condition     = !strcontains(aws_iam_role.person.assume_role_policy, "MultiFactorAuthPresent") && strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
+    condition     = !strcontains(aws_iam_role_policy.person.policy, "cloudshell") && !strcontains(aws_iam_role.person.assume_role_policy, "MultiFactorAuthPresent") && strcontains(aws_iam_role.person.assume_role_policy, "aws:RequestedRegion")
     error_message = "A machine's role shows no second factor, and takes the role in its Region only."
   }
 }
@@ -153,11 +172,153 @@ run "nothing_charged_by_the_hour_until_a_run" {
 run "before_a_run_keys_the_log_sts_and_the_hand_out_are_reached_inside" {
   command = apply
   variables {
-    endpoints_on = true
+    endpoints_until = timeadd(timestamp(), "6h")
   }
   assert {
     condition     = toset(keys(aws_vpc_endpoint.private)) == toset(["kms", "logs", "sts", "lambda"])
     error_message = "The session works from this network alone."
+  }
+  assert {
+    condition = (
+      aws_scheduler_schedule.endpoints_end["end"].schedule_expression == "at(${trimsuffix(var.endpoints_until, "Z")})" &&
+      aws_scheduler_schedule.endpoints_end["again-kms"].schedule_expression == "at(${trimsuffix(timeadd(var.endpoints_until, "30m"), "Z")})" &&
+      alltrue([for name, e in aws_vpc_endpoint.private : jsondecode(aws_scheduler_schedule.endpoints_end["again-${name}"].target[0].input).VpcEndpointIds == [e.id]]) &&
+      aws_scheduler_schedule.endpoints_end["end"].target[0].arn == "arn:aws:scheduler:::aws-sdk:ec2:deleteVpcEndpoints" &&
+      toset(jsondecode(aws_scheduler_schedule.endpoints_end["end"].target[0].input).VpcEndpointIds) == toset([for e in aws_vpc_endpoint.private : e.id]) &&
+      jsondecode(aws_iam_role_policy.endpoints_end[0].policy).Statement[0].Action == "ec2:DeleteVpcEndpoints" && length(jsondecode(aws_iam_role_policy.endpoints_end[0].policy).Statement[0].Resource) == 4
+    )
+    error_message = "AWS deletes each of them at that time, and may delete nothing else."
+  }
+}
+
+run "the_endpoints_stand_for_a_day_at_most" {
+  command = plan
+  variables {
+    endpoints_until = timeadd(timestamp(), "25h")
+  }
+  expect_failures = [var.endpoints_until]
+}
+
+run "a_time_that_passed_or_is_too_near_makes_none" {
+  command = apply
+  variables {
+    endpoints_until = timeadd(timestamp(), "10m")
+  }
+  assert {
+    condition     = length(aws_vpc_endpoint.private) == 0 && length(aws_scheduler_schedule.endpoints_end) == 0
+    error_message = "What would stand without its end isn't made."
+  }
+}
+
+run "a_rehearsal_has_a_task_of_its_own" {
+  command = apply
+  variables {
+    images          = { keys = "r.example/keys@sha256:0000000000000000000000000000000000000000000000000000000000000000", rehearsal = "r.example/own@sha256:2222222222222222222222222222222222222222222222222222222222222222" }
+    rehearsal       = { records_bucket = "family-stage-rehearsal-records-111111111111" }
+    endpoints_until = timeadd(timestamp(), "6h")
+  }
+  assert {
+    condition = (
+      aws_ecs_task_definition.restore["rehearsal"].family == "family-stage-restore-rehearsal" &&
+      jsondecode(aws_ecs_task_definition.restore["rehearsal"].container_definitions)[0].environment == [{ name = "RESTORE_ENVIRONMENT", value = "rehearsal" }] &&
+      jsondecode(aws_ecs_task_definition.restore["keys"].container_definitions)[0].environment == [{ name = "RESTORE_ENVIRONMENT", value = "staging" }]
+    )
+    error_message = "Its program is told that it is a rehearsal, and the real one that it isn't."
+  }
+  assert {
+    condition = (
+      strcontains(aws_iam_role_policy.task["rehearsal"].policy, "family-stage-rehearsal-records-111111111111") && !strcontains(aws_iam_role_policy.task["rehearsal"].policy, "example-restore-records") &&
+      !strcontains(aws_iam_role_policy.task["keys"].policy, "rehearsal")
+    )
+    error_message = "Neither task reaches the other's records."
+  }
+  assert {
+    condition     = length(jsondecode(aws_scheduler_schedule.endpoints_end["end"].target[0].input).VpcEndpointIds) == 5 && aws_vpc_endpoint.second_table[0].service_region == "us-west-2" && aws_vpc_endpoint.tables[0].vpc_endpoint_type == "Gateway"
+    error_message = "The way to the second table ends with the others."
+  }
+  assert {
+    condition     = output.rehearsal_runner.role == "family-stage-restore-rehearsal" && aws_ecr_repository.restore["rehearsal"].force_delete && !aws_ecr_repository.restore["keys"].force_delete
+    error_message = "The recovery key's function gets its name, and its images go with it."
+  }
+}
+
+run "a_machine_starts_the_rehearsals_task_alone_and_for_days" {
+  command = apply
+  variables {
+    images    = { keys = "r.example/keys@sha256:0000000000000000000000000000000000000000000000000000000000000000", rehearsal = "r.example/own@sha256:2222222222222222222222222222222222222222222222222222222222222222" }
+    rehearsal = { records_bucket = "family-stage-rehearsal-records-111111111111" }
+    starter   = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2099-01-20T12:00:00Z", until = "2099-01-23T00:00:00Z" }
+  }
+  assert {
+    condition = jsonencode([for s in jsondecode(aws_iam_role_policy.starter[0].policy).Statement : [s.Effect, s.Action, s.Resource] if s.Action != "ecs:DescribeTasks"]) == jsonencode([
+      ["Allow", "ecs:RunTask", [for end in ["", ":*"] : "arn:aws:ecs:us-west-1:111111111111:task-definition/family-stage-restore-rehearsal${end}"]],
+      ["Allow", "ecs:ExecuteCommand", [aws_ecs_cluster.restores.arn, "arn:aws:ecs:us-west-1:111111111111:task/family-stage-restores/*"]],
+      ["Allow", "iam:PassRole", ["arn:aws:iam::111111111111:role/family-stage-restore-rehearsal", aws_iam_role.execution.arn]],
+      ["Deny", "*", "*"],
+    ])
+    error_message = "That one task, its container and its two roles, and nothing afterwards."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.starter[0].assume_role_policy).Statement[0].Condition.DateLessThan["aws:CurrentTime"] == "2099-01-23T00:00:00Z" &&
+      jsondecode(aws_ecs_task_definition.restore["rehearsal"].container_definitions)[0].name == "rehearsal" && jsondecode(aws_ecs_task_definition.restore["keys"].container_definitions)[0].name == "restore" &&
+      output.rehearsal_runner.containers == ["rehearsal"] && jsonencode(output.rule_inputs.starter) == jsonencode({ container = "rehearsal", role = "family-stage-restore-starter", task = "family-stage-restore-rehearsal" })
+    )
+    error_message = "It ends by itself, and the rehearsal's container is the only one of that name."
+  }
+  assert {
+    condition     = contains(jsondecode(aws_cloudwatch_event_rule.told["taken"].event_pattern).detail.requestParameters.roleArn, "arn:aws:iam::111111111111:role/family-stage-restore-starter")
+    error_message = "The owner is told when it's taken, as with their own."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role.person.assume_role_policy, "aws:MultiFactorAuthPresent") && !strcontains(aws_iam_role.person.assume_role_policy, "example-role")
+    error_message = "The person's own role stays the person's."
+  }
+}
+
+run "the_machines_role_is_gone_once_its_time_has_passed" {
+  command = apply
+  variables {
+    rehearsal = { records_bucket = "family-stage-rehearsal-records-111111111111" }
+    starter   = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2020-01-20T12:00:00Z", until = "2020-01-23T00:00:00Z" }
+  }
+  assert {
+    condition     = length(aws_iam_role.starter) == 0 && output.rule_inputs.starter == null
+    error_message = "The next plan takes it away."
+  }
+}
+
+run "no_machine_without_a_rehearsal" {
+  command = plan
+  variables {
+    starter = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2099-01-20T12:00:00Z", until = "2099-01-23T00:00:00Z" }
+  }
+  expect_failures = [var.starter]
+}
+
+run "nor_for_longer_than_five_days" {
+  command = plan
+  variables {
+    rehearsal = { records_bucket = "family-stage-rehearsal-records-111111111111" }
+    starter   = { principal = "arn:aws:iam::222222222222:role/example-role", from = "2099-01-01T12:00:00Z", until = "2099-01-23T00:00:00Z" }
+  }
+  expect_failures = [var.starter]
+}
+
+run "no_rehearsal_in_another_account" {
+  command = plan
+  variables {
+    name      = "family-prod"
+    rehearsal = { records_bucket = "family-prod-rehearsal-records-111111111111" }
+  }
+  expect_failures = [var.rehearsal]
+}
+
+run "no_task_keeps_a_right_of_the_system" {
+  command = apply
+  assert {
+    condition     = alltrue([for d in aws_ecs_task_definition.restore : jsondecode(d.container_definitions)[0].linuxParameters == { initProcessEnabled = true, capabilities = { drop = ["ALL"] } }])
+    error_message = "The program needs none."
   }
 }
 
@@ -239,7 +400,7 @@ run "each_right_is_as_narrow_as_aws_has_it" {
 run "the_check_is_told_each_role_as_it_is" {
   command = plan
   assert {
-    condition     = jsonencode({ for name, one in output.roles : name => [one.name, one.seconds] }) == jsonencode({ family-stage-restore-keys = ["restore", 3600], family-stage-restore-database = ["restore", 3600], family-stage-restore-execution = ["pull", 3600], family-stage-restore-person = ["start-and-attach", 14400] })
+    condition     = jsonencode({ for name, one in output.roles : name => [one.name, one.seconds] }) == jsonencode({ family-stage-restore-keys = ["restore", 3600], family-stage-restore-database = ["restore", 3600], family-stage-restore-execution = ["pull", 3600], family-stage-restore-person = ["start-and-attach", 3600] })
     error_message = "the four roles, each with its one policy's name and how long its sessions are"
   }
   assert {

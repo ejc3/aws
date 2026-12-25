@@ -357,6 +357,15 @@ class CheckTests(unittest.TestCase):
         del old.list_daemon_task_definitions  # an SDK from before there were any
         self.assertIn("NOT CHECKED: the boto3 of this machine is too old", run(aws(), other=old)[1])
 
+    def test_the_rehearsals_task_is_looked_at_while_there_is_one_and_expected_only_then(self):
+        name = "family-stage-restore-rehearsal"
+        given, one = json.loads(GIVEN), {"name": "restore", "seconds": 3600, "policy": json.dumps({"may": "x"}), "trust": json.dumps({"Statement": [A_TASKS]})}
+        both = {**given, "rehearsal_runner": name, "restores": {**given["restores"], "roles": {**RESTORES, name: one}}}
+        self.assertIsNotNone(check.reviewed(json.dumps({**given, "rehearsal_runner": None}), "family-stage"))
+        self.assertIsNotNone(check.reviewed(json.dumps(both), "family-stage"))
+        for wrong in ({**both, "restores": given["restores"]}, {**both, "rehearsal_runner": None}, {**both, "rehearsal_runner": "family-stage-restore-keys"}):
+            self.assertIsNone(check.reviewed(json.dumps(wrong), "family-stage"))
+
     def test_a_runner_s_role_that_somebody_else_may_take_is_found(self):
         plain = beside().get_role
         for trust in ([], [A_TASKS, {**A_TASKS, "Principal": {"AWS": "arn:aws:iam::111122223333:root"}}], [{**A_TASKS, "Principal": "*"}], [{**A_TASKS, "Action": "sts:*"}],

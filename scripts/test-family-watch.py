@@ -378,9 +378,10 @@ class Watch(unittest.TestCase):
         for path in [*ROOT.glob("family*.tf"), *ROOT.glob("modules/family-*/*.tf"), ROOT / "modules/app-account/account.tf"]:
             text = path.read_text()
             table = re.search(r'^  table_name = "(.*?)"', (path.parent / "policies.tf").read_text(), re.M) if (path.parent / "policies.tf").exists() else None
+            prefix = re.search(r'^  prefix\s+= "(.*?)"', (path.parent / "policies.tf").read_text(), re.M) if (path.parent / "policies.tf").exists() else None
             for body in re.findall(r'^resource "aws_organizations_policy" "\w+" \{\n(.*?)^\}', text, re.M | re.S):
                 name = re.search(r'^  name\s+= "(.*?)"', body, re.M)[1]
-                names.append(re.sub(r"\$\{.*?\}", "example", name.replace("${local.table_name}", table[1] if table else "")))
+                names.append(re.sub(r"\$\{.*?\}", "example", name.replace("${local.table_name}", table[1] if table else "").replace("${local.prefix}", prefix[1] if prefix else "${local.prefix}")))
         self.assertGreaterEqual(len(names), 10)
         for name in names:
             watch.OURS["p"] = name
@@ -391,7 +392,7 @@ class Watch(unittest.TestCase):
             self.assertEqual(known, name)
         # and the function gets every one of them by its id
         for path in (ROOT / "modules/app-account", ROOT / "modules/family-database-key", ROOT / "modules/family-key-broker", ROOT / "modules/family-key-copies", ROOT / "modules/family-key-locks",
-                     ROOT / "modules/family-recovery-key", ROOT / "modules/family-restore-rules"):
+                     ROOT / "modules/family-owner-sign-in", ROOT / "modules/family-recovery-key", ROOT / "modules/family-restore-rules"):
             made = {n for f in path.glob("*.tf") for n in re.findall(r'^resource "aws_organizations_policy" "(\w+)"', f.read_text(), re.M)}
             given = re.search(r'^output "organization_policies" \{\n(.*?)^\}', (path / "outputs.tf").read_text(), re.M | re.S)[1]
             self.assertEqual(set(re.findall(r"aws_organizations_policy\.(\w+)", given)), made, path.name)
@@ -399,7 +400,7 @@ class Watch(unittest.TestCase):
         made = {n for f in ROOT.glob("family*.tf") for n in re.findall(r'^resource "aws_organizations_policy" "(\w+)"', f.read_text(), re.M)}
         self.assertEqual(set(re.findall(r"aws_organizations_policy\.(\w+)", rules)), made)
         calls = {n for f in ROOT.glob("family*.tf") for n, src in re.findall(r'^module "(\w+)" \{.*?source\s+= "(.*?)"', f.read_text(), re.M | re.S)
-                 if src in ("./modules/family-database-key", "./modules/family-key-broker", "./modules/family-key-copies", "./modules/family-key-locks", "./modules/family-recovery-key", "./modules/family-restore-rules")}
+                 if src in ("./modules/family-database-key", "./modules/family-key-broker", "./modules/family-key-copies", "./modules/family-key-locks", "./modules/family-owner-sign-in", "./modules/family-recovery-key", "./modules/family-restore-rules")}
         self.assertEqual(set(re.findall(r"in module\.(\w+)", rules)), calls)
         ends = [max((e for e in watch.RULES if n.endswith(e)), key=len) for n in names]
         self.assertEqual(sorted(set(watch.RULES) - set(ends)), [], "words for a rule there isn't")
