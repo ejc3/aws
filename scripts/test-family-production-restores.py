@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PARTS = ("family-production-restores.tf", "family-recovery-key.tf", "family-owner-sign-in.tf", "family-restore-rules.tf", "family-recovery-key-ready.tf")
+PARTS = ("family-production-restores.tf", "family-recovery-key.tf", "family-owner-sign-in.tf", "family-restore-rules.tf", "family-recovery-key-ready.tf", "family-identity-prod-environments.tf")
 MODULES = ("family-key-copies", "family-restore-tasks", "family-recovery-key", "family-owner-sign-in", "family-restore-rules")
 BACKUP, MAIN = "111122223333", "444455556666"
 # what the rest of the repository gives them
@@ -141,7 +141,7 @@ class Together(unittest.TestCase):
         for setting, value in changes.items():
             where, name = setting.split("__") if "__" in setting else ("restores", setting)
             file, head = {"restores": (PARTS[0], r"^  family_production_restores = \{\n"), "key": (PARTS[1], r"^    prod = \{\n"), "sign_in": (PARTS[2], r"^    prod = \{\n"),
-                          "top": (PARTS[0], r"^locals \{\n"), "rules": (PARTS[3], r"^locals \{\n")}[where]
+                          "top": (PARTS[0], r"^locals \{\n"), "release": (PARTS[5], r"^locals \{\n"), "rules": (PARTS[3], r"^locals \{\n")}[where]
             start = re.search(head, texts[file], re.M).end()
             rest, n = re.subn(r"^(\s+%s\s+= ).*$" % name, lambda m: m[1] + value, texts[file][start:], count=1, flags=re.M)
             assert n == 1, setting
@@ -160,7 +160,8 @@ class Together(unittest.TestCase):
         ran = subprocess.run(["terraform", "test", "-no-color", "-verbose"], cwd=self.here, capture_output=True, text=True, timeout=170)
         return ran.returncode == 0, ran.stdout + ran.stderr
 
-    FIRST = {"copies": "true", "place": "true", "key__enabled": "true", "sign_in__enabled": "true"}
+    # with the two environments of the key service's release, which are there before
+    FIRST = {"release__family_identity_prod_environments": "true", "copies": "true", "place": "true", "key__enabled": "true", "sign_in__enabled": "true"}
 
     COPIER = '{ issuer_url = "https://prod.example.com/aws-federation", audience = "sts.amazonaws.com", subject = "example:copier" }'
     STAND_INS = {"aws_iam_openid_connect_provider.family_github", "aws_organizations_organization.security", "aws_sns_topic.cost_alerts"}
@@ -181,7 +182,7 @@ class Together(unittest.TestCase):
         self.assertTrue(good, says[-3000:])
         made = self.added(says)
         for one in ('module.family_key_copies_prod["prod"].aws_s3_bucket.copies', 'module.family_owner_sign_in_prod["prod"].aws_iam_user.owner["everyday"]', 'module.family_recovery_key_prod["prod"].aws_kms_key.recovery',
-                    'aws_iam_role.family_prod_restore_image["prod"]', "aws_iam_openid_connect_provider.family_backup_github[0]", 'aws_iam_role.family_recovery_key_ready_prod["prod"]', 'github_repository_environment_deployment_policy.family_identity_prod_look_main["prod"]',
+                    'aws_iam_role.family_prod_restore_image["prod"]', "aws_iam_openid_connect_provider.family_backup_github[0]", 'aws_iam_role.family_recovery_key_ready_prod["prod"]',
                     'github_actions_environment_variable.family_prod_restore_image["FAMILY_RESTORE_PRACTICE_KEY_ARN"]', 'aws_lambda_function.family_owner_look["prod"]'):
             self.assertIn(one, made)
         self.assertFalse([one for one in made if "copier" in one or "task_definition" in one or "policy_attachment.rule" in one], "no service writes, nothing can run, and no rule is on yet")
@@ -192,8 +193,9 @@ class Together(unittest.TestCase):
                 continue  # the store and the place may stand without the key: nothing can be sealed or opened then
             good, says = self.plan(**{name: value for name, value in self.FIRST.items() if name != left_out})
             self.assertFalse(good, left_out)
-            if left_out == "copies":
-                self.assertIn("The recovery key comes with the store", says)
+            for name, words in (("copies", "The recovery key comes with the store"), ("release__family_identity_prod_environments", "has its environments first")):
+                if left_out == name:
+                    self.assertIn(words, says)
         self.assertFalse(self.plan(alerts=False, **self.FIRST)[0], "the backup account's alerts come first")
 
     def test_the_service_comes_after_the_store_and_with_an_issuer_of_its_own(self):
