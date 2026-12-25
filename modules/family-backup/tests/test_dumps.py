@@ -144,7 +144,7 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(hollow({**good, "rows": {**rows, "events": 70}}, order=order), 0)  # what ends by itself
             self.assertEqual(hollow({**good, "rows": {**rows, "events": 10}}, order=order), 1)
             self.assertEqual(hollow({**good, "rows": {**rows, "households": 1}}, order=order), 1)
-            self.assertEqual(hollow({**good, "rows": {"households": 2, "events": 98}}, order=order), 1)
+            self.assertEqual(hollow({**good, "rows": {"households": 2, "events": 98}}, order=order), 2)  # emptied, and gone
             self.assertEqual(hollow({**good, "ledger": {"last": 3, "lineage": "l"}}, order=order), 1)
             self.assertEqual(hollow({**good, "ledger": {"last": 9, "lineage": "other"}}, order=order), 1)
             self.assertEqual(hollow({**good, "ledger": None}, order=order), 1)
