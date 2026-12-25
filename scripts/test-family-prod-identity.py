@@ -247,10 +247,10 @@ class AppPaths(unittest.TestCase):
     def test_only_single_addresses_under_the_apps_are_taken(self):
         body = variable("family_prod_identity_app_paths")
         pattern = re.compile(re.search(r'can\(regex\("(.*?)", path\)\)', body)[1])
-        for path in ("v1/app/signin-nonce", "v1/app/me", "v1/app/a/b_c"):
+        for path in ("v1/app/signin-nonce", "v1/app/me", "v1/app/a_b-c"):
             self.assertTrue(pattern.search(path), path)
         for path in ("v1/app", "v1/app/", "v1/appx/me", "v1/family", "/v1/app/me", "v1/app/*", "v1/app/me*", "v1/app/..", "v1/app/../family",
-                     "v1/app/me/", "v1/app//me", "v1/app/a.b", "v1/app/a?b", "v1/app/%2e%2e", ""):
+                     "v1/app/me/", "v1/app/a/b", "v1/app//me", "v1/app/a.b", "v1/app/a?b", "v1/app/%2e%2e", ""):
             self.assertFalse(pattern.search(path), path)
 
     def test_one_application_for_each_path_after_the_address(self):
@@ -260,6 +260,12 @@ class AppPaths(unittest.TestCase):
         self.assertIn("cloudflare_zero_trust_access_policy.family_prod_identity_app[0].id", app)
         self.assertEqual(CODE.count("cloudflare_zero_trust_access_policy.family_prod_identity_app[0].id"), 1)
         self.assertEqual(depends(app), ["cloudflare_workers_custom_domain.family_prod_identity"])
+
+    def test_only_what_the_owner_agreed_to_for_production_is_opened(self):
+        app = block("cloudflare_zero_trust_access_application", "family_prod_identity_app")
+        self.assertRegex(app, r"precondition \{\s+condition\s+= contains\(local\.family_prod_identity_agreed_paths, each\.value\)\n")
+        # empty until his yes: whoever fills it changes this line too
+        self.assertRegex(CODE, r"\n  family_prod_identity_agreed_paths = \[\]\n")
         self.assertNotIn("*", app)
 
 
@@ -283,12 +289,27 @@ elif os.environ["HELD"]: print(os.environ["HELD"])
 else: sys.exit("An error occurred (ResourceNotFoundException)")
 """
 
-NPX = """#!/bin/sh
-echo "$*" >> "$STAND_IN/npx-log"
-case "$*" in
-  *"secret list"*) [ -z "$NO_WORKER" ] ;;
-  *) cat > "$STAND_IN/worker"; echo "Successfully created" ;;
-esac
+# The Worker family-web: keeps each call, takes the body of a PUT from the curl config on stdin.
+WEB = f"""#!{sys.executable}
+import json, os, re, sys
+from pathlib import Path
+here = Path(os.environ["STAND_IN"])
+config = sys.stdin.read()
+with open(here / "web-log", "a") as log:
+    log.write(json.dumps({{"argv": sys.argv[1:], "config": config, "env": sorted(os.environ)}}) + "\\n")
+body = re.search(r'^data-raw = (.*)$', config, re.M)
+if os.environ["NO_WORKER"]:
+    print(json.dumps({{"success": False, "errors": [{{"code": 10007}}]}}))
+elif not body:
+    print(json.dumps({{"success": True, "result": []}}))
+else:
+    sent = json.loads(json.loads(body[1]))
+    if sent["name"] == os.environ["REFUSE"]:
+        print(json.dumps({{"success": False, "errors": []}}))
+    else:
+        with open(here / "worker", "a") as worker:
+            worker.write(json.dumps(sent) + "\\n")
+        print(json.dumps({{"success": True, "result": {{"name": sent["name"]}}}}))
 """
 
 HALVES = {"FAMILY_DIRECTORY_ACCESS_ID": "0123456789abcdef.access", "FAMILY_DIRECTORY_ACCESS_SECRET": "example-half-".ljust(64, "0")}
@@ -300,23 +321,25 @@ class Loader(unittest.TestCase):
     def run_it(self, *args, held=HALVES, **more):
         with tempfile.TemporaryDirectory() as tmp:
             here = Path(tmp)
-            for name, text in (("aws", AWS), ("npx", NPX), ("terraform", TERRAFORM)):
+            for name, text in (("aws", AWS), ("curl", WEB), ("terraform", TERRAFORM)):
                 (here / name).write_text(text)
                 (here / name).chmod(0o700)
             env = {"STAND_IN": tmp, "HOME": tmp, "PATH": f"{tmp}:{os.environ['PATH']}", "HELD": held if isinstance(held, str) else json.dumps(held),
-                   "FAMILY_ACCOUNT": "000000000000", "SESSION": "ASIAFAMILY\tfake-secret\tfake-session", "NO_WORKER": "",
+                   "FAMILY_ACCOUNT": "000000000000", "SESSION": "ASIAFAMILY\tfake-secret\tfake-session", "NO_WORKER": "", "REFUSE": "",
                    "HELD_family_prod_identity_server_secret": "constellation/prod/family-directory-access",
                    "HELD_family_prod_identity_account_id": ACCOUNT, **more}
             r = subprocess.run(["bash", "-x", str(LOADER), *args], capture_output=True, text=True, env=env, timeout=60)
             read = lambda name: (here / name).read_text() if (here / name).exists() else ""
-            shown = r.stdout + r.stderr + read("log") + read("npx-log")
+            web = [json.loads(line) for line in read("web-log").splitlines()]
+            shown = r.stdout + r.stderr + read("log") + json.dumps([call["argv"] for call in web])
             self.assertFalse(any(half[:10] in shown for half in HALVES.values()), "a half was seen")
-            return r, read("put"), read("worker"), read("log").splitlines(), read("npx-log")
+            stored = [json.loads(line) for line in read("worker").splitlines()]
+            return r, read("put"), stored, read("log").splitlines(), web
 
     def test_the_server_s_goes_into_production_s_account_alone(self):
-        r, put, worker, log, npx = self.run_it("server")
+        r, put, worker, log, web = self.run_it("server")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((r.stdout.strip(), json.loads(put), worker, npx), ("constellation/prod/family-directory-access", HALVES, "", ""))
+        self.assertEqual((r.stdout.strip(), json.loads(put), worker, web), ("constellation/prod/family-directory-access", HALVES, [], []))
         self.assertIn("--secret-id family-prod/directory-access ", log[0])
         self.assertIn("arn:aws:iam::000000000000:role/FamilyAccountBootstrapRole", "".join(log))
         self.assertEqual([line.split()[0] for line in log if "describe-secret" in line or "put-secret-value" in line], ["ASIAFAMILY", "ASIAFAMILY"])
@@ -329,22 +352,35 @@ class Loader(unittest.TestCase):
         self.assertNotIn("put-secret-value", "".join(log))
 
     def test_the_website_s_goes_to_its_worker_which_has_to_be_there(self):
-        r, put, worker, log, npx = self.run_it("website")
+        r, put, worker, log, web = self.run_it("website")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((put, json.loads(worker)), ("", HALVES))
+        self.assertEqual((put, {one["name"]: one["text"] for one in worker}, {one["type"] for one in worker}), ("", HALVES, {"secret_text"}))
         self.assertIn("--secret-id workers-prod/family-web/terraform ", log[0])
         self.assertNotIn("sts", "".join(log))
-        self.assertEqual([line.split()[2:] for line in npx.splitlines()], [["secret", "list", "--name", "family-web"], ["secret", "bulk", "--name", "family-web"]])
-        r, _, worker, _, npx = self.run_it("website", NO_WORKER="1")
-        self.assertEqual((r.returncode, worker), (1, ""))
-        self.assertNotIn("bulk", npx)
+        self.assertEqual(len(web), 3)
+        for call in web:
+            self.assertEqual(call["argv"][-3:], ["--config", "-", f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/workers/scripts/family-web/secrets"])
+            self.assertIn('header = "Authorization: Bearer example-deploy-token"', call["config"])
+            self.assertNotIn("JSON", call["env"])
+        r, _, worker, _, web = self.run_it("website", NO_WORKER="1")
+        self.assertEqual((r.returncode, worker, len(web)), (1, [], 1))
+
+    def test_a_second_half_that_is_refused_is_said(self):
+        r, _, worker, _, _ = self.run_it("website", REFUSE="FAMILY_DIRECTORY_ACCESS_SECRET")
+        self.assertEqual((r.returncode, [one["name"] for one in worker]), (1, ["FAMILY_DIRECTORY_ACCESS_ID"]))
+        self.assertIn("one half may be new and the other old", r.stderr)
+
+    def test_no_tool_is_fetched_and_the_aws_cli_reads_no_file(self):
+        text = LOADER.read_text()
+        self.assertNotRegex(text, r"\b(npx|npm|wrangler)\b|/tmp")
+        self.assertIn("\nexport AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null\n", text)
 
     def test_anything_but_the_whole_token_stores_nothing(self):
         one, two = HALVES.items()
         for mode in ("server", "website"):
             for held in ("", "{}", "not json", dict([one]), dict([two]), {**HALVES, "OTHER": "x"}, {**HALVES, two[0]: ""}):
                 r, put, worker, _, _ = self.run_it(mode, held=held)
-                self.assertEqual((r.returncode, put, worker), (1, "", ""), (mode, held))
+                self.assertEqual((r.returncode, put, worker), (1, "", []), (mode, held))
         for case in (dict(SESSION=""), dict(SESSION="None\tNone\tNone"), dict(FAMILY_ACCOUNT="null"), dict(HELD_family_prod_identity_server_secret="")):
             r, put, _, _, _ = self.run_it("server", **case)
             self.assertEqual((r.returncode, put), (1, ""), case)

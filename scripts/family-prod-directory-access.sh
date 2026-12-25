@@ -5,17 +5,20 @@
 #   scripts/family-prod-directory-access.sh server    after Family's stack has made the secret in Family's production account
 #   scripts/family-prod-directory-access.sh website   after the Worker family-web has been put up
 #
-# Both halves go from this account's secret through pipes, never into an argument, a file or onto the screen. The server's secret
-# there holds nothing else, so it is written whole. The Worker keeps its other secrets. Either can be run again at any time.
+# Both halves go from this account's secret through pipes, never into an argument, a file or onto the screen. The AWS CLI reads no
+# configuration or credentials file here, so that no setting there records what it was answered. The server's secret there holds
+# nothing else, so it is written whole. The Worker keeps its other secrets. Either can be run again at any time.
 set -euo pipefail
 { set +x; } 2>/dev/null
+set +a
 case "${1:-}:$#" in
   server:1) FROM=family-prod/directory-access ;;
   website:1) FROM=workers-prod/family-web/terraform ;;
   *) echo "usage: family-prod-directory-access.sh server|website" >&2; exit 2 ;;
 esac
-unset ACCOUNT ID SECRET TOKEN CLOUDFLARE_API_TOKEN JSON line # an exported name would hand its new value to every program below
+unset ACCOUNT ID SECRET TOKEN JSON token account answered # an exported name would hand its new value to every program below
 
+export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
 held() { aws secretsmanager get-secret-value --region us-west-1 --secret-id "$1" --query SecretString --output text; }
 # The record, if it holds the whole token and nothing else.
 halves() {
@@ -44,14 +47,23 @@ if [[ "$1" == server ]]; then
   printf %s "$JSON" | there put-secret-value --region us-west-1 --secret-id "$TO" --secret-string file:///dev/stdin --query Name --output text ||
     { echo "could not store it, or could not hear that it was stored (AWS's words are above). Run this again" >&2; exit 1; }
 else
-  export CLOUDFLARE_ACCOUNT_ID
-  CLOUDFLARE_ACCOUNT_ID=$(terraform output -raw family_prod_identity_account_id) || CLOUDFLARE_ACCOUNT_ID=""
-  [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "no Cloudflare account in Terraform's outputs: run this in the applied checkout. Nothing was stored" >&2; exit 1; }
-  CLOUDFLARE_API_TOKEN=$(held cloudflare-workers-deploy-token | tr -d '\n')
-  export CLOUDFLARE_API_TOKEN
-  # Wrangler would make a Worker that is not there, so it is asked first.
-  (cd /tmp && npx --yes wrangler@4.147.0 secret list --name family-web >/dev/null </dev/null) ||
-    { echo "the Worker family-web is not there, or could not be looked at (Wrangler's words are above). Put it up first. Nothing was stored" >&2; exit 1; }
-  printf %s "$JSON" | (cd /tmp && npx --yes wrangler@4.147.0 secret bulk --name family-web 2>&1 | grep -E "Successfully|Error|ERROR" | sed 's/^/  wrangler: /') ||
-    { echo "could not store it, or could not hear that it was stored. Run this again" >&2; exit 1; }
+  account=$(terraform output -raw family_prod_identity_account_id) || account=""
+  [[ "$account" =~ ^[0-9a-f]{32}$ ]] || { echo "no Cloudflare account in Terraform's outputs: run this in the applied checkout. Nothing was stored" >&2; exit 1; }
+  token=$(held cloudflare-workers-deploy-token | tr -d '\n')
+  [[ "$token" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "no deploy token could be read. Nothing was stored" >&2; exit 1; }
+  url="https://api.cloudflare.com/client/v4/accounts/$account/workers/scripts/family-web/secrets"
+  # send, after a curl config on stdin: the token and the value are never arguments.
+  send() { curl -q --proto '=https' --max-time 30 --silent --show-error --config - "$url"; }
+  auth() { printf 'header = "Authorization: Bearer %s"\n' "$token"; }
+  answered=$(auth | send) && printf '%s' "$answered" | jq -e '.success == true' >/dev/null ||
+    { echo "the Worker family-web is not there, or could not be looked at. Put it up first. Nothing was stored" >&2; exit 1; }
+  for name in FAMILY_DIRECTORY_ACCESS_ID FAMILY_DIRECTORY_ACCESS_SECRET; do
+    answered=$({
+      auth
+      printf 'request = "PUT"\nheader = "Content-Type: application/json"\n'
+      printf %s "$JSON" | jq -r --arg name "$name" '"data-raw = " + ({name: $name, text: .[$name], type: "secret_text"} | tojson | tojson)'
+    } | send) && printf '%s' "$answered" | jq -e --arg name "$name" '.success == true and .result.name == $name' >/dev/null ||
+      { echo "could not store $name, or could not hear that it was stored: one half may be new and the other old. Run this again" >&2; exit 1; }
+    echo "  family-web: $name stored"
+  done
 fi

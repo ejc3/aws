@@ -2465,7 +2465,8 @@ and every plan warns in the last 60 days.
 
 **The phone app's addresses.** `family_prod_identity_app_paths` is empty. Each path named there, as `v1/app/example-name`, gets
 an Access application of its own with no sign-in. Access also matches whatever is under a path, so name only an address with
-nothing beneath it. A path that doesn't begin `v1/app/`, or has `*` or `..` in it, stops the plan.
+nothing beneath it. A path that isn't one part under `v1/app/`, or that isn't on `family_prod_identity_agreed_paths` (what the owner has
+said yes to for production, empty now), stops the plan. A caller's token passes Cloudflare's sign-in and nothing more.
 
 ## Family production backup and recovery
 

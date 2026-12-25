@@ -86,7 +86,7 @@ variable "family_prod_identity_app_paths" {
   default     = []
   description = "Addresses of the identity service that answer with no sign-in, each under v1/app/ and named by itself (v1/app/example-name). Needs family_prod_identity_address_enabled."
   validation {
-    condition     = alltrue([for path in var.family_prod_identity_app_paths : can(regex("^v1/app(/[A-Za-z0-9_-]+)+$", path))])
+    condition     = alltrue([for path in var.family_prod_identity_app_paths : can(regex("^v1/app/[A-Za-z0-9_-]+$", path))])
     error_message = "Every path of family_prod_identity_app_paths begins v1/app/ and names one address: no \"*\", no \"..\", no empty part and no slash at the end."
   }
   validation {
@@ -152,6 +152,10 @@ locals {
     website = { token = "family-prod-website-directory", record = "workers-prod/family-web/terraform" }
   }
   family_prod_identity_callers_on = { for name, caller in local.family_prod_identity_callers : name => caller if var.family_prod_identity_callers_enabled }
+  # What the owner's yes covers for production: family_prod_identity_app_paths names nothing that is not here. None yet: his yes of
+  # 2026-12-23 and 2026-12-24 was for staging. Fill it in a reviewed change, with the day of his yes for these addresses.
+  family_prod_identity_agreed_paths = []
+
   # The secret in Family's production account that the API server reads. Family's stack makes it, empty.
   family_prod_identity_server_secret = "constellation/prod/family-directory-access"
 
@@ -300,6 +304,7 @@ data "cloudflare_zero_trust_access_policy" "family_prod_identity_given" {
 }
 
 # The whole host behind the sign-in: the policies given, then the two environments' tokens, then the two callers' while they are on.
+# A caller's token passes Cloudflare's sign-in and nothing more: the service checks every request itself.
 resource "cloudflare_zero_trust_access_application" "family_prod_identity_host" {
   count            = local.family_prod_identity_address
   account_id       = var.family_prod_identity_account_id
@@ -512,4 +517,11 @@ resource "cloudflare_zero_trust_access_application" "family_prod_identity_app" {
   policies     = [{ id = cloudflare_zero_trust_access_policy.family_prod_identity_app[0].id, precedence = 1 }]
   # The rest of the host is behind the sign-in, and routed, before any of it is not.
   depends_on = [cloudflare_workers_custom_domain.family_prod_identity]
+
+  lifecycle {
+    precondition {
+      condition     = contains(local.family_prod_identity_agreed_paths, each.value)
+      error_message = "Only an address that the owner has agreed to for production may be named here (family_prod_identity_agreed_paths)."
+    }
+  }
 }
