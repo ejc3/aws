@@ -3802,6 +3802,11 @@ environment. Terraform creates that environment, limited to `main`, with the var
 named `AWS_TESTFLIGHT_ROLE_ARN`, because that name is GWW's repository variable. The environment holds no
 secrets. The beta review contact is set in App Store Connect itself.
 
+**Production's build of the same app** (`dolphin-labs-family-testflight-prod.tf`): the same workflow, asked for
+`production`, in the environment `testflight-family-prod` with a role of its own and production's three addresses. It is
+refused until `family_production_build` there says `"on"`, which is the owner's yes and a pull request of its own. From then on
+staging is no longer built under Family's app id, and the next build on a phone is production's.
+
 **Costume Party's internal TestFlight job (`testflight-costume.yml`).**
 `dolphin-labs-costume-testflight.tf` creates the `dolphin-labs-costume-testflight`
 role and `testflight-costume` environment in `dolphin-labs-hq/dolphin-labs`.
