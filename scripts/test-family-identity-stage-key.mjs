@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { ADDED, add, checkAccounts, CONTAINER, load, make, newSeedKey, newValue, publicHalf, reviewable, reviewAddress, tooEarly } from "./family-identity-stage-key.mjs";
+import { ADDED, add, AGENTS, checkAccounts, CONTAINER, load, make, newSeedKey, newValue, publicHalf, shownAddresses, tooEarly } from "./family-identity-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const NOW = () => null;
@@ -65,7 +65,7 @@ test("a container with a value is left alone, and a failure stores nothing or sa
   await assert.rejects(make(refusing), /could not store the key: example refusal/);
 });
 
-/** The keys, and not the checks' accounts and App Review's address, which have tests of their own below. */
+/** The keys, and not the checks' accounts and the shown addresses, which have tests of their own below. */
 const KEYS = Object.entries(ADDED).filter(([, { anew }]) => !anew);
 
 test("each further key goes in beside what is there, on stdin, and is never shown; the copies' public half is", async () => {
@@ -148,7 +148,7 @@ test("no key is made twice, nor where the federation key is not, and no refusal 
   for (const which of Object.keys(ADDED)) {
     const there = newSeedKey();
     for (const [answer, outcome] of [
-      // App Review's address is compared first: below
+      // the shown addresses are looked at first: below
       ...(which === "review" ? [] : [[current(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret, [ADDED[which].name]: there })), /already has/]]),
       [current(JSON.stringify({ OTHER: secret })), /does not hold the federation key/],
       [current(`not json ${secret}`), /does not hold the federation key/],
@@ -195,15 +195,16 @@ test("no further key is made before the deployed service knows it, or while a de
 const ACCOUNT = /^(parent|other)-([a-z0-9]{32})@family-smoke\.invalid ([23456789ABCDEFGHJKMNPQRSTVWXYZ]{16})$/;
 const FEDERATION = { AWS_FEDERATION_SIGNING_KEYS: "example" };
 /** The CLI over one container and people/addresses: what it was asked, and what the container was given. */
-const over = (held, people) => {
+const over = (held, agents = ok()) => {
   const calls = [];
   const run = (args, input) => {
     calls.push([args, input]);
-    if (args.includes("people/addresses")) return people;
+    if (args.includes(AGENTS)) return agents;
     return { "get-secret-value": current(JSON.stringify(held)), "put-secret-value": ok("example-version-2\n") }[args[0]] ?? ok();
   };
-  const stored = () => JSON.parse(calls.find(([args]) => args[0] === "put-secret-value")[1]);
-  return { run, calls, stored, shown: () => JSON.stringify(calls.map(([args]) => args)) };
+  const put = (where) => calls.find(([args]) => args[0] === "put-secret-value" && args.includes(where));
+  const stored = () => JSON.parse(put(CONTAINER)[1]);
+  return { run, calls, put, stored, shown: () => JSON.stringify(calls.map(([args]) => args)) };
 };
 
 test("the checks' accounts are two, random, with no part in common, and shown nowhere", async () => {
@@ -241,65 +242,50 @@ test("new codes keep the two addresses, whose accounts they are, and replace not
   await assert.rejects(add("app-token", over({ ...FEDERATION, APP_TOKEN_KEY: newSeedKey() }).run, NOW, true), /is not replaced here/);
 });
 
-test("App Review's address is the one that people/addresses has, with a second of the same mailbox, and is shown nowhere", async () => {
-  const people = (review_email) => ok(`${JSON.stringify({ family_stage_smoke: { review_email }, other: "private-example" })}\n`);
-  for (const [again, held] of [[false, FEDERATION], [true, { ...FEDERATION, REVIEW_ADDRESS: "old@example.com" }]]) {
-    const aws = over(held, people("review+example@example.com"));
+const SHOWN = /^(review\+([a-z0-9]{32}))@family-mail\.dolphin-labs\.dev \1-second@family-mail\.dolphin-labs\.dev$/;
+
+test("the two shown addresses are drawn, go to the service and to our agents, and are shown nowhere", async () => {
+  for (const [again, held] of [[false, FEDERATION], [true, { ...FEDERATION, REVIEW_ADDRESS: "typed@example.com typed+second@example.com" }]]) {
+    const aws = over(held);
     const said = await add("review", aws.run, NOW, again);
-    assert.deepEqual(aws.stored(), { ...FEDERATION, REVIEW_ADDRESS: "review+example@example.com review+example-second@example.com" });
-    for (const secret of ["review+", "private-example", "old@"]) assert.equal((said + aws.shown()).includes(secret), false);
+    const { REVIEW_ADDRESS: now, ...rest } = aws.stored();
+    assert.deepEqual(rest, FEDERATION);
+    const [, , drawn] = SHOWN.exec(now);
+    const [first, second] = now.split(" ");
+    assert.deepEqual(JSON.parse(aws.put(AGENTS)[1]), { first, second });
+    // our agents get them last: never two that the service's container doesn't have
+    const at = (what) => aws.calls.findIndex(([args]) => what(args));
+    assert.ok(at((args) => args[0] === "update-secret-version-stage") < at((args) => args.includes(AGENTS)));
+    for (const secret of [drawn, "typed"]) assert.equal((said + aws.shown()).includes(secret), false);
   }
-  // where the container has another one, asked again without `anew` it doesn't pass for done: whoever learned the old one could still sign in
-  const now = "review+example@example.com review+example-second@example.com";
-  const moved = over({ ...FEDERATION, REVIEW_ADDRESS: "old@example.com old+second@example.com" }, people("review+example@example.com"));
-  const why = await add("review", moved.run, NOW).then(assert.fail, (e) => e.message);
-  assert.match(why, /has another REVIEW_ADDRESS than people\/addresses gives: run `review anew`, then `load`; nothing was made/);
-  for (const secret of ["review+", "old"]) assert.equal(why.includes(secret), false);
-  assert.equal(moved.calls.some(([args]) => args[0] === "put-secret-value"), false);
-  for (const again of [false, true]) {
-    const same = over({ ...FEDERATION, REVIEW_ADDRESS: now }, people("review+example@example.com"));
-    assert.match(await add("review", same.run, NOW, again), /already has App Review's address and the second one; nothing was made$/);
-    assert.equal(same.calls.some(([args]) => args[0] === "put-secret-value"), false);
-  }
-  // and `anew` makes the first one too: nobody has one that would be lost
-  const first = over(FEDERATION, people("review+example@example.com"));
-  await add("review", first.run, NOW, true);
-  assert.equal(first.stored().REVIEW_ADDRESS, now);
-  for (const [answer, why] of [
-    [failed("AccessDeniedException"), /could not read people\/addresses: AccessDenied/],
-    [ok("not json private-example"), /has no family_stage_smoke.review_email/],
-    [ok('{"other":"private-example"}'), /has no family_stage_smoke.review_email/],
-    ...["private-example", "private-example@b", "a private-example@example.com", "private-example@family-smoke.invalid", "private-example@FAMILY-SMOKE.INVALID"].map((a) => [
-      people(a),
-      /has no family_stage_smoke.review_email/,
-    ]),
-  ]) {
-    const aws = over(FEDERATION, answer);
-    const said = await add("review", aws.run, NOW).catch((e) => e.message);
-    assert.match(said, why);
-    assert.equal(said.includes("private-example"), false);
-    assert.equal(aws.calls.some(([args]) => args[0] === "put-secret-value"), false);
-  }
-  assert.throws(() => reviewAddress(() => people(undefined)));
-  assert.equal(reviewAddress(() => people("Review@Example.com")), "review@example.com review+second@example.com");
-  // one that would be too long
-  assert.throws(() => reviewAddress(() => people(`${"a".repeat(60)}@example.com`)), (e) => /no second address/.test(e.message) && !e.message.includes("@"));
+  assert.equal(new Set(Array.from({ length: 50 }, () => SHOWN.exec(shownAddresses())[2])).size, 50);
 });
 
-/** What neither side takes. */
-const REFUSED = [
-  ...["@example..com", "@example.com.", "@example.com,", "@example.com:80", "@exa_mple.com", "@192.0.2.1", "@localhost", "@example.com/x"].map((d) => `a${d}`),
-  ...["a..b", ".a", "a.", "a,b", '"a"', "<a", "a".repeat(65), ""].map((l) => `${l}@example.com`),
-  ...["@x.invalid", "@family-smoke.example.com"].map((d) => `a${d}`),
-];
+test("asked again it makes nothing and gives our agents what the service has; one that was typed is no such thing", async () => {
+  const now = shownAddresses();
+  const [first, second] = now.split(" ");
+  const same = over({ ...FEDERATION, REVIEW_ADDRESS: now });
+  assert.match(await add("review", same.run, NOW), /already has the two shown addresses; nothing was made$/);
+  assert.equal(same.put(CONTAINER), undefined);
+  assert.deepEqual(JSON.parse(same.put(AGENTS)[1]), { first, second });
+  for (const typed of ["typed@example.com typed+second@example.com", first, `${second} ${first}`, `${first} ${shownAddresses().split(" ")[1]}`]) {
+    const aws = over({ ...FEDERATION, REVIEW_ADDRESS: typed });
+    const why = await add("review", aws.run, NOW).then(assert.fail, (e) => e.message);
+    assert.match(why, /has a REVIEW_ADDRESS that wasn't made here: run `review anew`, then `load`; nothing was made/);
+    for (const secret of ["typed", first.slice(7, 39)]) assert.equal(why.includes(secret), false);
+    assert.deepEqual(aws.calls.map(([args]) => args[0]), ["get-secret-value"]);
+  }
+});
 
-test("an address is taken as the service takes it, and one it would refuse is refused here", () => {
-  for (const [given, taken] of [
-    [" Review+Example@Example.COM ", "review+example@example.com"],
-    ["a@b\u00fccher.example", "a@xn--bcher-kva.example"],
-  ])
-    assert.equal(reviewable(given), taken);
-  for (const bad of [...REFUSED, undefined, null, 5, ["a@example.com"]]) assert.equal(reviewable(bad), null, String(bad));
+test("if our agents can't be given them, it says so, and asked again it goes on from there", async () => {
+  const aws = over(FEDERATION, failed("AccessDeniedException"));
+  const why = await add("review", aws.run, NOW).then(assert.fail, (e) => e.message);
+  assert.match(why, /family-identity-review doesn't have them yet. Run `review` again, without `anew`: AccessDenied/);
+  const held = aws.stored();
+  assert.equal(why.includes(held.REVIEW_ADDRESS.slice(7, 39)), false);
+  const then = over(held);
+  await add("review", then.run, NOW);
+  assert.equal(JSON.parse(then.put(AGENTS)[1]).first, held.REVIEW_ADDRESS.split(" ")[0]);
 });
 
 /** GitHub, with runs in these states before the load and after it, and how many moved since. */
@@ -370,19 +356,11 @@ test("a load says that it may be lost if a deploy ran before it or moved meanwhi
   assert.throws(() => load(broken.run(1), broken.ask), /the load failed/);
 });
 
-/** By the loader's own pattern. */
-test("the loader takes every address that is made here, and none that isn't", () => {
+test("the loader takes what is drawn here", () => {
   const source = fs.readFileSync(fileURLToPath(new URL("./workers-stage-secrets.sh", import.meta.url)), "utf8");
   // Python's words for a named group, in JavaScript's
-  const [, box, domain] = /^    box, domain = r"(.+)", r"(.+)"$/m.exec(source);
-  const whole = /^    review = (.+)$/m.exec(source)[1].replace('" + box + "', () => box).replace('" + domain + "', () => domain).slice(1, -1);
-  const pattern = new RegExp(`^(?:${whole.replaceAll("(?P<", "(?<").replace(/\(\?P=(\w+)\)/g, "\\k<$1>")})$`);
-  for (const a of ["a@example.com", "review+example@mail.example.com", "a.b_c'd@x-y.example", "a@xn--bcher-kva.example", `${"a".repeat(64)}@b.example`]) {
-    assert.equal(reviewable(a), a);
-    assert.match(a, pattern);
-    if (a.indexOf("@") < 58) assert.match(reviewAddress(() => ok(JSON.stringify({ family_stage_smoke: { review_email: a } }))), pattern);
-  }
-  for (const bad of [...REFUSED, "A@example.com"]) assert.doesNotMatch(bad, pattern);
+  const form = /^    review = r"(.+)"$/m.exec(source)[1].replace("(?P<", "(?<").replace(/\(\?P=(\w+)\)/g, "\\k<$1>");
+  for (let i = 0; i < 20; i++) assert.match(shownAddresses(), new RegExp(`^(?:${form})$`));
 });
 
 test("an argument it does not know makes nothing", () => {

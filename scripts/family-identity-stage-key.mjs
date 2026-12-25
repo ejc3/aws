@@ -3,16 +3,16 @@
 //   node scripts/family-identity-stage-key.mjs app-token    beside it, the key it signs people's app tokens with
 //   node scripts/family-identity-stage-key.mjs copies       beside it, the key it signs the copies of Family's keys with
 //   node scripts/family-identity-stage-key.mjs checks       beside it, the two accounts that a release's checks sign in as
-//   node scripts/family-identity-stage-key.mjs review       beside it, the address that App Review signs in with, and a second one for a made-up household of two
+//   node scripts/family-identity-stage-key.mjs review       beside it, two addresses whose code is shown, for a made-up household of two, and a copy for our own agents
 //   node scripts/family-identity-stage-key.mjs load         gives the Worker what the container holds, and says if a deploy may have lost it
-// `checks` and `review` take `anew` after them: new codes for the same two accounts, or the address as people/addresses has it now.
+// `checks` and `review` take `anew` after them: new codes for the same two accounts, or two new addresses.
 // Run it on the primary jumpbox, after the apply that makes the container (family-identity-stage.tf has the
 // order). The first key signs one thing, the broker's tokens to AWS STS (family-key-broker.tf). The second signs what tells
 // Family's API who is asking, once dolphin-labs opens routes there. The third shows whoever restores that a copy is the
 // service's own (dolphin-labs docs/family/KEY-COPIES.md): its public half is printed, to be kept with what restores.
 // Each key goes from this process to the AWS CLI's stdin and is never on a command line, in a file or printed. A key that is
-// there is left alone: replacing one is a rotation, in which both keys must be accepted for a time. The checks' codes and App
-// Review's address are no keys (dolphin-labs docs/IDENTITY-SERVICE.md, "Codes on staging"): there the old one just stops.
+// there is left alone: replacing one is a rotation, in which both keys must be accepted for a time. The checks' codes and the
+// shown addresses are no keys (dolphin-labs docs/IDENTITY-SERVICE.md, "Codes on staging"): there the old one just stops.
 import { spawnSync } from "node:child_process";
 import { createPrivateKey, createPublicKey, randomBytes, randomInt, webcrypto } from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -72,44 +72,28 @@ export function checkAccounts(old) {
   return lines.map((address) => `${address} ${code()}`).join("\n");
 }
 
-const PEOPLE = ["--region", "us-west-1", "--secret-id", "people/addresses"];
+/** Where our own agents read the shown addresses (family-identity-stage.tf): whoever may already open the service through Access. */
+export const AGENTS = "workers-stage-agents/family-identity-review";
 
-/** An address as the service takes it for App Review (dolphin-labs services/identity/src/address.ts, codes.ts, stage-codes.ts), or null. */
-export function reviewable(v) {
-  if (typeof v !== "string" || v.length > 254) return null;
-  const [, local, name] = /^([^@\s]{1,64})@([^@\s/\\:?#%[\]]{1,189})$/.exec(v.normalize("NFC").trim().toLowerCase()) ?? [];
-  // no quotes, comments or second spelling before the @
-  if (!name || !/^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*$/.test(local) || !URL.canParse(`http://${name}`)) return null;
-  const domain = new URL(`http://${name}`).hostname;
-  // a name with a dot in it and no IP address. Its code is shown to whoever asks, and none of the checks' ever is
-  if (!/^([a-z0-9-]{1,63}\.)+(?!\d+$)[a-z0-9-]{1,63}$/.test(domain) || domain.endsWith(".invalid") || domain.startsWith("family-smoke.")) return null;
-  return `${local}@${domain}`;
+const MADE_UP = /^(review\+[a-z0-9]{32}@family-mail\.dolphin-labs\.dev) (review\+[a-z0-9]{32}-second@family-mail\.dolphin-labs\.dev)$/;
+const ours = (v) => {
+  const [, one, two] = MADE_UP.exec(v) ?? [];
+  return one !== undefined && two === one.replace("@", "-second@") ? { first: one, second: two } : null;
+};
+
+/**
+ * Two addresses of one mailbox of ours, whose code the service shows to whoever asks (dolphin-labs services/identity/src/stage-codes.ts).
+ * So they are drawn here, and nobody types or picks them.
+ */
+export function shownAddresses() {
+  const one = `review+${drawn(32, "abcdefghijklmnopqrstuvwxyz0123456789")}@family-mail.dolphin-labs.dev`;
+  return `${one} ${one.replace("@", "-second@")}`;
 }
 
-/**
- * Another address of the same mailbox, so that no code ever goes to somebody else, also once it is mailed again. It has all of the
- * first one in it: another tag there, since somebody has learned it, makes another second one too.
- */
-export const second = (address) => address.replace("@", address.split("@")[0].includes("+") ? "-second@" : "+second@");
-
-/**
- * App Review's address, which staging's review account already has (README "Family web staging"), and `second` beside it. Nobody types
- * either here.
- */
-export function reviewAddress(run = aws) {
-  const got = run(["get-secret-value", ...PEOPLE, "--query", "SecretString", "--output", "text"]);
-  if (got.status !== 0) throw new Error(`could not read people/addresses: ${got.stderr.trim()}`);
-  let address;
-  try {
-    address = reviewable(JSON.parse(got.stdout).family_stage_smoke.review_email);
-  } catch {
-    address = null; // said below, without what was read
-  }
-  if (!address)
-    throw new Error("people/addresses has no family_stage_smoke.review_email that can be used; nothing was made");
-  const other = reviewable(second(address));
-  if (!other) throw new Error("no second address can be made beside family_stage_smoke.review_email; nothing was made");
-  return `${address} ${other}`;
+/** Gives our agents the two that the service has. */
+function tell(run, held) {
+  const put = run(["put-secret-value", "--region", "us-west-1", "--secret-id", AGENTS, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], JSON.stringify(ours(held)));
+  if (put.status !== 0) throw new Error(`the service's container has the two addresses, and ${AGENTS} doesn't have them yet. Run \`review\` again, without \`anew\`: ${put.stderr.trim()}`);
 }
 
 /** The label of a value that is not the current one yet. */
@@ -120,8 +104,8 @@ export const ADDED = {
   "app-token": { name: "APP_TOKEN_KEY", what: "an app-token key" },
   copies: { name: "COPIES_SIGNING_KEY", what: "a key that signs the copies", shown: true },
   checks: { name: "CHECK_ACCOUNTS", what: "the checks' accounts", anew: (_run, old) => checkAccounts(old) },
-  // `given`: from elsewhere and not made here, so what is held can be compared with it, and `anew` is no loss where nothing is held
-  review: { name: "REVIEW_ADDRESS", what: "App Review's address and the second one", anew: (run) => reviewAddress(run), given: true },
+  // `right`: whether what is held was made here; `then`: what follows, also where it is held already
+  review: { name: "REVIEW_ADDRESS", what: "the two shown addresses", anew: () => shownAddresses(), right: ours, then: tell },
 };
 
 const REPO = "repos/dolphin-labs-hq/dolphin-labs";
@@ -186,7 +170,7 @@ export function load(run = loader, ask = gh, now = Date.now) {
  * Secrets Manager checks and does in one step: of two runs at once, for two keys or one, the later is refused and loses nobody's key.
  */
 export async function add(which, run = aws, early = tooEarly, again = false) {
-  const { name, what, shown, anew, given } = ADDED[which];
+  const { name, what, shown, anew, right, then } = ADDED[which];
   if (again && !anew) throw new Error(`${what} is not replaced here; nothing was made`);
   const why = early(name);
   if (why) throw new Error(`${why}; nothing was made`);
@@ -204,11 +188,13 @@ export async function add(which, run = aws, early = tooEarly, again = false) {
   if (typeof held?.AWS_FEDERATION_SIGNING_KEYS !== "string") throw new Error(`${CONTAINER} does not hold the federation key; nothing was made`);
   const half = (key) => (shown ? `\nIts public half: ${publicHalf(key)}` : "");
   const there = Object.hasOwn(held, name);
-  const now = given && anew(run);
-  if (there && (given ? held[name] === now : !again)) return `${CONTAINER} already has ${what}; nothing was made${half(held[name])}`;
-  if (there && !again) throw new Error(`${CONTAINER} has another ${name} than people/addresses gives: run \`${which} anew\`, then \`load\`; nothing was made`);
-  if (!there && again && !given) throw new Error(`${CONTAINER} has no value to replace: run this without \`anew\`; nothing was made`);
-  const key = given ? now : anew ? anew(run, held[name]) : newSeedKey();
+  if (there && !again && right && !right(held[name])) throw new Error(`${CONTAINER} has a ${name} that wasn't made here: run \`${which} anew\`, then \`load\`; nothing was made`);
+  if (there && !again) {
+    then?.(run, held[name]);
+    return `${CONTAINER} already has ${what}; nothing was made${half(held[name])}`;
+  }
+  if (!there && again) throw new Error(`${CONTAINER} has no value to replace: run this without \`anew\`; nothing was made`);
+  const key = anew ? anew(run, held[name]) : newSeedKey();
   const put = run(
     ["put-secret-value", ...AT, "--version-stages", NEXT, "--secret-string", "file:///dev/stdin", "--query", "VersionId", "--output", "text"],
     JSON.stringify({ ...held, [name]: key }),
@@ -217,6 +203,7 @@ export async function add(which, run = aws, early = tooEarly, again = false) {
   const current = run(["update-secret-version-stage", ...AT, "--version-stage", "AWSCURRENT", "--move-to-version-id", put.stdout.trim(), "--remove-from-version-id", read]);
   if (current.status !== 0)
     throw new Error(`the key is not in use, since the container could not be changed, or was changed by somebody else meanwhile. Run this again: ${current.stderr.trim()}`);
+  then?.(run, key);
   return `${CONTAINER}: ${what} ${again ? "is stored anew" : "is stored beside what was there"}. Next: node scripts/family-identity-stage-key.mjs load${half(key)}`;
 }
 
