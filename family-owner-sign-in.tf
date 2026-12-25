@@ -14,7 +14,8 @@
 #    somebody else would show as one too many, or in place of one that doesn't work. Not in a private window, where security keys don't work. Mending is still easy now.
 # 5. keys, rule_on and attach together, and attach = false in the next change. Before that the daily look has been seen to reach the owner's phone. From then on nobody changes the user or the three roles, this repository included, and the plan refuses the rule without the keys.
 #    Not while a rehearsal is tried (family-rehearsal.tf), which changes one of the roles when it comes and when it goes: the plan refuses that as well.
-# 6. The three roles once more, now that the rule is on: sign in, choose the role, open the command window, `aws sts get-caller-identity` shows the role; and
+# 6. THE OWNER signs in once more with EACH key, now that the rule is on, and with the password they set. From now on nobody can have changed either. If one doesn't let them in, the
+#    rule comes off and it begins anew. And the three roles once more: choose the role, open the command window, `aws sts get-caller-identity` shows the role; and
 #    61 minutes after the sign-in a role can't be chosen any more.
 #
 # IF THE RULE IS TAKEN OFF BY HAND, every plan stops until it's back: an apply never puts it back while the owner may be mending. So the owner can take it off alone,
@@ -136,7 +137,7 @@ resource "aws_iam_role_policy" "family_owner_look_there" {
         ]
         Resource = "arn:aws:iam::${module.family_owner_sign_in_stage[each.key].expected.account}:user/family-${each.key}-owner*"
       },
-      { Effect = "Allow", Action = "iam:GetRole", Resource = [for role in module.family_owner_sign_in_stage[each.key].expected.roles : "arn:aws:iam::${module.family_owner_sign_in_stage[each.key].expected.account}:role/${role}"] },
+      { Effect = "Allow", Action = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies"], Resource = [for role in concat(module.family_owner_sign_in_stage[each.key].expected.roles, [module.family_owner_sign_in_stage[each.key].expected.mend.role]) : "arn:aws:iam::${module.family_owner_sign_in_stage[each.key].expected.account}:role/${role}"] },
       { Effect = "Allow", Action = "iam:ListVirtualMFADevices", Resource = "*" },
     ]
   })

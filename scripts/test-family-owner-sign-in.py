@@ -199,7 +199,7 @@ class Account:
         self.r, self.trusts, self.change, self.rules = r, trusts, {}, {"family-guardrails": r["registration"], "family-stage-owner-sign-in": r["rule"]}
 
     def expected(self, known=True):
-        return {"account": ACCOUNT, "roles": ROLES, "rules": {name: {"target": self.ON[name], "content": json.dumps(text)} for name, text in (("family-guardrails", self.r["registration"]), ("family-stage-owner-sign-in", self.r["rule"]))},
+        return {"account": ACCOUNT, "roles": ROLES, "mend": {"role": "family-stage-owner-mend", "trust": json.dumps(self.r["mend_trust"]), "policy": json.dumps(self.r["mend"])}, "rules": {name: {"target": self.ON[name], "content": json.dumps(text)} for name, text in (("family-guardrails", self.r["registration"]), ("family-stage-owner-sign-in", self.r["rule"]))},
                 "users": {name: {"keys": [look.hashed(key) for key in keys] if known else [], "count": len(keys), "policy": json.dumps(self.r["user"])} for name, keys in self.KEYS.items()}}
 
     def __getattr__(self, call):
@@ -210,7 +210,9 @@ class Account:
             "list_access_keys": lambda UserName: {"AccessKeyMetadata": []}, "list_attached_user_policies": lambda UserName: {"AttachedPolicies": []}, "list_groups_for_user": lambda UserName: {"Groups": []},
             "list_ssh_public_keys": lambda UserName: {"SSHPublicKeys": []}, "list_signing_certificates": lambda UserName: {"Certificates": []}, "list_service_specific_credentials": lambda UserName: {"ServiceSpecificCredentials": []},
             "list_user_policies": lambda UserName: {"PolicyNames": ["choose-a-role"]}, "get_user_policy": lambda UserName, PolicyName: {"PolicyDocument": self.r["user"]}, "list_virtual_mfa_devices": lambda: {"VirtualMFADevices": []},
-            "get_role": lambda RoleName: {"Role": {"AssumeRolePolicyDocument": self.trusts[RoleName]}},
+            "get_role": lambda RoleName: {"Role": {"AssumeRolePolicyDocument": self.trusts.get(RoleName, self.r["mend_trust"])}},
+            "list_role_policies": lambda RoleName: {"PolicyNames": ["passwords-and-keys"]}, "list_attached_role_policies": lambda RoleName: {"AttachedPolicies": []},
+            "get_role_policy": lambda RoleName, PolicyName: {"PolicyDocument": self.r["mend"]},
             "list_policies_for_target": lambda TargetId, Filter, NextToken=None: {"Policies": [{"Name": name, "Id": name} for name in self.rules if self.ON[name] == TargetId]} if NextToken else {"Policies": [], "NextToken": "x"},
             "describe_policy": lambda PolicyId: {"Policy": {"Content": json.dumps(self.rules[PolicyId])}}}
         return self.change.get(call, plain[call])
@@ -245,7 +247,9 @@ class LookTests(unittest.TestCase):
                               ({"list_ssh_public_keys": other(SSHPublicKeys=[{}])}, "an SSH key"), ({"list_signing_certificates": other(Certificates=[{}])}, "a certificate"),
                               ({"list_service_specific_credentials": other(ServiceSpecificCredentials=[{}])}, "for a single service"), ({"list_user_policies": other(PolicyNames=["choose-a-role", "more"])}, "something else than reviewed"),
                               ({"get_user_policy": other(PolicyDocument={"Statement": []})}, "something else than reviewed"), ({"get_user": other(User={"PermissionsBoundary": {"x": 1}})}, "has a boundary"),
-                              ({"list_virtual_mfa_devices": other(VirtualMFADevices=[{}])}, "no hardware key was made"), ({"get_role": gone}, "is gone")):
+                              ({"list_virtual_mfa_devices": other(VirtualMFADevices=[{}])}, "no hardware key was made"), ({"get_role": gone}, "is gone"),
+                              ({"list_role_policies": other(PolicyNames=["passwords-and-keys", "more"])}, "by which only you mend it"), ({"list_attached_role_policies": other(AttachedPolicies=[{}])}, "by which only you mend it"),
+                              ({"get_role_policy": other(PolicyDocument={"Statement": []})}, "by which only you mend it")):
             for before in (False, True):
                 self.assertTrue(any(words in one for one in self.found(before, **change)), (words, before))
 
@@ -253,7 +257,7 @@ class LookTests(unittest.TestCase):
         good, = self.trusts[ROLES[0]]["Statement"]
         for statements in ([good, {**good, "Principal": "*"}], [{**good, "Principal": {"AWS": [OWNER]}}], [{**good, "Principal": {"AWS": [OWNER, SPARE], "Service": "x"}}], [{k: v for k, v in good.items() if k != "Condition"}],
                            [{**good, "Condition": {"BoolIfExists": {"aws:MultiFactorAuthPresent": "true"}}}], [{**good, "Condition": {**good["Condition"], "NumericLessThan": {"aws:MultiFactorAuthAge": "43200"}}}], []):
-            self.assertEqual(len(self.found(get_role=lambda RoleName: {"Role": {"AssumeRolePolicyDocument": {"Statement": statements}}})), 3, statements)
+            self.assertEqual(len(self.found(get_role=lambda RoleName: {"Role": {"AssumeRolePolicyDocument": {"Statement": statements}}})), 4, statements)  # the three, and the one for mending
 
     def test_a_key_that_was_exchanged_and_a_rule_that_is_off_are_found_every_day(self):
         account = Account(self.r, self.trusts)

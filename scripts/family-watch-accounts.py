@@ -134,7 +134,8 @@ KEY_WORDS = {
 KEY_LOOKS = ("DescribeKey", "GetKeyLastUsage", "GetKeyPolicy", "GetKeyRotationStatus", "GetPublicKey", "List")
 KEY_GRAVE = {"ReEncrypt", "PutKeyPolicy", "CreateGrant", "DisableKey", "ScheduleKeyDeletion"}
 KEY_ROLES = {"restore": "that opens the copies of Family's encryption keys", "operator": "that approves a restore of Family's encryption keys",
-             "key_end": "that can ask for the end of the key to the copies of Family's encryption keys"}
+             "key_end": "that can ask for the end of the key to the copies of Family's encryption keys",
+             "mend": "that sets the password and the hardware keys of your own sign-in for restores"}
 APPROVED = "approval-"  # what the approval function calls each session, and AWS records with whatever is done in it
 # First in a message, and held back by no limit: these can end what this check sees, or the rules that hold there.
 GRAVE = {"StopLogging", "DeleteTrail", "UpdateTrail", "PutEventSelectors", "LeaveOrganization", "CloseAccount", "AssumeRoot"}

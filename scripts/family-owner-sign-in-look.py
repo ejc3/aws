@@ -90,6 +90,19 @@ def role_as_made(iam, role, expected):
     return [] if statements else [f"nobody may take the role {role}"]
 
 
+def way_in_as_made(iam, mend):
+    """The role by which the owner sets these up and mends them. With the rule on it can do nothing, but the next time it could let in somebody else."""
+    try:
+        held = iam.get_role(RoleName=mend["role"])["Role"]["AssumeRolePolicyDocument"]
+        may, more = iam.list_role_policies(RoleName=mend["role"])["PolicyNames"], iam.list_attached_role_policies(RoleName=mend["role"])["AttachedPolicies"]
+        good = held == json.loads(mend["trust"]) and may == ["passwords-and-keys"] and not more and iam.get_role_policy(RoleName=mend["role"], PolicyName=may[0])["PolicyDocument"] == json.loads(mend["policy"])
+    except Exception as error:
+        if not absent(error):
+            raise
+        good = False
+    return [] if good else [f"the role {mend['role']}, by which only you mend it, is gone or lets in or may do something else"]
+
+
 def rules_missing(organizations, expected):
     """Which of the two rules isn't where it has to be, on the account or on its unit, with the reviewed words."""
     there = set()
@@ -116,6 +129,7 @@ def look(iam, organizations, expected, before=False):
         wrong.append("a second factor that is no hardware key was made in that account")
     for role in expected["roles"]:
         wrong += role_as_made(iam, role, expected)
+    wrong += way_in_as_made(iam, expected["mend"])
     if not before:
         wrong += [f"the rule {name}, which protects it, is off or says something else" for name in rules_missing(organizations, expected)]
     return wrong, keys
