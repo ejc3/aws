@@ -4,7 +4,7 @@
 #
 # Staging's is in Family's staging account, with its copies (family-key-copies.tf). Production's will be in the backup account.
 #
-# OFF, and once on, never off again: a key that is gone leaves copies nobody can open.
+# ON for staging, its rules still off, and never off again: a key that is gone leaves copies nobody can open.
 #
 # ONE STEP AFTER THE OTHER (decided on 2026-12-24), each in a reviewed change of the block below. It is a local and no variable, so that nobody
 # gives a value by hand that no review and no test has seen. scripts/test-family-recovery-key.py (Hold) and the plan both refuse a step too early:
@@ -21,7 +21,7 @@
 locals {
   family_recovery_key = {
     stage = {
-      enabled   = false
+      enabled   = true # the owner's yes: dolphin-labs-hq/dolphin-labs#9836, question 13
       practised = null # { on = "2027-01-05", in = "#1234" }
       rules_on  = false
       lifted    = null # "#1234", only while the rules are off for a reviewed change
@@ -29,9 +29,9 @@ locals {
   }
 }
 
-# Where a restore runs, from modules/family-restore-tasks. Not there yet.
+# Where a restore runs, from modules/family-restore-tasks.
 locals {
-  family_recovery_key_restores = { stage = null }
+  family_recovery_key_restores = { stage = try(module.family_restore_stage["stage"].restores, null) }
 }
 
 resource "terraform_data" "family_recovery_key_gate" {

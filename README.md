@@ -288,7 +288,8 @@ way round: it spends the approval first.)
 **Practice** has a role, a key and a bucket of its own (`family-<env>-recovery-practice`), with made-up copies. It has no right to anything real, so it
 is handed out while the rules are off as well.
 
-It is off: in `family-recovery-key.tf`, `enabled` and `rules_on` are false. Once on, it stays: without this key the copies can't be opened.
+It is on for staging, and its two rules are still off: `enabled` and `rules_on` in `family-recovery-key.tf`. The owner's yes: dolphin-labs-hq/dolphin-labs#9836, question 13. It stays: without this key the copies can't be opened.
+Production has none yet.
 
 **What an administrator can't do any more, once the rules are on.** "Administrator" is anybody in the account that holds the copies: its
 root user, its apply role, and the role this repository applies with.
@@ -351,10 +352,9 @@ nothing real is handed out. An alarm tells every hour of a missing or wrong stat
 on purpose: it would otherwise make a new key and leave the one that the copies are sealed to without its rules. Call the end off
 (`aws kms cancel-key-deletion`, then `aws kms enable-key`), put the key back into the state (`terraform import`), and plan again.
 
-**It can't be switched on yet.** The plan refuses `enabled` until there is a place where a restore runs (`modules/family-restore-tasks`), named in
+**What holds a step too early.** The plan refuses `enabled` without a place where a restore runs (`modules/family-restore-tasks`), named in
 `family_recovery_key_restores`. `scripts/test-family-recovery-key.py` holds the rest: with `enabled` it fails if one refusal isn't proved, in the functions'
-tests and on the rules, or if the owner isn't told of each use. Switching it on also needs the owner's own yes. The plan's own look at the functions' code only catches an old one; that test is the hold.
-The switches are locals, so no value can be given by hand past either.
+tests and on the rules, or if the owner isn't told of each use. The switches are locals, so no value can be given by hand past either.
 
 **Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
 which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
@@ -6399,7 +6399,7 @@ must read before changing the repository.
 
 ## Family restores: where one runs
 
-`family-restore-tasks.tf`, from `modules/family-restore-tasks`. **Off.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
+`family-restore-tasks.tf`, from `modules/family-restore-tasks`. **For staging step 1 is on, and nothing can run yet.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
 Staging's first; production's will be the same in the backup account under `family-prod`.
 
 In order, each a reviewed change of the locals in that file, applied by the jumpbox:

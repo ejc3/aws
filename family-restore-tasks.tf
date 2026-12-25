@@ -1,7 +1,7 @@
 # Where a restore of a Family environment runs (modules/family-restore-tasks; dolphin-labs docs/family/RESTORE-RUNNER.md), and the
 # one workflow that may put an image there. Staging's is in Family's staging account. Production's will be in the backup account.
 #
-# OFF. ONE STEP AFTER THE OTHER, each a reviewed change of the block below (README.md, "Family restores: where one runs"):
+# Step 1 is ON for staging. ONE STEP AFTER THE OTHER, each a reviewed change of the block below (README.md, "Family restores: where one runs"):
 # 1. enabled: the cluster, its network, the roles, the record, the repositories and the role that pushes to them. Nothing can
 #    run yet, since no image is named.
 # 2. image: the digest of the image built from the reviewed commit, read off that build's own page.
@@ -9,7 +9,7 @@
 locals {
   family_restore = {
     stage = {
-      enabled      = false
+      enabled      = true  # the owner's yes: dolphin-labs-hq/dolphin-labs#9836, question 13
       practice_key = false # once the recovery key's module has made alias/family-stage-recovery-practice
       image        = null  # "sha256:..."
       endpoints_on = false
