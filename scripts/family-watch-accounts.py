@@ -349,6 +349,11 @@ def short(value):
     return f'"{text}"' if text else UNNAMED
 
 
+def mail_name(value):
+    """What a call of the mail service was about, for a message. A person's address is not named: a domain is."""
+    return "(an email address, not named here)" if "@" in str(value or "") else short(value)
+
+
 def done(record, account):
     """(after "tried to", in the past, the rest)."""
     service = str(record.get("eventSource") or "").split(".")[0]
@@ -384,7 +389,10 @@ def done(record, account):
     named = {"role": asked.get("roleName"), "user": asked.get("userName"),
              "policy": asked.get("policyName") or str(asked.get("policyArn") or "").rsplit("/", 1)[-1],
              "address": asked.get("emailIdentity") or asked.get("identity") or asked.get("domain") or asked.get("emailAddress")}
-    return words[0], words[1], words[2].format(place=place, **{key: short(value) for key, value in named.items()})
+    by = {key: short(value) for key, value in named.items()}
+    if service == "ses":
+        by["address"] = mail_name(named["address"])
+    return words[0], words[1], words[2].format(place=place, **by)
 
 
 def actor(record, account):
@@ -423,7 +431,9 @@ def target(record):
     keys = ("roleName", "userName", "policyArn", "policyName", "emailIdentity", "identity", "domain", "emailAddress",
             "configurationSetName", "functionName", "bucketName", "tableName", "keyId", "name", "trailName", "archiveName", "archiveId", "roleArn", "targetPrincipal")
     named = next((asked[key] for key in keys if asked.get(key)), None) or refused_resource(record)
-    return [short(str(named).rsplit("/", 1)[-1])] if named else []
+    last = str(named).rsplit("/", 1)[-1]
+    by = mail_name if str(record.get("eventSource") or "").startswith("ses.") else short
+    return [by(last)] if named else []
 
 
 def describe(record, account, found):

@@ -2439,12 +2439,23 @@ Each service token lasts a year, and the deploy token ends on the date in the fi
 addresses).
 
 **Who may sign in** is a list of addresses that the owner types: `scripts/family-identity-prod-names.sh`, on a jumpbox, in the
-applied checkout, once the first release has deployed code. It asks for the whole list on one line, separated by spaces, twice,
-and shows neither. It takes up to 20 addresses. Each one that production's account has not confirmed with Amazon gets Amazon's
-confirmation mail, and the script says how many are confirmed and how many were asked for. Then the list goes into the Worker's
-secret `SIGN_IN_NAMES`. To change the list, run it again and type the whole new one: it replaces the old one, and those not yet
-confirmed are asked again. The change takes effect within minutes, and the service's `/health` then says `named: N`. The script
-refuses while a release of the key service is running or queued; if it says to run it again, do so.
+applied checkout, once the first release has deployed code.
+
+- **Type it in a terminal of your own,** and give the list to no program or chat.
+- **Tell the people first.** Each gets a mail from Amazon with a link to click, unless production's account has that address
+  confirmed already.
+- It asks for the whole list on one line, separated by spaces, twice, and shows neither. It takes up to 20 addresses, and
+  stores them in lower case in the Worker's secret `SIGN_IN_NAMES`. The service reads `Ann@` and `ann@` as one.
+- The list goes in first, then Amazon is asked. If it says `Amazon: N failed, run this again`, the list is in place; run it
+  again for the confirmations.
+- **Afterwards compare:** within minutes the service's `/health` says `named: N`. N is the number you typed.
+- **To change the list,** run it again and type the whole new one: it replaces the old one, and those not yet confirmed are
+  asked again.
+- A running or queued release of the key service is waited for, up to 15 minutes. If GitHub doesn't answer, the script goes on
+  only when you type `put-anyway`; the list may then get lost, so look at `/health` and run it again if it does not show it.
+
+The addresses also stand in Amazon's own record of the account's calls (CloudTrail), which this way of doing it cannot avoid.
+The message about a change in the account does not name them.
 
 **What can't be undone.**
 

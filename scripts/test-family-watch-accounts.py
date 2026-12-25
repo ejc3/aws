@@ -353,6 +353,22 @@ class Words(Base):
                     if error:
                         self.assertIn(f"tried to {calls[name][0]} ", text, name)
 
+    def test_a_persons_address_is_not_named(self):
+        address, unnamed = "ann.example@example.com", "(an email address, not named here)"
+        refused = {"errorCode": "AccessDenied", "errorMessage": "with an explicit deny in a service control policy"}
+        for name, asked, more in (
+            ("CreateEmailIdentity", {"emailIdentity": address}, {}),
+            ("DeleteEmailIdentity", {"emailIdentity": address}, {}),
+            ("VerifyEmailIdentity", {"emailAddress": address}, {}),
+            ("PutEmailIdentityFeedbackAttributes", {"emailIdentity": address}, {}),
+            ("CreateEmailIdentity", {"emailIdentity": address}, refused),
+            ("DeleteEmailIdentity", {}, {**refused, "errorMessage": f"ses:DeleteEmailIdentity on resource: arn:aws:ses:us-west-1:1:identity/{address}"}),
+        ):
+            row = acc.describe(record(name, "ses", asked=asked, **more), PROD,
+                                    {"error": bool(more), "refused": bool(more), "apply": False})
+            self.assertNotIn(address, json.dumps(row), name)
+            self.assertIn(unnamed, row["what"] + json.dumps(row["targets"]), name)
+
     def test_what_the_common_ones_say(self):
         for name, source, asked, words in (
             ("PutRolePolicy", "iam", {"roleName": "r"}, 'changed what the role "r" may do'),
