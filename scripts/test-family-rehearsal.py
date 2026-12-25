@@ -390,6 +390,10 @@ class SimulatorTests(unittest.TestCase):
         nothing = {name: {"Statement": []} for name in self.roles}
         self.assertEqual(len(self.check(Account(nothing))), 3)
 
+    def test_a_role_that_could_send_the_directorys_mail_is_found(self):
+        found, = self.check(Account({**self.roles, "no-mail": {"Statement": []}}))
+        self.assertIn("no-mail", found)
+
     def test_what_is_not_there_was_not_tried(self):
         self.assertIn("roles are", self.check(Account({}))[0])
         account = Account(self.roles)

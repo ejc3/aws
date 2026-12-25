@@ -71,6 +71,7 @@ def costly(said):
     found = re.search(r"Alert Threshold: > \$(\d{1,4})(?:\.\d\d)?\b", said)
     return (f"The trial copy for Family's restore has cost more than {'$' + found[1] if found else 'planned'} this month. About $4 in all was planned.\n"
             "It is only a test with made-up households: nothing of yours is in it, and nobody misses it.\n"
+            "There's no hurry: it usually costs about ten cents a day, and a few dollars at the very most.\n"
             "Answer us \"take it down\", and we do that. If nobody answers you, give a new Claude session this: "
             "\"Take down Family's trial copy. The order is at the top of family-rehearsal.tf in ejc3/aws.\"")
 
