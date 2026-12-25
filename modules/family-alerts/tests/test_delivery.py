@@ -65,7 +65,7 @@ class AlarmTests(unittest.TestCase):
         # added here too, and to the list in its own test.
         names = {"task-stopped", "deployment-failed", "cpu", "storage", "connections", "slot-lag", "wal-disk", "memory", "memory-sync",
                  "sync-connections",
-                 "code-not-sent", "push-refused"}
+                 "code-not-sent", "push-refused", "directory-wrong"}
         said = {}
         for env in ("staging", "prod"):
             for name in names:

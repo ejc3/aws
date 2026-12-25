@@ -52,6 +52,7 @@ CATEGORIES = {
         ("wal-disk", "The database's log is filling its disk"),
         ("code-not-sent", "A sign-in code could not be sent"),
         ("push-refused", "Apple is refusing notifications to people's phones"),
+        ("directory-wrong", "Something is wrong with the sign-in service. People may not be able to sign in or to see their household"),
     )},
     **{f"family-backup-dump-overdue-{region}": f"Database dump past its deletion date ({region})"
        for region in ("us-west-1", "us-west-2")},
