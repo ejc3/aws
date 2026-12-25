@@ -371,6 +371,9 @@ class WaitingTests(unittest.TestCase):
         self.assertNotIn("example-secret", message + run.log)
         self.assertNotIn("comes every day", message)
         self.assertEqual(memory.held, told().held)
+        # and what comes if the directory stops writing: an empty one stands for no line at all
+        ((_, message),), _ = run(event={"test": True, "site": "staging", "line": ""}, memory=told())
+        self.assertIn(UNKNOWN, message)
         # never without the word "test", nor for an environment that isn't there
         self.assertEqual(run(event={"site": "staging", "line": line}, memory=told(), now=DAILY + hours(1))[0], [])
         for wrong in ({"line": line}, {"site": "example", "line": line}, {"site": "staging", "line": {"ending": {}}}):
