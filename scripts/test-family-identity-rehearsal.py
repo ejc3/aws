@@ -42,7 +42,8 @@ class RehearsalTests(unittest.TestCase):
         self.assertRegex(off, r"enabled\s+= false")
         self.assertRegex(off, r"previews_enabled = false")
         # its token opens nothing else, and nothing here opens staging's
-        self.assertNotIn("family_identity_rehearsal[0]", OTHERS)
+        # (family-rehearsal-mail.tf names the workflow's environment, which is no token)
+        self.assertNotIn("family_identity_rehearsal[0]", OTHERS.replace("github_repository_environment.family_identity_rehearsal[0]", ""))
         self.assertNotIn("family_identity_stage", CODE)
         self.assertNotIn("family-identity-stage", CODE)
 
