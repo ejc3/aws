@@ -200,7 +200,7 @@ class Account:
 
     def expected(self, known=True):
         return {"account": ACCOUNT, "roles": ROLES, "mend": {"role": "family-stage-owner-mend", "trust": json.dumps(self.r["mend_trust"]), "policy": json.dumps(self.r["mend"])}, "rules": {name: {"target": self.ON[name], "content": json.dumps(text)} for name, text in (("family-guardrails", self.r["registration"]), ("family-stage-owner-sign-in", self.r["rule"]))},
-                "users": {name: {"keys": [look.hashed(key) for key in keys] if known else [], "count": len(keys), "policy": json.dumps(self.r["user"])} for name, keys in self.KEYS.items()}}
+                "users": {name: {"keys": [look.hashed(key) for key in keys] if known else [], "count": len(keys), "meant": len(keys), "policy": json.dumps(self.r["user"])} for name, keys in self.KEYS.items()}}
 
     def __getattr__(self, call):
         plain = {
@@ -253,6 +253,14 @@ class LookTests(unittest.TestCase):
             for before in (False, True):
                 self.assertTrue(any(words in one for one in self.found(before, **change)), (words, before))
 
+    def test_one_key_less_is_told_daily_and_does_not_keep_the_rule_off(self):
+        account = Account(self.r, self.trusts)
+        for known, said in ((True, 1), (False, 0)):
+            expected = account.expected(known)
+            expected["users"]["family-stage-owner"]["meant"] = 3
+            found = look.look(account, account, expected, before=not known)[0]
+            self.assertEqual((len(found), sum("the new one is still missing" in one for one in found)), (said, said), found)
+
     def test_a_role_that_somebody_else_may_take_is_found(self):
         good, = self.trusts[ROLES[0]]["Statement"]
         for statements in ([good, {**good, "Principal": "*"}], [{**good, "Principal": {"AWS": [OWNER]}}], [{**good, "Principal": {"AWS": [OWNER, SPARE], "Service": "x"}}], [{k: v for k, v in good.items() if k != "Condition"}],
@@ -292,7 +300,7 @@ class LookTests(unittest.TestCase):
 class WiringTests(unittest.TestCase):
     def test_it_is_off_and_the_account_admits_only_these_names(self):
         text, account = (ROOT / "family-owner-sign-in.tf").read_text(), (ROOT / "family-account.tf").read_text()
-        self.assertRegex(text, r"stage = \{\n\s+enabled = false\n\s+keys\s+= \{ everyday = \[\] \}.*\n\s+rule_on = false\n\s+attach  = false")
+        self.assertRegex(text, r"stage = \{\n\s+enabled\s+= false\n\s+#.*\n\s+how_many\s+= \{ everyday = 1 \}\n\s+keys\s+= \{ everyday = \[\] \}.*\n\s+rule_on\s+= false\n\s+attach\s+= false")
         self.assertIn('local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []', account)
 
     def test_what_tells_the_owner_knows_the_name(self):

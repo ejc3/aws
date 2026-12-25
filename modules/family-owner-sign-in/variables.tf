@@ -33,8 +33,8 @@ variable "keys" {
   type        = map(list(string))
   description = "Each sign-in's hardware keys as they were registered: the SHA-256 of each key's ARN, which scripts/family-owner-sign-in-look.py prints. Empty until the owner has registered them."
   validation {
-    condition     = contains(keys(var.keys), "everyday") && alltrue([for who in keys(var.keys) : contains(["everyday", "spare"], who)]) && (var.name == "family-stage" || contains(keys(var.keys), "spare"))
-    error_message = "The everyday sign-in, and outside staging the spare one too."
+    condition     = contains(keys(var.keys), "everyday") && alltrue([for who in keys(var.keys) : contains(["everyday", "spare"], who)])
+    error_message = "The everyday sign-in, and beside it only the spare one."
   }
   validation {
     condition     = alltrue([for key in flatten(values(var.keys)) : can(regex("^[0-9a-f]{64}$", key))]) && length(distinct(flatten(values(var.keys)))) == length(flatten(values(var.keys)))
@@ -69,5 +69,14 @@ variable "management_account_id" {
   validation {
     condition     = can(regex("^[0-9]{12}$", var.management_account_id)) && var.management_account_id != var.account_id
     error_message = "management_account_id must be a 12-digit AWS account id, and not this account's."
+  }
+}
+
+variable "how_many" {
+  type        = map(number)
+  description = "How many hardware keys each sign-in has, no more and no fewer. Two for the everyday one, one for the spare. One for the everyday one on staging, and while a stolen one is being replaced: then the rule can be back the same day."
+  validation {
+    condition     = toset(keys(var.how_many)) == toset(keys(var.keys)) && alltrue([for number in values(var.how_many) : contains([1, 2], number)])
+    error_message = "One or two for each sign-in that there is."
   }
 }
