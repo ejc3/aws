@@ -138,8 +138,6 @@ locals {
     "us-west-1" = concat(
       [aws_security_group.nextjs_dev.arn],
       aws_security_group.firecracker_dev[*].arn,
-      aws_security_group.x86_dev[*].arn,
-      aws_security_group.jumpbox_2[*].arn,
       [module.pbox_fallback_us_west_1.security_group_arn],
     )
     "us-west-2" = [module.pbox_fallback_us_west_2.security_group_arn]
