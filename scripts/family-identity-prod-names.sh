@@ -134,7 +134,7 @@ names() {
       }
       if (what === "lower") return process.stdout.write(list.join(" ").toLowerCase());
       const quoted = (v) => `"${v.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"`;
-      const lines = [`header = ${quoted(`Authorization: Bearer ${process.env.CLOUDFLARE_API_TOKEN}`)}`];
+      const lines = [`header = ${quoted("Authorization: Bearer " + process.env.CLOUDFLARE_API_TOKEN)}`];
       if (what === "put") {
         lines.push(`header = "Content-Type: application/json"`, `request = "PUT"`);
         lines.push(`data-raw = ${quoted(JSON.stringify({ name, text: list.join(" "), type: "secret_text" }))}`);
