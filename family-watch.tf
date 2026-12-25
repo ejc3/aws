@@ -53,8 +53,8 @@ locals {
     aws_organizations_policy.family_backup_ledger) : policy.id => policy.name }],
   )...)
 
-  # Whether the alarm below tells anybody. It was off for the first apply, which had no probe yet. After the owner had confirmed the two
-  # messages of the first test (AGENTS.md, "Family's protections are watched"), it was switched on.
+  # Whether the alarm below tells anybody. It was off for the first apply, which had no probe yet, and was switched on once
+  # ProbeArrived had values. Whether messages reach the owner is shown by a test alarm (AGENTS.md, "Family's protections are watched"), and not by this.
   family_watch_armed = true
 
   # A deleted rule is not here: AWS deletes none that is still on an account.

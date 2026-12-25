@@ -2644,7 +2644,8 @@ sentence: who, what, when, and whether it was announced; the subject alone says 
 - **What the hourly test doesn't show:** that AWS still writes its records, and that the pattern for them is right. So do step 2 again after
   a change to the pattern. What somebody does inside a Family account is the next points.
 - **After the first apply,** in this order (the first half of step 2 was done on 2026-12-23, and `family_watch_armed` is true since. Still
-  to do: the look at the alarm right after that apply, and the second half of step 2, with an announcement). The coordinator of Family's
+  to do: the look at the alarm right after that apply, and the second half of step 2, with an announcement, and step 3: nobody has confirmed the two
+  messages of 2026-12-23, and whether alarms arrive is shown by a test alarm). The coordinator of Family's
   work tells the owner ten minutes before step 2:
   1. Within an hour `ProbeArrived` in `Family/Watch` has a value, and the alarm `family-watch-silent` goes to OK. It tells nobody so far:
      then set `family_watch_armed` to true, in a change of its own. **Until that is applied, nobody hears of it if the watch stops.**
