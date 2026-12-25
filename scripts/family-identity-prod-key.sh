@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
 # Makes the signing key of the AWS federation issuer of Family's production identity service and puts it into the Worker
 # `family-identity` as the secret AWS_FEDERATION_SIGNING_KEYS, once. Run it on a jumpbox, after the first release has deployed
-# code (README.md, "Family production's key service"), with these in the environment:
-#   CLOUDFLARE_API_TOKEN    a token that may list and set that Worker's secrets
-#   CLOUDFLARE_ACCOUNT_ID   the Worker's account
-# The key goes from the process that makes it to curl's stdin. It is stored nowhere else, so nobody can read it back. If the
-# Worker has the secret, or if that can't be told, nothing is made.
+# code (README.md, "Family production's key service"), in the applied checkout.
+#   family-identity-prod-key.sh                  makes the key
+#   family-identity-prod-key.sh refused OTHER    checks that the deploy token may neither list OTHER's secrets nor change it
+# It uses the Worker's own deploy token, which it reads from Terraform's state: nobody sees or types a token.
+# The key goes from the process that makes it to curl's stdin. It is stored nowhere else, and Cloudflare's API doesn't show
+# it again. If the Worker has the secret, or if that can't be told, nothing is made.
 set +x
 set -euo pipefail
 
-[[ $# -eq 0 ]] || { echo "usage: scripts/family-identity-prod-key.sh" >&2; exit 2; }
-[[ ${CLOUDFLARE_API_TOKEN:-} =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Set CLOUDFLARE_API_TOKEN; nothing was made" >&2; exit 1; }
-[[ ${CLOUDFLARE_ACCOUNT_ID:-} =~ ^[0-9a-f]{32}$ ]] || { echo "Set CLOUDFLARE_ACCOUNT_ID (32 hex digits); nothing was made" >&2; exit 1; }
+usage="usage: scripts/family-identity-prod-key.sh [refused OTHER_WORKER]"
+[[ $# -eq 0 || ( $# -eq 2 && $1 == refused && $2 =~ ^[a-z0-9-]+$ && $2 != family-identity ) ]] || { echo "$usage" >&2; exit 2; }
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+held() { (cd "$here/.." && terraform output -raw "$1"); }
+CLOUDFLARE_API_TOKEN=$(held family_prod_identity_deploy_token) && CLOUDFLARE_ACCOUNT_ID=$(held family_prod_identity_account_id) ||
+  { echo "Terraform has no deploy token to give: apply the first switch in this checkout; nothing was made" >&2; exit 1; }
+[[ $CLOUDFLARE_API_TOKEN =~ ^[A-Za-z0-9_-]+$ && $CLOUDFLARE_ACCOUNT_ID =~ ^[0-9a-f]{32}$ ]] ||
+  { echo "what Terraform gave is no token and account id; nothing was made" >&2; exit 1; }
 export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 WORKER=family-identity
 NAME=AWS_FEDERATION_SIGNING_KEYS
 url="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER/secrets"
@@ -40,6 +45,20 @@ config() {
     process.stdout.write(lines.join("\n") + "\n");
   ' -- "$1" "$here/family-identity-stage-key.mjs" "$NAME"
 }
+
+if [[ $# -eq 2 ]]; then
+  other="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$2"
+  status() { config list | curl -q --proto '=https' --max-time 30 --silent --show-error --output /dev/null --write-out '%{http_code}' --config - "$@"; }
+  # an empty change: it alters nothing where it is let through
+  read_status=$(status "$other/secrets") || { echo "could not ask" >&2; exit 1; }
+  write_status=$(status --request PATCH --header 'Content-Type: application/json' --data-raw '{}' "$other/script-settings") || { echo "could not ask" >&2; exit 1; }
+  if [[ $read_status =~ ^(401|403)$ && $write_status =~ ^(401|403)$ ]]; then
+    echo "refused for $2: listing its secrets ($read_status) and changing it ($write_status)"
+    exit 0
+  fi
+  echo "NOT REFUSED for $2: listing its secrets answered $read_status, changing it $write_status. The token reaches more than its Worker" >&2
+  exit 1
+fi
 
 call() { config "$1" | curl -q --proto '=https' --max-time 30 --silent --show-error --config - "$url"; }
 

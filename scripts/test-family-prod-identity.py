@@ -38,7 +38,8 @@ EXPECTED = {
     ("resource", "cloudflare_zero_trust_access_application", "family_prod_identity_federation"): ("count", ADDRESS),
     ("resource", "github_actions_environment_secret", "family_prod_identity_access_client_id"): ("for_each", ADDRESS_ENVIRONMENTS),
     ("resource", "github_actions_environment_secret", "family_prod_identity_access_client_secret"): ("for_each", ADDRESS_ENVIRONMENTS),
-    ("resource", "github_actions_environment_variable", "family_prod_identity_workers_subdomain"): ("count", ADDRESS),
+    ("resource", "github_actions_environment_variable", "family_prod_identity_workers_subdomain"): ("count", ONE),
+    ("data", "cloudflare_zero_trust_access_policy", "family_prod_identity_given"): ("for_each", "var.family_prod_identity_address_enabled ? toset(var.family_prod_identity_access_policy_ids) : toset([])"),
     ("resource", "github_actions_environment_variable", "family_prod_identity_routed"): ("for_each", ADDRESS_ENVIRONMENTS),
 }
 
@@ -65,7 +66,9 @@ class Switches(unittest.TestCase):
         self.assertIn("!var.family_prod_identity_address_enabled || var.family_prod_identity_enabled", variable("family_prod_identity_address_enabled"))
 
     def test_every_resource_and_data_source_is_none_while_off(self):
-        self.assertEqual(len(re.findall(r"^(?:resource|data|module|import|removed|moved|output|check|ephemeral|provider) ", CODE, re.M)), len(EXPECTED))
+        self.assertEqual(len(re.findall(r"^(?:resource|data|module|import|removed|moved|ephemeral|provider) ", CODE, re.M)), len(EXPECTED))
+        self.assertEqual(re.findall(r'^output "(\w+)"', CODE, re.M), ["family_prod_identity_deploy_token", "family_prod_identity_account_id"])
+        self.assertIn("!var.family_prod_identity_enabled || timecmp(", CODE)
         self.assertEqual(set(BLOCKS), set(EXPECTED))
         for key, (how, by) in EXPECTED.items():
             self.assertRegex(BLOCKS[key], r"\A  %s\s+= %s\n" % (how, re.escape(by)), key)
@@ -79,7 +82,7 @@ class Switches(unittest.TestCase):
     def test_nothing_is_filled_in_and_a_missing_value_stops_the_plan(self):
         first, second = "!var.family_prod_identity_enabled || ", "!var.family_prod_identity_address_enabled || "
         for name, needed_by in (("account_id", first), ("zone_id", first), ("domain", first), ("editor_permission_group_id", first),
-                                ("access_policy_ids", second), ("workers_subdomain", second)):
+                                ("access_policy_ids", second), ("workers_subdomain", first)):
             body = variable("family_prod_identity_" + name)
             self.assertRegex(body, r"default\s+= null\n", name)
             self.assertRegex(body, r"condition\s+= %s.*var\.family_prod_identity_%s" % (re.escape(needed_by), name), name)
@@ -110,6 +113,14 @@ class WorkerAndToken(unittest.TestCase):
             '"com.cloudflare.edge.worker.script.${cloudflare_worker.family_prod_identity[0].id}" = "*"',
             "}",
         ])
+
+    def test_it_is_for_this_repository_s_account_alone_and_the_token_ends(self):
+        self.assertIn("!var.family_prod_identity_enabled || var.family_prod_identity_account_id == var.cloudflare_account_id", variable("family_prod_identity_account_id"))
+        token = block("cloudflare_account_token", "family_prod_identity_deploy")
+        self.assertRegex(token, r"expires_on = local\.family_prod_identity_deploy_expires\n")
+        self.assertRegex(CODE, r'family_prod_identity_deploy_expires = "20\d\d-\d\d-\d\dT00:00:00Z"')
+        output = re.search(r'^output "family_prod_identity_deploy_token" \{\n(.*?)^\}', CODE, re.M | re.S)[1]
+        self.assertIn("sensitive = true", output)
 
     def test_the_permission_group_is_checked_by_name(self):
         token = block("cloudflare_account_token", "family_prod_identity_deploy")
@@ -161,6 +172,11 @@ class Address(unittest.TestCase):
             self.assertIn("family_prod[each.value].environment", secret)
             self.assertIn(f"cloudflare_zero_trust_access_service_token.family_prod_identity[each.value].{value}\n", secret)
 
+    def test_a_given_policy_that_lets_everybody_by_is_refused(self):
+        host = block("cloudflare_zero_trust_access_application", "family_prod_identity_host")
+        self.assertIn('contains(["allow", "non_identity"], given.decision)', host)
+        self.assertIn("data.cloudflare_zero_trust_access_policy.family_prod_identity_given", host)
+
     def test_only_the_two_documents_have_no_sign_in(self):
         paths = re.search(r"family_prod_identity_public_paths = \[(.*?)\]", CODE, re.S)[1]
         self.assertEqual(re.findall(r'"([^"]+)"', paths), ["aws-federation/.well-known/jwks.json", "aws-federation/.well-known/openid-configuration"])
@@ -183,6 +199,7 @@ class Address(unittest.TestCase):
         self.assertIn('"FAMILY_IDENTITY_PROD_WORKERS_SUBDOMAIN"', subdomain)
         self.assertIn("family_prod[local.family_prod_identity_look_environment]", subdomain)
         self.assertIn("value         = var.family_prod_identity_workers_subdomain\n", subdomain)
+        self.assertRegex(subdomain, r"count\s+= local\.family_prod_identity_on\n")
 
 
 # Records what it was given, and answers from the test's file: a list of [exit status, body], one for each call.
@@ -195,6 +212,15 @@ n = len(list(here.glob("call-*")))
 status, body = json.loads((here / "answers").read_text())[n]
 sys.stdout.write(body)
 sys.exit(status)
+"""
+
+TERRAFORM = f"""#!{sys.executable}
+import os, sys
+assert sys.argv[1:3] == ["output", "-raw"]
+value = os.environ.get("HELD_" + sys.argv[3])
+if value is None:
+    sys.exit(1)
+sys.stdout.write(value)
 """
 
 ACCOUNT, TOKEN = "a" * 32, "example-api-token"
@@ -227,9 +253,11 @@ class KeyScript(unittest.TestCase):
             (tmp / "cwd").mkdir()
             (tmp / "bin/curl").write_text(CURL)
             (tmp / "bin/curl").chmod(0o755)
+            (tmp / "bin/terraform").write_text(TERRAFORM)
+            (tmp / "bin/terraform").chmod(0o755)
             (tmp / "answers").write_text(json.dumps(answers))
             environment = {"PATH": f"{tmp / 'bin'}:{Path(shutil.which('node')).parent}:/usr/bin:/bin", "HOME": str(tmp / "cwd"),
-                           "TMPDIR": str(tmp / "cwd"), "STAND_IN": str(tmp), "CLOUDFLARE_API_TOKEN": TOKEN, "CLOUDFLARE_ACCOUNT_ID": ACCOUNT}
+                           "TMPDIR": str(tmp / "cwd"), "STAND_IN": str(tmp), "HELD_family_prod_identity_deploy_token": TOKEN, "HELD_family_prod_identity_account_id": ACCOUNT}
             environment.update(env or {})
             done = subprocess.run(["bash", "-x", str(SCRIPT), *args], cwd=tmp / "cwd", env=environment, capture_output=True, text=True, timeout=120)
             calls = [json.loads((tmp / f"call-{n}").read_text()) for n in range(len(list(tmp.glob("call-*"))))]
@@ -261,6 +289,7 @@ class KeyScript(unittest.TestCase):
         self.assertEqual((key["jwk"]["kty"], key["jwk"]["crv"], len(key["jwk"]["d"])), ("EC", "P-256", 43))
         private = key["jwk"]["d"]
         for text in (done.stdout, done.stderr, *(json.dumps([c["argv"], c["env"]]) for c in calls), calls[0]["stdin"]):
+            self.assertNotIn("bin/terraform", text)
             self.assertNotIn(private, text)
         self.assertNotIn(TOKEN, done.stdout + done.stderr + json.dumps([c["argv"] for c in calls]))
         # a new key each time
@@ -289,12 +318,27 @@ class KeyScript(unittest.TestCase):
             self.assertIn("may or may not", done.stderr, answer)
             self.assertNotIn("now has", done.stdout, answer)
 
-    def test_without_the_environment_or_with_an_argument_nothing_is_asked(self):
-        for env, args in (({"CLOUDFLARE_API_TOKEN": ""}, ()), ({"CLOUDFLARE_ACCOUNT_ID": ""}, ()), ({"CLOUDFLARE_ACCOUNT_ID": "../x"}, ()),
-                          ({"CLOUDFLARE_API_TOKEN": 'a"\nurl = "x'}, ()), ({}, ("anew",))):
+    def test_without_a_token_of_terraforms_or_with_another_argument_nothing_is_asked(self):
+        for env, args in (({"HELD_family_prod_identity_deploy_token": ""}, ()), ({"HELD_family_prod_identity_account_id": ""}, ()),
+                          ({"HELD_family_prod_identity_account_id": "../x"}, ()), ({"HELD_family_prod_identity_deploy_token": 'a"\nurl = "x'}, ()),
+                          ({}, ("anew",)), ({}, ("refused",)), ({}, ("refused", "family-identity")), ({}, ("refused", "../x"))):
             done, calls = self.run_script(ABSENT, STORED, env=env, args=args)
             self.assertNotEqual(done.returncode, 0, (env, args))
             self.assertEqual(calls, [], (env, args))
+        # a token in the caller's environment is not taken: Terraform's is
+        done, calls = self.run_script(ABSENT, STORED, env={"CLOUDFLARE_API_TOKEN": "another-token"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.check_calls(calls)
+
+    def test_refused_wants_both_the_reading_and_the_change_refused(self):
+        for read, write, refused in (("403", "403", True), ("401", "403", True), ("200", "403", False), ("403", "200", False), ("404", "404", False), ("000", "000", False)):
+            done, calls = self.run_script([0, read], [0, write], args=("refused", "other-worker"))
+            self.assertEqual(done.returncode == 0, refused, (read, write, done.stdout, done.stderr))
+            self.assertEqual(len(calls), 2)
+            base = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/workers/scripts/other-worker"
+            self.assertEqual(calls[0]["argv"][-1], base + "/secrets")
+            self.assertEqual(calls[1]["argv"][-6:], ["--request", "PATCH", "--header", "Content-Type: application/json", "--data-raw", "{}", base + "/script-settings"][-6:])
+            self.assertNotIn(TOKEN, json.dumps([c["argv"] for c in calls]))
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@
 #                                         /aws-federation/.well-known/jwks.json and /aws-federation/.well-known/openid-configuration.
 #
 # The signing key is made by scripts/family-identity-prod-key.sh, never by Terraform.
+# Written for the account this repository's Cloudflare providers mint in (ejc3/aws#1687 for another).
 
 variable "family_prod_identity_enabled" {
   type        = bool
@@ -35,6 +36,12 @@ variable "family_prod_identity_account_id" {
   validation {
     condition     = !var.family_prod_identity_enabled || can(regex("^[0-9a-f]{32}$", var.family_prod_identity_account_id))
     error_message = "Set family_prod_identity_account_id: the Cloudflare account id, 32 hex digits."
+  }
+  # The deploy token is made here, with this repository's token minter. For another account it has to be made by that
+  # account's own stack (ejc3/aws#1687), and this file changed to take the finished token from Secrets Manager.
+  validation {
+    condition     = !var.family_prod_identity_enabled || var.family_prod_identity_account_id == var.cloudflare_account_id
+    error_message = "family-prod-identity.tf is written for the account of var.cloudflare_account_id. Another account needs the token made in its own stack first (ejc3/aws#1687)."
   }
 }
 
@@ -82,15 +89,17 @@ variable "family_prod_identity_access_policy_ids" {
 variable "family_prod_identity_workers_subdomain" {
   type        = string
   default     = null
-  description = "The account's workers.dev subdomain, which the look job reads. Needed with family_prod_identity_address_enabled."
+  description = "The account's workers.dev subdomain, which the look job reads. Needed with family_prod_identity_enabled."
   validation {
-    condition     = !var.family_prod_identity_address_enabled || can(regex("^[a-z0-9-]+$", var.family_prod_identity_workers_subdomain))
+    condition     = !var.family_prod_identity_enabled || can(regex("^[a-z0-9-]+$", var.family_prod_identity_workers_subdomain))
     error_message = "Set family_prod_identity_workers_subdomain: the name before .workers.dev."
   }
 }
 
 locals {
   family_prod_identity_worker = "family-identity"
+  # When the deploy token ends. Renew it before: move this a year on and apply with the -replace below.
+  family_prod_identity_deploy_expires = "2027-12-31T00:00:00Z"
   # The two environments of family-prod-environments.tf: the one that deploys and the one that looks.
   family_prod_identity_deploy_environment = "family-identity-prod"
   family_prod_identity_look_environment   = "family-identity-prod-look"
@@ -126,6 +135,8 @@ resource "cloudflare_worker" "family_prod_identity" {
     previews_enabled = false
   }
 
+  # Deleting the Worker deletes its Durable Objects: every account, household and key in them. That is possible only before the
+  # service's stage `keys`. From then on it is never deleted; a release shuts it.
   lifecycle {
     prevent_destroy = true
     ignore_changes  = [logpush, observability, subdomain, tags, tail_consumers]
@@ -146,6 +157,7 @@ resource "cloudflare_account_token" "family_prod_identity_deploy" {
   provider   = cloudflare.token_minter
   account_id = var.family_prod_identity_account_id
   name       = "family-identity-prod-deploy"
+  expires_on = local.family_prod_identity_deploy_expires
   policies = [{
     effect            = "allow"
     permission_groups = [{ id = var.family_prod_identity_editor_permission_group_id }]
@@ -168,6 +180,24 @@ resource "cloudflare_account_token" "family_prod_identity_deploy" {
   }
 }
 
+# Warns on every plan in the token's last 60 days.
+check "family_prod_identity_deploy_token_age" {
+  assert {
+    condition     = !var.family_prod_identity_enabled || timecmp(plantimestamp(), timeadd(local.family_prod_identity_deploy_expires, "-1440h")) < 0
+    error_message = "The deploy token of Family production's identity Worker ends on ${local.family_prod_identity_deploy_expires}. Renew it (family-prod-identity.tf)."
+  }
+}
+
+# For scripts/family-identity-prod-key.sh, which reads it on the jumpbox, so that nobody sees or types it.
+output "family_prod_identity_deploy_token" {
+  value     = one(cloudflare_account_token.family_prod_identity_deploy[*].value)
+  sensitive = true
+}
+
+output "family_prod_identity_account_id" {
+  value = var.family_prod_identity_enabled ? var.family_prod_identity_account_id : null
+}
+
 resource "github_actions_environment_secret" "family_prod_identity_deploy_token" {
   count           = local.family_prod_identity_on
   provider        = github.dolphin_labs_ci
@@ -186,6 +216,16 @@ resource "github_actions_environment_variable" "family_prod_identity_account_id"
   environment   = github_repository_environment.family_prod[each.value].environment
   variable_name = "FAMILY_IDENTITY_PROD_ACCOUNT_ID"
   value         = var.family_prod_identity_account_id
+  depends_on    = [github_repository_environment_deployment_policy.family_prod_main]
+}
+
+resource "github_actions_environment_variable" "family_prod_identity_workers_subdomain" {
+  count         = local.family_prod_identity_on
+  provider      = github.dolphin_labs_ci
+  repository    = local.dolphin_labs_ci_repository
+  environment   = github_repository_environment.family_prod[local.family_prod_identity_look_environment].environment
+  variable_name = "FAMILY_IDENTITY_PROD_WORKERS_SUBDOMAIN"
+  value         = var.family_prod_identity_workers_subdomain
   depends_on    = [github_repository_environment_deployment_policy.family_prod_main]
 }
 
@@ -214,6 +254,12 @@ resource "cloudflare_zero_trust_access_policy" "family_prod_identity_token" {
   }]
 }
 
+data "cloudflare_zero_trust_access_policy" "family_prod_identity_given" {
+  for_each   = var.family_prod_identity_address_enabled ? toset(var.family_prod_identity_access_policy_ids) : toset([])
+  account_id = var.family_prod_identity_account_id
+  policy_id  = each.value
+}
+
 # The whole host behind the sign-in: the policies given, then the two environments' tokens.
 resource "cloudflare_zero_trust_access_application" "family_prod_identity_host" {
   count            = local.family_prod_identity_address
@@ -233,6 +279,10 @@ resource "cloudflare_zero_trust_access_application" "family_prod_identity_host" 
 
   lifecycle {
     prevent_destroy = true
+    precondition {
+      condition     = alltrue([for given in data.cloudflare_zero_trust_access_policy.family_prod_identity_given : contains(["allow", "non_identity"], given.decision)])
+      error_message = "A policy of family_prod_identity_access_policy_ids must admit people or a token (allow, non_identity). A bypass policy would open the whole host."
+    }
   }
 }
 
@@ -306,16 +356,6 @@ resource "github_actions_environment_secret" "family_prod_identity_access_client
   depends_on      = [github_repository_environment_deployment_policy.family_prod_main]
 }
 
-resource "github_actions_environment_variable" "family_prod_identity_workers_subdomain" {
-  count         = local.family_prod_identity_address
-  provider      = github.dolphin_labs_ci
-  repository    = local.dolphin_labs_ci_repository
-  environment   = github_repository_environment.family_prod[local.family_prod_identity_look_environment].environment
-  variable_name = "FAMILY_IDENTITY_PROD_WORKERS_SUBDOMAIN"
-  value         = var.family_prod_identity_workers_subdomain
-  depends_on    = [github_repository_environment_deployment_policy.family_prod_main]
-}
-
 # The last thing made: it tells the release and look jobs that the address is there.
 resource "github_actions_environment_variable" "family_prod_identity_routed" {
   for_each      = local.family_prod_identity_address_environments
@@ -329,6 +369,5 @@ resource "github_actions_environment_variable" "family_prod_identity_routed" {
     cloudflare_zero_trust_access_application.family_prod_identity_federation,
     github_actions_environment_secret.family_prod_identity_access_client_id,
     github_actions_environment_secret.family_prod_identity_access_client_secret,
-    github_actions_environment_variable.family_prod_identity_workers_subdomain,
   ]
 }

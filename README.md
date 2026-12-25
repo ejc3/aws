@@ -2405,38 +2405,36 @@ and names it.
 
 | Variable | What | Needed from |
 | --- | --- | --- |
-| `family_prod_identity_account_id` | the Worker's Cloudflare account, one that this repository's Cloudflare providers reach | step 1 |
+| `family_prod_identity_account_id` | the Worker's Cloudflare account. **Only this repository's own** (`cloudflare_account_id`): see below | step 1 |
 | `family_prod_identity_zone_id`, `family_prod_identity_domain` | the zone of the address, and its domain | step 1 |
 | `family_prod_identity_editor_permission_group_id` | the id of the permission group to edit one Worker, from `GET /accounts/<id>/tokens/permission_groups`. Its name has to begin `Individual Workers` and end in `Write`, `Editor` or `Edit` | step 1 |
-| `family_prod_identity_access_policy_ids` | the Access policies that say who passes the sign-in at the address | step 4 |
-| `family_prod_identity_workers_subdomain` | the account's workers.dev subdomain | step 4 |
+| `family_prod_identity_access_policy_ids` | the Access policies that say who passes the sign-in at the address: the one that admits the family's own people, as on staging (`cc_games_allowed`). Never one that lets everybody by | step 4 |
+| `family_prod_identity_workers_subdomain` | the account's workers.dev subdomain | step 1 |
+
+**Which account.** This is written for the shared account. If production gets a Cloudflare account of its own, the deploy
+token and the list of permission groups move into that account's small stack (#1687), this file takes the finished token from
+Secrets Manager, and that change is made before step 1. Until then another account id stops the plan.
 
 **The order.**
 
 1. **Apply with `family_prod_identity_enabled`.** It makes the Worker, empty, with workers.dev and previews off, and its deploy
    token. dolphin-labs' `family-identity-prod` environment gets `FAMILY_IDENTITY_PROD_DEPLOY_TOKEN`, and it and
-   `family-identity-prod-look` get `FAMILY_IDENTITY_PROD_ACCOUNT_ID`.
+   `family-identity-prod-look` get `FAMILY_IDENTITY_PROD_ACCOUNT_ID`, the look environment also
+   `FAMILY_IDENTITY_PROD_WORKERS_SUBDOMAIN`. **Then try what the token may not do,** with any other Worker of the account:
+   `scripts/family-identity-prod-key.sh refused family-identity-stage`. Listing that Worker's secrets and changing its settings
+   both have to be refused. If either isn't, turn the switch off again and ask.
 2. **The releaser releases the service's `issuer` stage** from dolphin-labs. The Worker now has code.
-3. **Make the signing key,** on a jumpbox, from this repository, with a token that may list and set that Worker's secrets.
-   Load both values into the environment without typing them on a command line:
-
-   ```bash
-   read -rsp 'Cloudflare API token: ' CLOUDFLARE_API_TOKEN && echo
-   read -rp 'Cloudflare account id: ' CLOUDFLARE_ACCOUNT_ID
-   export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
-   scripts/family-identity-prod-key.sh
-   unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
-   ```
-
-   It puts the key into the Worker's secret `AWS_FEDERATION_SIGNING_KEYS` and nowhere else, so nobody can read it back. It
-   refuses if the secret is there, or if it can't tell. If it says the Worker may or may not have the key, run it again.
+3. **Make the signing key,** on a jumpbox, in the applied checkout: `scripts/family-identity-prod-key.sh`. It uses the
+   deploy token from Terraform's state, so no token is made, seen or typed for it. It puts the key into the Worker's secret
+   `AWS_FEDERATION_SIGNING_KEYS` and nowhere else, and Cloudflare's API doesn't show it again. It refuses if the secret is
+   there, or if it can't tell. If it says the Worker may or may not have the key, run it again.
 4. **Apply with `family_prod_identity_address_enabled`.** It adds `https://family-identity.<domain>`: all of the host behind
    the Access sign-in, but `/aws-federation/.well-known/jwks.json` and `/aws-federation/.well-known/openid-configuration`.
    Each of the two environments gets a service token of its own (`FAMILY_IDENTITY_PROD_ACCESS_CLIENT_ID` and `_SECRET`) and
-   `FAMILY_IDENTITY_PROD_ROUTED=yes`; the look environment also gets `FAMILY_IDENTITY_PROD_WORKERS_SUBDOMAIN`.
+   `FAMILY_IDENTITY_PROD_ROUTED=yes`.
 5. **The releaser releases again.**
 
-Each service token lasts a year. Replace one, or the deploy token, with `terraform apply -replace=...` (the file names the
+Each service token lasts a year, and the deploy token ends on the date in the file (every plan warns in its last 60 days). Replace one, or the deploy token, with `terraform apply -replace=...` (the file names the
 addresses).
 
 **What can't be undone.**
@@ -2444,13 +2442,15 @@ addresses).
 - The Worker's name. Another name is another Worker, and the key does not move to it.
 - The address, once AWS trusts it: AWS knows the issuer by `https://family-identity.<domain>/aws-federation`.
 
-**Taking it back.** The Worker, the host's Access application and the custom domain have `prevent_destroy`, so turning a switch
-off by itself makes the plan fail. In one reviewed change, remove `prevent_destroy` from what is to go and turn its switch off.
+**Taking it back.** The Worker, the host's Access application and the custom domain have `prevent_destroy`, so turning a
+switch off by itself makes the plan fail.
 
-- **The address** (before AWS trusts it): the host's application, the custom domain and the second switch. The apply removes the
-  address, its two applications, the service tokens and what step 4 put into the environments.
-- **The rest,** after the address: the Worker and the first switch. The apply deletes the Worker, and its key with it, and
-  removes the deploy token and what step 1 put into the environments.
+- **The address** (before AWS trusts it), in one reviewed change: remove `prevent_destroy` from the host's application and the
+  custom domain and turn the second switch off.
+- **The Worker, only before the service's stage `keys`** and after the address, in one reviewed change: remove its
+  `prevent_destroy` and turn the first switch off. The apply deletes the Worker with everything it holds.
+- **From stage `keys` on the Worker is never deleted.** Its storage is the directory of every account, household and wrapped
+  key. To stop the service, a release shuts it.
 
 ## Family production backup and recovery
 
