@@ -39,6 +39,7 @@ PROVIDER = f"arn:aws:iam::{ACCOUNT}:oidc-provider/{HOST}/aws-federation"
 KEYS = {k: f"arn:aws:kms:us-west-1:{ACCOUNT}:key/{v}" for k, v in {"wrap": "mrk-" + "a" * 32, "find": "mrk-" + "b" * 32, "seal": "cccccccc-0000-4000-8000-cccccccccccc"}.items()}
 BROKER, LOCKS, COPIER = (f"arn:aws:iam::{ACCOUNT}:role/family-stage-rehearsal-{r}" for r in ("key-broker", "key-locks", "copier"))
 MINE = [BROKER, LOCKS, COPIER]
+READER = f"arn:aws:iam::{ACCOUNT}:role/family-stage-read"  # the owner's machine
 TABLES = [f"arn:aws:dynamodb:{r}:{ACCOUNT}:table/family-stage-rehearsal-key-locks" for r in ("us-west-1", "us-west-2")]
 BUCKET = f"arn:aws:s3:::family-stage-rehearsal-copies-{ACCOUNT}"
 OBJECTS = [f"{BUCKET}/copies/g000001/set/x", f"{BUCKET}/deletions/20270105T101500Z/asked/group.g1/x"]
@@ -54,11 +55,12 @@ OBJECT_CALLS = ("s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:Delet
 BUCKET_CALLS = ("s3:ListBucket", "s3:ListBucketVersions", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:DeleteBucket", "s3:PutBucketVersioning", "s3:PutReplicationConfiguration")
 
 
-def render(tried=None):
+def render(tried=None, shut=(), list_writer=None):
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-rehearsal/policies.tf").read_text(), re.M | re.S)[1]
-    inputs = {"name": "family-stage", "account_id": ACCOUNT, "admin_role_arn": ADMIN, "regions": {"first": "us-west-1", "second": "us-west-2"}, "tried": tried,
+    inputs = {"name": "family-stage", "account_id": ACCOUNT, "admin_role_arn": ADMIN, "reader_role_arn": READER, "tried": tried, "list_writer": list_writer, "regions": {"first": "us-west-1", "second": "us-west-2"},
               "federation": {"issuer_url": f"https://{HOST}/aws-federation", "audience": "sts.amazonaws.com",
-                             "subjects": {"broker": "family-identity-rehearsal:key-broker", "copier": "family-identity-rehearsal:copier"}}}
+                             "subjects": {"broker": "family-identity-rehearsal:key-broker", "copier": "family-identity-rehearsal:copier"}},
+              "copier_shut": list(shut)}
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
     expression = ("jsonencode({ trust = { for k, p in local.trust_policies : k => jsondecode(p) }, roles = { for k, p in local.role_policies : k => jsondecode(p) }, "
                   "keys = { for k, p in local.key_policies : k => jsondecode(p) }, tables = [for p in local.table_policies : jsondecode(p)], bucket = jsondecode(local.bucket_policy), records = jsondecode(local.records_policy) })\n")
@@ -68,12 +70,89 @@ def render(tried=None):
     return json.loads(json.loads(out.stdout.strip()))
 
 
+known = broker.condition_holds
+
+
+def condition_holds(op, key, expected, request):
+    if op in ("DateGreaterThanEquals", "DateLessThan"):  # all written the same way, to the second, in UTC
+        have = request.get(key)
+        return have is not None and (have >= expected if op == "DateGreaterThanEquals" else have < expected)
+    if op == "Null":
+        return (key not in request) == (expected == "true")
+    if op == "ForAnyValue:StringNotEquals":
+        return any(value not in expected for value in request.get(key, []))
+    return known(op, key, expected, request)
+
+
+broker.condition_holds = condition_holds
+
+
+class ShutTests(unittest.TestCase):
+    """The times at which the copier is shut, planned with the two variables alone: a slip there would only show on the day of the try."""
+
+    TRY = {"from": "2027-01-06T15:00:30Z", "until": "2027-01-06T15:10:30Z"}
+
+    def plan(self, shut, days=("2026-12-30", "2027-01-27")):
+        text = (ROOT / "family-rehearsal.tf").read_text()
+        parts = [re.search(r"^%s \{\n.*?^\}\n" % re.escape(head), text, re.M | re.S)[0] for head in ('variable "family_rehearsal"', 'variable "family_rehearsal_copier_shut"', 'check "family_rehearsal_copier_shut_lies_ahead"')]
+        given = {"family_rehearsal_copier_shut": shut, **({"family_rehearsal": dict(zip(("from", "until"), days))} if days else {})}
+        with tempfile.TemporaryDirectory(prefix="family-rehearsal-shut-") as tmp:
+            Path(tmp, "main.tf").write_text("\n".join(parts) + 'output "times" {\n  value = length(var.family_rehearsal_copier_shut)\n}\n')
+            Path(tmp, "given.tfvars.json").write_text(json.dumps(given))
+            ran = subprocess.run(["terraform", "plan", "-input=false", "-no-color", "-lock=false", "-var-file=given.tfvars.json"], cwd=tmp, capture_output=True, text=True, timeout=60)
+        return ran.returncode == 0, ran.stdout + ran.stderr
+
+    def test_a_slip_in_a_time_is_refused(self):
+        at = lambda day, begin="15:00:30", end="15:10:30": {"from": f"{day}T{begin}Z", "until": f"{day}T{end}Z"}
+        good, _ = self.plan([at("2027-01-02", end="15:05:30"), self.TRY, at("2027-01-07")])
+        self.assertTrue(good)
+        self.assertTrue(self.plan([])[0])
+        for shut, says in (([at("2027-01-06", "15:10:30", "15:00:30")], "Two times in UTC"), ([at("2027-01-06", end="16:10:30")], "Two times in UTC"), ([{**self.TRY, "from": "2027-01-06 15:00"}], "Two times in UTC"),
+                           ([at("2026-01-06")], "in the days of the rehearsal"), ([at("2027-02-06")], "in the days of the rehearsal"),
+                           ([self.TRY, self.TRY], "Four at most"), ([self.TRY, at("2027-01-06", "15:30:00", "15:59:00")], "Four at most"), ([at(f"2027-01-0{day}") for day in range(1, 6)], "Four at most")):
+            good, text = self.plan(shut)
+            self.assertEqual((good, says in " ".join(text.split())), (False, True), (shut, text[-800:]))
+        self.assertFalse(self.plan([self.TRY], days=None)[0], "without a rehearsal there is nothing to shut")
+
+    def test_times_that_have_all_passed_are_said_and_stop_no_later_plan(self):
+        good, text = self.plan([{"from": "2026-01-06T15:00:30Z", "until": "2026-01-06T15:10:30Z"}], days=("2026-01-01", "2026-01-28"))
+        self.assertTrue(good)
+        self.assertIn("have passed", " ".join(text.split()))
+
+
+class ReadingTests(unittest.TestCase):
+    def test_this_machine_reads_the_rehearsals_lines_while_it_is_there_and_nothing_of_stagings(self):
+        text = (ROOT / "family-rehearsal.tf").read_text()
+        rule = re.search(r'^resource "aws_iam_role_policy" "family_rehearsal_minutes" \{\n(.*?)^\}', text, re.M | re.S)[1]
+        self.assertIn("for_each = module.family_rehearsal\n", rule)
+        self.assertIn("role     = aws_iam_role.family_stage_read.name\n", rule)
+        self.assertEqual(re.findall(r'"(\w+:\w+)"', rule), ["logs:FilterLogEvents", "logs:GetLogEvents", "dynamodb:GetItem"])
+        self.assertIn("table/${each.value.rehearsal.AWS_LOCKS_TABLE}", rule)
+        self.assertRegex(text, r"reader_role_arn\s+= aws_iam_role.family_stage_read.arn\n")
+        self.assertEqual(re.findall(r"log-group:(.*?):\*", rule), ["${each.value.rehearsal.log_group}"])
+        self.assertIn('log_group  = "/family/${local.prefix}-copies"', (ROOT / "modules/family-rehearsal/policies.tf").read_text())
+
+
 class PolicyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.r = render()
         cls.stage = {"broker": broker.render(replica=False), "locks": locks.render(), "copies": copies.render()}
         cls.role = {BROKER: cls.r["roles"]["key-broker"], LOCKS: cls.r["roles"]["key-locks"], COPIER: cls.r["roles"]["copier"]}
+
+    def test_the_copies_and_the_minutes_line_stop_together_to_the_second_and_begin_again(self):
+        shut = [{"from": "2027-01-02T16:00:00Z", "until": "2027-01-02T16:05:00Z"}, {"from": "2027-01-06T15:20:00Z", "until": "2027-01-06T15:50:00Z"}]
+        with_it = render(shut=shut)
+        policy, before = with_it["roles"]["copier"], self.r["roles"]["copier"]
+        log = next(s["Resource"] for s in before["Statement"] if s["Sid"] == "TheMinutesLine")
+        path = next(s["Resource"] for s in before["Statement"] if s["Sid"] == "NewObjectsOnly")
+        log, path = (one if isinstance(one, str) else one[0] for one in (log, path))
+        for at, there in (("2027-01-02T15:59:59Z", "Allow"), ("2027-01-02T16:00:00Z", "Deny"), ("2027-01-02T16:04:59Z", "Deny"), ("2027-01-02T16:05:00Z", "Allow"),
+                          ("2027-01-06T15:19:59Z", "Allow"), ("2027-01-06T15:20:00Z", "Deny"), ("2027-01-06T15:49:59Z", "Deny"), ("2027-01-06T15:50:00Z", "Allow")):
+            self.assertEqual(decide(policy, COPIER, "logs:PutLogEvents", resource=log.replace("*", "x"), extra={"aws:CurrentTime": at}), there, at)
+            self.assertEqual(decide(policy, COPIER, "s3:PutObject", resource=path.replace("*", "x"), extra={"aws:CurrentTime": at, "s3:if-none-match": "*"}), there, at)
+        self.assertEqual({k: v for k, v in with_it["roles"].items() if k != "copier"}, {k: v for k, v in self.r["roles"].items() if k != "copier"})  # its keys and locks go on
+        self.assertEqual(policy["Statement"][:len(before["Statement"])], before["Statement"])
 
     def key(self, name, who, action, context=None, **extra):
         return decide(self.r["keys"][name], who, action, context=context, extra=extra)
@@ -143,6 +222,42 @@ class PolicyTests(unittest.TestCase):
                     for resource in resources:
                         self.assertEqual(self.bucket(who, one, resource), "NoGrant" if who in (ADMIN, COPIER) else "Deny", (who, one))
 
+    def test_the_reader_sees_whether_a_row_is_there_and_never_the_lock(self):
+        for policy, table in zip(self.r["tables"], TABLES):
+            ask = lambda who, action="dynamodb:GetItem", select="SPECIFIC_ATTRIBUTES", **extra: decide(policy, who, action, resource=table, extra={"dynamodb:Select": select, **extra})
+            for names in (["id"], ["wipedAt"], ["id", "wipedAt"]):
+                self.assertEqual(ask(READER, **{"dynamodb:Attributes": names}), "NoGrant", names)  # not stopped: its own policy allows it
+                for who in EVERYONE:
+                    self.assertEqual(ask(who, **{"dynamodb:Attributes": names}), "NoGrant" if who == LOCKS else "Deny", who)
+            for names in (["lock"], ["id", "lock"], ["id", "wipedAt", "lock"]):
+                self.assertEqual(ask(READER, **{"dynamodb:Attributes": names}), "Deny", names)
+            self.assertEqual(ask(READER), "Deny")
+            for counted in ({}, {"dynamodb:Attributes": ["id"]}):  # whether AWS counts the row's own id as named or not
+                self.assertEqual(ask(READER, select="ALL_ATTRIBUTES", **counted), "Deny", "a request that names nothing gets the whole row")
+                self.assertEqual(decide(policy, READER, "dynamodb:GetItem", resource=table, extra=counted), "Deny", "nor if AWS doesn't say")
+            self.assertEqual(decide(policy, LOCKS, "dynamodb:GetItem", resource=table), "NoGrant", "the directory itself reads whole rows")
+            for action in ITEMS[1:]:
+                self.assertEqual(ask(READER, f"dynamodb:{action}", **{"dynamodb:Attributes": ["id"]}), "Deny", action)
+
+    def test_familys_list_comes_from_one_task_as_one_file_on_those_days_alone(self):
+        who, tls = f"arn:aws:iam::{ACCOUNT}:role/family-stage-restore-list", {**copies.TLS, "s3:if-none-match": "*"}
+        days = {"from": "2027-01-20T12:00:00Z", "until": "2027-01-23T00:00:00Z"}
+        records = f"arn:aws:s3:::family-stage-rehearsal-records-{ACCOUNT}"
+        tried = {"restorer_role": "family-stage-recovery-practice", "task_role": "family-stage-restore-rehearsal"}
+        there = render(tried=tried, list_writer={"role_arn": who, **days})["records"]
+        ask = lambda policy, action="s3:PutObject", name="restore-reports/r1/family-list.json", at="2027-01-20T16:00:00Z", role=who, **extra: decide(policy, role, action, resource=f"{records}/{name}", extra={**tls, "aws:CurrentTime": at, **extra})
+        self.assertEqual(ask(there), "NoGrant")  # not stopped: its own policy allows it
+        for at in ("2027-01-20T11:59:59Z", "2027-01-23T00:00:00Z"):
+            self.assertEqual(ask(there, at=at), "Deny", at)
+        for name in ("restore-reports/r1/evidence.json", "restore-reports/r1/for-gathering.json", "restore-reports/r1/stated.json", "x"):
+            self.assertEqual(ask(there, name=name), "Deny", name)
+        for action in ("s3:GetObject", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutObjectRetention"):
+            self.assertEqual(ask(there, action), "Deny", action)
+        self.assertEqual(decide(there, who, "s3:PutObject", resource=f"{records}/restore-reports/r1/family-list.json", extra={**copies.TLS, "aws:CurrentTime": days["from"]}), "Deny", "never over another")
+        self.assertEqual(ask(render(tried=tried)["records"]), "Deny", "without those days it has no right")
+        for other in (DEPLOYS, READER, copies.RESTORE):
+            self.assertEqual(ask(there, role=other), "Deny", other)
+
     def test_staging_s_own_roles_have_no_right_to_them_either(self):
         for who, policy in ((copies.LOCKS, self.stage["locks"]["role_policy"]), (copies.COPIER, self.stage["copies"]["copier_policy"])):
             for action, resource in (("dynamodb:PutItem", TABLES[0]), ("dynamodb:GetItem", TABLES[1]), ("s3:PutObject", OBJECTS[0]), ("logs:PutLogEvents", STREAM)):
@@ -186,6 +301,7 @@ class TriedTests(unittest.TestCase):
         for policy, table in zip(self.on["tables"], TABLES):
             for action in ("GetItem", "PutItem"):
                 self.assertEqual(decide(policy, self.RESTORER, f"dynamodb:{action}", resource=table), "NoGrant")  # not refused
+            self.assertEqual(decide(policy, READER, "dynamodb:GetItem", resource=table), "Deny")  # the reading role gets no whole row now either
             for action in ("Scan", "DeleteItem", "UpdateItem"):
                 self.assertEqual(decide(policy, self.RESTORER, f"dynamodb:{action}", resource=table), "Deny")
         self.assertEqual(decide(self.on["bucket"], self.RESTORER, "s3:GetObjectVersion", resource=OBJECTS[0], extra=copies.TLS), "NoGrant")
@@ -226,7 +342,7 @@ class WiringTests(unittest.TestCase):
         self.assertRegex(text, r'variable "family_rehearsal" \{\n\s+type .*\n\s+default\s+= null\n')
         self.assertIn('family_rehearsal_tables = var.family_rehearsal == null ? [] : ["family-stage-rehearsal-key-locks"]', text)
         self.assertIn('names = concat(["family-stage-key-locks"], local.family_rehearsal_tables)', account)
-        self.assertEqual(len(re.findall(r'for_each\s+= (?:local\.family_rehearsal_there|\{ for k, v in local\.family_rehearsal_there : k => v if v\.aws != "none" \})\n', text)),
+        self.assertEqual(len(re.findall(r'for_each\s+= (?:local\.family_rehearsal_there|module\.family_rehearsal|\{ for k, v in local\.family_rehearsal_there : k => v if v\.aws != "none" \})\n', text)),
                          len(re.findall(r'^(?:resource|module) "', text, re.M)))
         self.assertIn('values = [format("user:Purpose$%s", "family-stage-rehearsal")]', text)
 
@@ -358,6 +474,36 @@ class Account:
         extra = {one["ContextKeyName"]: one["ContextKeyValues"] if one["ContextKeyType"] == "stringList" else one["ContextKeyValues"][0] for one in ContextEntries}
         said = [decide(self.roles[PolicySourceArn], PolicySourceArn, action, resource=ResourceArns[0], extra=extra) == "Allow" or (action, ResourceArns[0]) in self.also for action in ActionNames]
         return {"EvaluationResults": [{"EvalActionName": action, "EvalDecision": "allowed" if yes else "implicitDeny"} for action, yes in zip(ActionNames, said)]}
+
+
+class ReaderAtAwsTests(unittest.TestCase):
+    """The second look: a stand-in for the two tables that goes by their rendered policies."""
+
+    def look(self, change=lambda policy: policy, **also):
+        check, tables = load("family-rehearsal-check").check_reader, dict(zip(("us-west-1", "us-west-2"), render()["tables"]))
+
+        def client(name, region):
+            def get_item(TableName, Key, ProjectionExpression=None, ExpressionAttributeNames=None):
+                named = [ExpressionAttributeNames[one] for one in ProjectionExpression.split(", ")] if ProjectionExpression else ["id"]
+                extra = {"dynamodb:Attributes": named, "dynamodb:Select": "SPECIFIC_ATTRIBUTES" if ProjectionExpression else "ALL_ATTRIBUTES", **also}
+                if decide(change(tables[region]), READER, "dynamodb:GetItem", resource=f"arn:aws:dynamodb:{region}:{ACCOUNT}:table/{TableName}", extra=extra) == "Deny":
+                    raise Refusal("AccessDeniedException")
+                return {}
+            return mock.Mock(get_item=get_item)
+        return check(client)
+
+    def without(self, sid):
+        return lambda policy: {"Statement": [one for one in policy["Statement"] if one["Sid"] != sid]}
+
+    def test_the_tables_as_written_pass(self):
+        self.assertEqual(self.look(), [])
+
+    def test_a_table_that_gives_out_a_whole_row_or_the_lock_is_found(self):
+        self.assertEqual(self.look(self.without("AReaderAsksForNoWholeRow")), [f"{region}, asked for a whole row: answered" for region in ("us-west-1", "us-west-2")])
+        self.assertEqual(len(self.look(self.without("AndNeverTheLock"))), 4)
+
+    def test_a_table_that_refuses_the_reader_everything_is_found(self):
+        self.assertEqual(self.look(**{"dynamodb:Select": "something else"}), [f"{region}, asked for whether a row is there and was wiped: refused" for region in ("us-west-1", "us-west-2")])
 
 
 class SimulatorTests(unittest.TestCase):

@@ -12,6 +12,8 @@
 #   task, its records and what its sessions may. Best while the recovery key's rules are off: with them on, both tried = true and tried = false take the three applies
 #   of family-recovery-key.tf, and a plan without them is refused. After it, scripts/family-rehearsal-check.py once more.
 #   The owner gets a message for it, since the role that opens made-up things may do more from then on.
+# THE LOSS IN A TRY: family_rehearsal_copier_shut = [{ from = "2027-01-06T15:20:00Z", until = "2027-01-06T15:50:00Z" }], applied at least half an hour before. From that second on the directory can write neither
+#   a copy nor its minute's line, and it can again by itself after the other. A list, so that a practice and the try can stand there together.
 # OFF, in this order, each a change of its own:
 #   1. aws = "no-sign-in": the provider and the three roles go, so that nobody can sign in by that address any more
 #   2. the Worker, and then its address (dolphin-labs and its access here). There the environment comes out of the deploy's check too,
@@ -45,6 +47,43 @@ variable "family_rehearsal" {
   }
 }
 
+variable "family_rehearsal_copier_shut" {
+  type        = list(object({ from = string, until = string }))
+  default     = []
+  description = "From when until when the directory can write neither a copy nor its minute's line, in UTC (2027-01-06T15:20:00Z), for half an hour at most each time: the moment of the loss in a try, to the second. Set it at least half an hour before."
+  validation {
+    condition = alltrue([for shut in var.family_rehearsal_copier_shut : alltrue([for at in [shut.from, shut.until] : can(regex("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", at))]) &&
+    try(timecmp(shut.until, shut.from) > 0 && timecmp(shut.until, timeadd(shut.from, "30m")) <= 0, false)])
+    error_message = "Two times in UTC, the second after the first and at most half an hour later."
+  }
+  validation {
+    # A slip in the day, the month or the year.
+    condition = var.family_rehearsal == null ? length(var.family_rehearsal_copier_shut) == 0 : alltrue([for shut in var.family_rehearsal_copier_shut :
+    try(timecmp(shut.from, "${var.family_rehearsal.from}T00:00:00Z") >= 0 && timecmp(shut.until, "${var.family_rehearsal.until}T00:00:00Z") <= 0, false)])
+    error_message = "Each time lies in the days of the rehearsal itself."
+  }
+  validation {
+    condition = length(var.family_rehearsal_copier_shut) <= 4 && alltrue([for i, shut in var.family_rehearsal_copier_shut :
+    i == 0 ? true : try(timecmp(shut.from, timeadd(var.family_rehearsal_copier_shut[i - 1].until, "1h")) >= 0, false)])
+    error_message = "Four at most, in their order, with an hour between two: half an hour each is meant, and not a day of them."
+  }
+}
+
+# { from = "2027-01-20T12:00:00Z", until = "2027-01-23T00:00:00Z" }: three days at most.
+variable "family_rehearsal_list" {
+  type        = object({ from = string, until = string })
+  default     = null
+  description = "From when until when the task that reads Family's own list out of staging's database (family-stage-restore-list) may write it among the rehearsal's records, in UTC. That one file, once for each restore."
+}
+
+# One that has passed can't be refused, or every later plan would fail. So the plan says it.
+check "family_rehearsal_copier_shut_lies_ahead" {
+  assert {
+    condition     = length(var.family_rehearsal_copier_shut) == 0 || anytrue([for shut in var.family_rehearsal_copier_shut : timecmp(shut.from, plantimestamp()) > 0])
+    error_message = "All times at which the rehearsal's copier is shut have passed. If a try is still to come, its time is missing or wrong."
+  }
+}
+
 locals {
   family_rehearsal_host = "family-identity-rehearsal.dolphin-labs.dev"
   # Named here and not read from the module: the account's rule on Regions admits the table before it is made, and until it's gone.
@@ -61,12 +100,15 @@ module "family_rehearsal" {
     aws.first  = aws.family
     aws.second = aws.family_second
   }
-  name           = "family-stage"
-  account_id     = module.family_account.account_id
-  regions        = { first = var.aws_region, second = local.family_recovery_region }
-  admin_role_arn = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
-  sign_in        = each.value.aws == "all"
-  tried          = lookup(local.family_rehearsal_tried, each.key, null)
+  name            = "family-stage"
+  account_id      = module.family_account.account_id
+  regions         = { first = var.aws_region, second = local.family_recovery_region }
+  admin_role_arn  = "arn:aws:iam::${module.family_account.account_id}:role/OrganizationAccountAccessRole"
+  sign_in         = each.value.aws == "all"
+  reader_role_arn = aws_iam_role.family_stage_read.arn
+  copier_shut     = var.family_rehearsal_copier_shut
+  tried           = lookup(local.family_rehearsal_tried, each.key, null)
+  list_writer     = var.family_rehearsal_list == null ? null : merge(var.family_rehearsal_list, { role_arn = "arn:aws:iam::${module.family_account.account_id}:role/family-stage-restore-list" })
   # dolphin-labs services/identity/wrangler.jsonc, env.rehearsal: the same values, changed in both places in one review.
   federation = {
     issuer_url = "https://${local.family_rehearsal_host}/aws-federation"
@@ -74,6 +116,31 @@ module "family_rehearsal" {
     subjects   = { broker = "family-identity-rehearsal:key-broker", copier = "family-identity-rehearsal:copier" }
   }
   depends_on = [module.family_account] # the rule on Regions admits the second table first
+}
+
+# While the rehearsal is there, the reading role of the owner's own machine (family-stage-operator-roles.tf) may read two things of it, and nothing of staging's own copies or locks:
+#   - the minute's lines, which have numbers and no name. In a try somebody has to see within a quarter of an hour which line was the last;
+#   - whether a lock's row is there and when it was wiped. The tables' own policy keeps the lock itself from it.
+resource "aws_iam_role_policy" "family_rehearsal_minutes" {
+  provider = aws.family
+  for_each = module.family_rehearsal
+  name     = "read-the-rehearsals-minutes"
+  role     = aws_iam_role.family_stage_read.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["logs:FilterLogEvents", "logs:GetLogEvents"]
+        Resource = "arn:aws:logs:${var.aws_region}:${module.family_account.account_id}:log-group:${each.value.rehearsal.log_group}:*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "dynamodb:GetItem"
+        Resource = [for region in split(",", each.value.rehearsal.AWS_LOCKS_REGIONS) : "arn:aws:dynamodb:${region}:${module.family_account.account_id}:table/${each.value.rehearsal.AWS_LOCKS_TABLE}"]
+      },
+    ]
+  })
 }
 
 output "family_rehearsal" {
