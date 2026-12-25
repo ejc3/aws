@@ -12,6 +12,7 @@ import json
 import os
 import sys
 
+LEVELS = ("L2", "L2plus", "L3", "L3plus")  # as in modules/app-account
 HARDWARE = ":u2f/user/"  # what AWS calls a security key; a code from an app is ":mfa/"
 
 
@@ -53,9 +54,9 @@ def user_as_made(iam, name, reviewed, keys_known):
         wrong.append(f"{name} has a second factor that is no hardware key")
     if keys_known and reviewed["count"] < reviewed["meant"]:  # written down for a stolen one, and told daily, or "for some days" becomes for good
         wrong.append(f"{name} has fewer hardware keys than it's meant to have ({reviewed['count']}, not {reviewed['meant']}): the new one is still missing")
-    # As the FIDO Alliance had it at the registration. A passkey that a browser keeps has the same kind of name and no certificate.
-    if any(not (iam.get_mfa_device(SerialNumber=one, UserName=name).get("Certifications") or {}).get("FIDO") for one in devices if HARDWARE in one):
-        wrong.append(f"{name} has a key without a certificate")
+    # As the FIDO Alliance had it at the registration. A passkey that a browser keeps has the same kind of name and no certificate, and level 1 is given to software too.
+    if any((iam.get_mfa_device(SerialNumber=one, UserName=name).get("Certifications") or {}).get("FIDO") not in LEVELS for one in devices if HARDWARE in one):
+        wrong.append(f"{name} has a key without a certificate of level 2 or more")
     if len(devices) != reviewed["count"]:
         wrong.append(f"{name} has {len(devices)} hardware keys, and not {reviewed['count']}")
     if keys_known and sorted(map(hashed, devices)) != sorted(reviewed["keys"]):

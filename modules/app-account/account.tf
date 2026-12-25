@@ -92,7 +92,8 @@ resource "aws_organizations_policy" "guardrails" {
           Action      = ["iam:CreateUser", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"]
           NotResource = [for name in var.person_users : "arn:aws:iam::*:user/${name}"]
         },
-        # What is registered for one of them has to be a hardware key with a certificate of the FIDO Alliance. AWS asks the Alliance's list at that moment. A
+        # What is registered for one of them has to be a hardware key with a certificate of the FIDO Alliance, of level 2 at least: level 1 is given to an
+        # authenticator that is only software as well (Windows Hello's, by the Alliance's list of December 2026). AWS asks that list at that moment. A
         # passkey that a browser or a phone keeps and copies has none, nor has a code from an app, and afterwards they couldn't be told from a key. A
         # negated condition is true as well when the request says nothing of it.
         {
@@ -100,7 +101,7 @@ resource "aws_organizations_policy" "guardrails" {
           Effect    = "Deny"
           Action    = "iam:EnableMFADevice"
           Resource  = "*"
-          Condition = { StringEquals = { "iam:RegisterSecurityKey" = "Activate" }, StringNotEquals = { "iam:FIDO-certification" = ["L1", "L1plus", "L2", "L2plus", "L3", "L3plus"] } }
+          Condition = { StringEquals = { "iam:RegisterSecurityKey" = "Activate" }, StringNotEquals = { "iam:FIDO-certification" = ["L2", "L2plus", "L3", "L3plus"] } }
         },
         { Sid = "NoCodeFromAnApp", Effect = "Deny", Action = "iam:EnableMFADevice", Resource = "*", Condition = { Null = { "iam:RegisterSecurityKey" = "true" } } },
         { Sid = "NorIsOneMade", Effect = "Deny", Action = "iam:CreateVirtualMFADevice", Resource = "*" },

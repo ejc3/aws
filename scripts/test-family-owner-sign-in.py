@@ -118,8 +118,10 @@ class PolicyTests(unittest.TestCase):
     def test_only_a_certified_hardware_key_is_ever_registered(self):
         registering = lambda **extra: decide(self.r["registration"], ADMIN, "iam:EnableMFADevice", resource=OWNER, extra=extra)
         self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Create"}), "NoGrant")  # its first half, before the key is known
-        for level in ("L1", "L1plus", "L2"):
+        for level in ("L2", "L2plus", "L3"):
             self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Activate", "iam:FIDO-certification": level}), "NoGrant")
+        for level in ("L1", "L1plus"):  # what Windows Hello has, without any hardware
+            self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Activate", "iam:FIDO-certification": level}), "Deny")
         self.assertEqual(registering(**{"iam:RegisterSecurityKey": "Activate"}), "Deny")  # a passkey that a browser keeps
         self.assertEqual(registering(), "Deny")  # a code from an app
         self.assertEqual(decide(self.r["registration"], ADMIN, "iam:CreateVirtualMFADevice", resource="*"), "Deny")
@@ -206,7 +208,7 @@ class Account:
         plain = {
             "get_user": lambda UserName: {"User": {"UserName": UserName}}, "get_login_profile": lambda UserName: {"LoginProfile": {}},
             "list_mfa_devices": lambda UserName: {"MFADevices": [{"SerialNumber": key} for key in self.KEYS[UserName]]},
-            "get_mfa_device": lambda SerialNumber, UserName: {"Certifications": {"FIDO": "L1"}},
+            "get_mfa_device": lambda SerialNumber, UserName: {"Certifications": {"FIDO": "L2", "FIDO-FIPS-140-2": "L1"}},
             "list_access_keys": lambda UserName: {"AccessKeyMetadata": []}, "list_attached_user_policies": lambda UserName: {"AttachedPolicies": []}, "list_groups_for_user": lambda UserName: {"Groups": []},
             "list_ssh_public_keys": lambda UserName: {"SSHPublicKeys": []}, "list_signing_certificates": lambda UserName: {"Certificates": []}, "list_service_specific_credentials": lambda UserName: {"ServiceSpecificCredentials": []},
             "list_user_policies": lambda UserName: {"PolicyNames": ["choose-a-role"]}, "get_user_policy": lambda UserName, PolicyName: {"PolicyDocument": self.r["user"]}, "list_virtual_mfa_devices": lambda: {"VirtualMFADevices": []},
@@ -243,7 +245,7 @@ class LookTests(unittest.TestCase):
         for change, words in (({"get_user": gone}, "is gone"), ({"get_login_profile": gone}, "has no password"), ({"list_mfa_devices": other(MFADevices=[])}, "has 0 hardware keys"), ({"list_mfa_devices": other(MFADevices=app)}, "no hardware key"),
                               ({"list_mfa_devices": other(MFADevices=[{"SerialNumber": f"arn:u2f:u2f/user/x/{n}"} for n in range(3)])}, "has 3 hardware keys, and not 2"),
                               ({"list_mfa_devices": other(MFADevices=[{"SerialNumber": Account.KEYS["family-stage-owner"][0]}])}, "two sign-ins have the same key"),
-                              ({"get_mfa_device": other(Certifications={})}, "a key without a certificate"), ({"get_mfa_device": other()}, "a key without a certificate"), ({"list_access_keys": other(AccessKeyMetadata=[{}])}, "an access key"), ({"list_attached_user_policies": other(AttachedPolicies=[{}])}, "attached from outside"), ({"list_groups_for_user": other(Groups=[{}])}, "a group"),
+                              ({"get_mfa_device": other(Certifications={})}, "a key without a certificate"), ({"get_mfa_device": other()}, "a key without a certificate"), ({"get_mfa_device": other(Certifications={"FIDO": "L1"})}, "a key without a certificate"), ({"list_access_keys": other(AccessKeyMetadata=[{}])}, "an access key"), ({"list_attached_user_policies": other(AttachedPolicies=[{}])}, "attached from outside"), ({"list_groups_for_user": other(Groups=[{}])}, "a group"),
                               ({"list_ssh_public_keys": other(SSHPublicKeys=[{}])}, "an SSH key"), ({"list_signing_certificates": other(Certificates=[{}])}, "a certificate"),
                               ({"list_service_specific_credentials": other(ServiceSpecificCredentials=[{}])}, "for a single service"), ({"list_user_policies": other(PolicyNames=["choose-a-role", "more"])}, "something else than reviewed"),
                               ({"get_user_policy": other(PolicyDocument={"Statement": []})}, "something else than reviewed"), ({"get_user": other(User={"PermissionsBoundary": {"x": 1}})}, "has a boundary"),
