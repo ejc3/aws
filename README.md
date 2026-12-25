@@ -647,6 +647,33 @@ Then staging's key broker can be switched on ("Family key broker (A7)", above): 
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
 alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
 
+### Family's rehearsal directory
+
+A second key directory for Family, with made-up people only, on which a whole restore is tried (dolphin-labs `docs/family/KEY-RESTORE.md`, "The
+rehearsal on staging"). It is dolphin-labs' Worker `family-identity-rehearsal`. `family-identity-rehearsal.tf` gives it its address, its Access token
+and the places for its secrets; `family-rehearsal.tf` has its AWS side, its last day and the daily reminder. **Off.** A household's deletion takes 7 days
+there, so it stands filled for 8 days before a restore is tried.
+
+**On, in this order.** Nothing is applied before the word on the issue for it.
+
+1. dolphin-labs' `family-identity-rehearsal.yml` has made the Worker, shut and with no address.
+2. `family_identity_rehearsal.enabled = true`, applied. The plan shows 20 to add, nothing to change and nothing to destroy: the address, two Access
+   applications with their policies and a token, two empty containers, a role, and what dolphin-labs' workflow needs of them.
+3. `node scripts/family-identity-rehearsal.mjs make`, once. It prints public halves only: they go to dolphin-labs, in its settings.
+4. `node scripts/family-identity-rehearsal.mjs load`. It refuses unless the live Worker says itself that it is the rehearsal's.
+5. The workflow runs again: the two documents answer, everything else is behind Access. It also compares the public halves with staging's.
+6. `family-rehearsal.tf`, as it says there: AWS reads the two documents when it makes the provider.
+
+**During a restore:** `node scripts/family-identity-rehearsal.mjs next 1` (2 and 3 for the later ones), beside the deploy that closes the directory. Each restore
+has a signing key of its own that lay ready, since a used one is never used again.
+
+**The end, in this order:** AWS's sign-in goes first (`family-rehearsal.tf`, "no-sign-in"), so that whoever gets hold of the address could sign in nowhere. Then
+`node scripts/family-identity-rehearsal.mjs delete family-identity-rehearsal`: the Worker with everything that it stores, for good. It refuses staging's settings, and
+looks afterwards whether a store is left. Then `family_identity_rehearsal.enabled = false`, applied: the plan shows the same 20 to destroy. Then the rest of the AWS
+side. The Worker goes before its address, or the reminder takes it for gone.
+
+**If it costs more than it should** ($10 in all): the same end, started with the pull request that lies ready for it.
+
 ### Family's note key (staging)
 
 Family's staging API signs its notes to the identity service with a key of its own: what it has done itself about a household. The API

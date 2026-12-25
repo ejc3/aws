@@ -145,6 +145,8 @@ jobs:
         run: |
           python3 -S -B scripts/test-family-identity-stage.py
           node --test scripts/test-family-identity-stage-key.mjs
+          python3 -S -B scripts/test-family-identity-rehearsal.py
+          node --test scripts/test-family-identity-rehearsal.mjs
           node --test scripts/test-family-note-key.mjs
           python3 -S -B scripts/test-family-directory-access.py
       - name: "Family staging MCP: both switches off by default, the family allowlist only, an administration-only container, no address or value in a file (family-mcp-stage.tf)"
