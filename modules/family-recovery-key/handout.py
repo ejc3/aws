@@ -2,7 +2,7 @@
 docs/family/RESTORE-RUNNER.md, "The recovery key"). It can't make an approval: it has no right to write one.
 
 For "trial" and "restore" it goes on only while the organization's rules are on: the statement says so, and it has itself just
-been refused one harmless change. "practice" takes another role, which can open nothing real.
+been refused one harmless change. "practice" and "rehearsal" take another role, which can open nothing real.
 
 A restore's task calls it: {"purpose": "trial", "code": "ABCDEFGH", "caller": {...}}
 It answers {"status": "ok", "session": {...}}, or one of none, spent, ended, wrong, refused.
@@ -149,15 +149,15 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
         arn = caller_task(event["caller"], purpose, function_arn, now)
     except caller.Refused as no:
         raise Refused(f"who is calling: {no}") from None
-    # practice opens nothing real, so it doesn't ask about the rules; anything else only while they are on
+    # the made-up ones open nothing real, so they don't ask about the rules; anything else only while they are on
     since = None
-    if purpose == "practice":
+    if purpose in approver.MADE_UP:
         if not settings.get("practice_role"):
             raise Refused("there is no role to practise with")
     else:
         since = rules(clients, settings, now)
         if since is None:
-            raise Refused("while the rules are off only practice is handed out")
+            raise Refused("while the rules are off only made-up copies are opened")
 
     # the one record for this task and purpose: there is nothing older to fall back to
     approval = clients.dynamodb.get_item(TableName=settings["approvals"], ConsistentRead=True, Key={
@@ -208,8 +208,8 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
         clients.publish(f"Family recovery key ({settings['environment']}): a WRONG CODE from {arn}. That approval is spent.")
         raise Answer("wrong", number)
 
-    # practice has a line of its own: it must neither age a task's first real session nor hold up another's
-    kind = "practice#" if purpose == "practice" else ""
+    # each made-up one has a line of its own: it must neither age a task's first real session nor hold up another's
+    kind = f"{purpose}#" if purpose in approver.MADE_UP else ""
     restore = f"restore#{kind}{settings['environment']}#{approval['restore']['S']}"
     before = used(clients, settings, restore)
     if before and before["task"]["S"] != arn and int(before["ends"]["N"]) > now:
@@ -222,7 +222,7 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
     end = int(now) + SESSION
     policy = policy_for(purpose, end, folder)
     # the last thing before the message and the write: the rules are on now, not only when the statement was written
-    if purpose != "practice" and check.rules_hold(clients.logs, {
+    if purpose not in approver.MADE_UP and check.rules_hold(clients.logs, {
             "LOG_GROUP": settings["log_group"], "KEPT_DAYS": settings["kept_days"]}) is not True:
         raise Refused("the organization's rules do not hold: the change they refuse went through")
     # told before anything is written: a use that nobody hears of doesn't happen
@@ -230,7 +230,7 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
                     f"restore: {approval['restore']['S']}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}")
     write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end)
     name_ = f"approval-{number}"
-    role = settings["practice_role"] if purpose == "practice" else settings["role"]
+    role = settings["practice_role"] if purpose in approver.MADE_UP else settings["role"]
     # AWS's records then say which restore each use was for, and by which approval (scripts/family-recovery-key-say.py)
     session = clients.sts.assume_role(RoleArn=role, RoleSessionName=f"restore-{approval['restore']['S']}", SourceIdentity=name_,
                                       DurationSeconds=SESSION, Policy=policy)["Credentials"]

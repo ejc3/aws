@@ -210,7 +210,7 @@ def result(s3, name, key, restore):
         raise No("what the run wrote down of its reading doesn't read")
     if said["opened"] != "whole" or said.get("purpose") not in ("trial", "restore"):
         why = ", ".join(one for one in WHY if one in said["why"])
-        raise No(f"this reading doesn't count: {said['opened']}{f' ({why})' if why else ''}{'' if said.get('purpose') in ('trial', 'restore') else ', and it was practice'}")
+        raise No(f"this reading doesn't count: {said['opened']}{f' ({why})' if why else ''}{'' if said.get('purpose') in ('trial', 'restore') else ', and nothing real was opened'}")
     if not SET.fullmatch(str(said.get("set"))) or said.get("passedOver") != 0 or said["why"]:
         raise No("what the run wrote down of its reading doesn't read")
     return said

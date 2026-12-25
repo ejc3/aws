@@ -4,8 +4,9 @@ python3 -S -B modules/family-recovery-key/tests/test_handout.py"""
 from datetime import datetime, timezone
 import json
 import unittest
+from unittest import mock
 
-from made_up import Account, DEFINITION, headers, DIGEST, NOW, OTHER, SETTINGS, TASK, handout
+from made_up import Account, approver, DEFINITION, headers, DIGEST, NOW, OTHER, PROGRAMS, SETTINGS, TASK, handout
 
 
 class HandOutTests(unittest.TestCase):
@@ -97,6 +98,24 @@ class HandOutTests(unittest.TestCase):
         self.account.publish = replaced_meanwhile
         self.refused(self.account.ask(code))
         self.assertEqual(self.account.dynamodb.items["uses"], {})
+
+    def test_a_rehearsal_takes_the_made_up_role_and_only_where_there_is_one(self):
+        self.account.statement = self.account.rules("off", None)  # it doesn't ask about the rules: nothing it opens or writes is real
+        self.assertRaisesRegex(approver.Refused, "not approved for this purpose", self.account.approve, purpose="rehearsal")
+        programs = {"runner": {**PROGRAMS["runner"], "purposes": ["practice", "rehearsal", "trial"]}}
+        with mock.patch.dict(SETTINGS, programs=programs):
+            (self.account.folder / "session-rehearsal.json").write_text('{"for": "rehearsal", "end": "@END@"}')
+            got = self.account.ask(self.account.approve(purpose="rehearsal"), purpose="rehearsal")
+            self.assertEqual(got["status"], "ok")
+            asked, = self.account.assumed
+            self.assertEqual(asked["RoleArn"], SETTINGS["practice_role"])
+            self.assertIn("rehearsal", asked["Policy"])
+            self.assertIn("purpose: rehearsal", self.account.messages[-1])
+            # it neither ages nor holds up a practice or a real one of the same restore
+            self.assertEqual([one for one in self.account.dynamodb.items["uses"] if one[0].startswith("restore#")], [("restore#rehearsal#stage#r_example",)])
+            # an approval for one of the made-up purposes is none for the other
+            self.account.assumed.clear()
+            self.refused(self.account.ask(self.account.approve(purpose="practice", now=NOW + 1), purpose="rehearsal"), "none")
 
     def test_a_signed_request_is_good_once(self):
         code = self.account.approve()

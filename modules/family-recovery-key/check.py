@@ -155,7 +155,7 @@ def look(clients, settings, now):
         if says == "on" and not hold:
             found.append("the rules are said to be on, and don't hold")
         if says == "off" and hold:
-            found.append("the rules hold, and are said to be off: only practice is handed out")
+            found.append("the rules hold, and are said to be off: only made-up copies are opened")
     except Exception as error:
         hold = None
         found.append(f"whether the rules hold can't be told: {error}")

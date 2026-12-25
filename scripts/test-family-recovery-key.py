@@ -70,12 +70,12 @@ WINDOW = "kms:ScheduleKeyDeletionPendingWindowInDays"
 NEVER = ("kms:CreateGrant", "kms:DisableKey", "kms:PutKeyPolicy", "kms:ReEncryptFrom", "kms:ReEncryptTo", "kms:ReplicateKey", "kms:RevokeGrant")
 
 
-def render():
+def render(rehearsal=None):
     body = re.search(r"^locals \{\n(.*?)^\}", (ROOT / "modules/family-recovery-key/policies.tf").read_text(), re.M | re.S)[1]
     inputs = {
         "name": "family-stage", "account_id": ACCOUNT, "region": "us-west-1", "admin_role_arn": ADMIN,
         "copies": {"bucket": BUCKET.rsplit(":", 1)[1], "log_group": "/family/family-stage-key-copies"},
-        "operator_role_arn": MANAGEMENT, "restores": RESTORES,
+        "operator_role_arn": MANAGEMENT, "restores": RESTORES, "rehearsal": rehearsal,
     }
     text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in inputs.items())
     names = ["key_policy", "restore_trust", "restore_policy", "function_trust", "approver_policy", "handout_policy", "check_policy", "phone_policy", "secret_policy", "practice_policy", "practice_key_policy", "person_trust", "operator_policy",
@@ -427,6 +427,88 @@ class RecoveryKeyTests(unittest.TestCase):
             self.assertNotIn(word, whole)  # a result kept anywhere would hold a session
         self.assertEqual(whole.count('resource "aws_lambda_permission"'), 2)  # the schedule's for the hourly look, and the topic's for the phone
         self.assertIn('function_name = aws_lambda_function.function["check"].function_name\n  principal     = "events.amazonaws.com"', whole)
+
+
+class RehearsalTests(unittest.TestCase):
+    """A whole restore, tried on a key service of its own: the made-up role writes that one's locks, and nothing of anybody else's."""
+
+    TABLES = [f"arn:aws:dynamodb:{region}:{ACCOUNT}:table/family-stage-rehearsal-key-locks" for region in ("us-west-1", "us-west-2")]
+    KEYS = [f"arn:aws:kms:{region}:{ACCOUNT}:key/mrk-0123456789abcdef0123456789abcdef" for region in ("us-west-1", "us-west-2")]
+    BUCKET, LOG = f"arn:aws:s3:::family-stage-rehearsal-copies-{ACCOUNT}", f"arn:aws:logs:us-west-1:{ACCOUNT}:log-group:/family/family-stage-rehearsal-copies:log-stream:directory"
+    ITS = {"kms:ResourceAliases": ["alias/family-stage-rehearsal-key-broker"]}
+    ROOT_KEY = {"dolphin-identity": "root/7/group/g1"}
+    # what people use, or what a real restore would write
+    REAL = [("dynamodb:PutItem", f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/family-stage-key-locks"), ("dynamodb:PutItem", f"arn:aws:dynamodb:us-west-2:{ACCOUNT}:table/family-stage-key-locks"),
+            ("dynamodb:PutItem", "arn:aws:dynamodb:us-west-1:777788889999:table/family-prod-key-locks"), ("dynamodb:PutItem", APPROVALS), ("dynamodb:PutItem", USES), ("kms:Encrypt", KEY), ("kms:Decrypt", KEY),
+            ("kms:Encrypt", f"arn:aws:kms:us-west-1:{ACCOUNT}:key/mrk-ffffffffffffffffffffffffffffffff"), ("s3:GetObjectVersion", copies.COPIES[0]), ("s3:PutObject", copies.COPIES[0]), ("s3:ListBucket", BUCKET),
+            ("logs:GetLogEvents", copies.STREAM), ("s3:PutObject", MADE_UP + "/copies/x"), ("s3:PutObject", f"arn:aws:s3:::family-stage-rehearsal-copies-{ACCOUNT}/copies/x"), ("s3:DeleteObjectVersion", f"arn:aws:s3:::family-stage-rehearsal-copies-{ACCOUNT}/copies/x"), ("sts:AssumeRole", RESTORE), ("lambda:InvokeFunction", HANDS_OUT)]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.off, cls.on = render(), render({"bucket": cls.BUCKET.rsplit(":", 1)[1], "log_group": "/family/family-stage-rehearsal-copies", "lock_tables": cls.TABLES, "wrapping_keys": cls.KEYS})
+        cls.session = json.loads(cls.on["sessions"]["rehearsal"].replace("@END@", "2027-01-05T13:00:00Z"))
+        cls.there = {"aws:SourceVpc": RESTORES["vpc"], "aws:CurrentTime": "2027-01-05T12:59:59Z"}
+
+    def both(self, action, resource, context=None, **extra):
+        """By the role and by the session: a request has to pass both."""
+        role = decide(self.on["practice_policy"], PRACTICE, action, resource=resource, context=context, extra={**self.ITS, **extra})
+        return role, decide(self.session, PRACTICE, action, resource=resource, context=context, extra={**self.there, **self.ITS, **extra})
+
+    def test_while_there_is_none_nobody_writes_a_lock_and_nothing_is_named(self):
+        self.assertEqual(self.off["purposes"], ["practice", "trial"])
+        self.assertEqual(self.on["purposes"], ["practice", "rehearsal", "trial"])
+        self.assertNotIn("rehearsal", json.dumps(self.off))
+        for action, resource in (*(("dynamodb:PutItem", table) for table in self.TABLES), *(("kms:Encrypt", key) for key in self.KEYS)):
+            self.assertEqual(decide(self.off["practice_policy"], PRACTICE, action, resource=resource, context=self.ROOT_KEY, extra=self.ITS), "Deny", action)
+
+    def test_it_opens_the_copies_and_writes_the_locks_of_its_own_service(self):
+        for action, resource in (("kms:Decrypt", MADE_UP_KEY), ("s3:GetObjectVersion", self.BUCKET + "/copies/x"), ("s3:ListBucketVersions", self.BUCKET), ("logs:GetLogEvents", self.LOG),
+                                 *((f"dynamodb:{one}", table) for one in ("GetItem", "PutItem") for table in self.TABLES)):
+            self.assertEqual(self.both(action, resource), ("Allow", "Allow"), (action, resource))
+        # the made-up copies of the practice have another signer and the same numbers: they aren't this service's
+        self.assertEqual(self.both("s3:GetObjectVersion", MADE_UP + "/copies/x")[1], "NoGrant")
+        for action in ("kms:Encrypt", "kms:Decrypt"):
+            for key in self.KEYS:
+                self.assertEqual(self.both(action, key, self.ROOT_KEY), ("Allow", "Allow"))
+                for context in ({}, {"dolphin-identity": "app/7/1/family"}, {"other": "root/7/group/g1"}, {**self.ROOT_KEY, "other": "x"}):
+                    self.assertNotIn("Allow", self.both(action, key, context), context)
+
+    def test_it_takes_nothing_away_and_reads_one_item_at_a_time(self):
+        for action in ("DeleteItem", "UpdateItem", "Scan", "Query", "BatchGetItem", "BatchWriteItem", "TransactWriteItems", "PartiQLInsert", "DeleteTable", "UpdateTable", "PutResourcePolicy"):
+            for table in self.TABLES:
+                role, session = self.both(f"dynamodb:{action}", table)
+                self.assertEqual((role, session), ("Deny", "NoGrant"), action)
+        for action in ("GenerateDataKey", "ReEncryptFrom", "CreateGrant", "ScheduleKeyDeletion", "PutKeyPolicy", "DisableKey"):
+            self.assertEqual(self.both(f"kms:{action}", self.KEYS[0], self.ROOT_KEY)[0], "Deny", action)
+
+    def test_aws_refuses_a_rehearsal_everything_that_people_use(self):
+        for action, resource in self.REAL:
+            for context in (None, self.ROOT_KEY):
+                self.assertNotIn("Allow", self.both(action, resource, context), (action, resource))
+        # and the real key's own policy and rules, whatever the role may
+        self.assertEqual([decide(self.on["key_policy"], PRACTICE, "kms:Decrypt", extra=OAEP), decide(self.on["inside_rule"], PRACTICE, "kms:Decrypt", resource=KEY), decide(self.on["outside_rule"], PRACTICE, "kms:Decrypt", resource=KEY)], ["Deny"] * 3)
+
+    def test_another_services_key_given_by_mistake_is_refused(self):
+        for aliases in (["alias/family-stage-key-broker"], ["alias/family-prod-key-broker"], ["alias/family-stage-rehearsals"], []):
+            for action in ("kms:Encrypt", "kms:Decrypt"):
+                self.assertEqual(decide(self.on["practice_policy"], PRACTICE, action, resource=self.KEYS[0], context=self.ROOT_KEY, extra={"kms:ResourceAliases": aliases}), "Deny", aliases)
+        self.assertEqual(decide(self.on["practice_policy"], PRACTICE, "kms:Encrypt", resource=self.KEYS[0], context=self.ROOT_KEY), "Deny")
+
+    def test_the_session_ends_and_works_only_from_the_restores_network(self):
+        text = self.on["sessions"]["rehearsal"]
+        self.assertEqual(text.count("@END@"), 1)
+        self.assertLessEqual(len(text.replace("@END@", "2027-01-05T13:00:00Z")), 2048)
+        for wrong in ({"aws:SourceVpc": "vpc-other"}, {"aws:SourceVpc": None}, {"aws:CurrentTime": "2027-01-05T13:00:00Z"}):
+            for action, resource, context in (("dynamodb:PutItem", self.TABLES[0], None), ("dynamodb:PutItem", self.TABLES[1], None), ("kms:Encrypt", self.KEYS[1], self.ROOT_KEY)):
+                self.assertEqual(self.both(action, resource, context, **wrong)[1], "Deny", (action, wrong))
+
+    def test_the_other_sessions_and_the_restores_role_stay_as_they_are(self):
+        self.assertEqual({k: v for k, v in self.on["sessions"].items() if k != "rehearsal"}, self.off["sessions"])
+        changed = {name for name in self.off if self.off[name] != self.on[name]}
+        self.assertEqual(changed, {"practice_policy", "sessions", "purposes"})
+        for action, resource in (*(("dynamodb:PutItem", table) for table in self.TABLES), ("kms:Encrypt", self.KEYS[0])):
+            self.assertEqual(decide(self.on["restore_policy"], RESTORE, action, resource=resource, context=self.ROOT_KEY, extra=self.ITS), "Deny")
+            self.assertEqual(decide(json.loads(self.on["sessions"]["practice"].replace("@END@", "2027-01-05T13:00:00Z")), PRACTICE, action, resource=resource, context=self.ROOT_KEY, extra={**self.there, **self.ITS}), "NoGrant")
 
 
 class Hold(unittest.TestCase):

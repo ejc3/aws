@@ -190,14 +190,40 @@ locals {
   practice_bucket     = "${local.prefix}-practice-${var.account_id}"
   practice_bucket_arn = "arn:aws:s3:::${local.practice_bucket}"
   practice_actions    = ["kms:Decrypt", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions"]
+  practice_opens      = { Effect = "Allow", Action = "kms:Decrypt", Resource = local.practice_key_arn }
   practice_allows = [
     { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.practice_bucket_arn },
     { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.practice_bucket_arn}/copies/*" },
-    { Effect = "Allow", Action = "kms:Decrypt", Resource = local.practice_key_arn },
+    local.practice_opens,
   ]
+  # A whole restore, tried on a key service of its own (dolphin-labs docs/family/KEY-RESTORE.md, "The rehearsal on staging"): that service's copies and its minute's lines, sealed to the
+  # practice key, and its locks and its wrapping key. Nothing of any other. It writes, so it's a purpose of its own, and there is none while var.rehearsal is null. A real restore
+  # has no such right anywhere yet: "restore" is refused until a session for it is written here.
+  # IAM can't tell the first write of a lock from one over it. The program's own condition does, and every table here is made up.
+  rehearsal_actions = var.rehearsal == null ? [] : ["dynamodb:GetItem", "dynamodb:PutItem", "kms:Encrypt", "logs:FilterLogEvents", "logs:GetLogEvents"]
+  rehearsal_bucket  = "arn:aws:s3:::${try(var.rehearsal.bucket, "")}"
+  rehearsal_allows = [for statement in [
+    { Effect = "Allow", Action = ["s3:ListBucket", "s3:ListBucketVersions"], Resource = local.rehearsal_bucket },
+    { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${local.rehearsal_bucket}/copies/*" },
+    { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${try(var.rehearsal.log_group, "")}:*" },
+    { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = try(var.rehearsal.lock_tables, []) },
+    {
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt", "kms:Encrypt"]
+      Resource = try(var.rehearsal.wrapping_keys, [])
+      # as modules/family-key-broker has it for the service itself: root keys only, and nothing else said with them
+      Condition = { StringLike = { "kms:EncryptionContext:dolphin-identity" = "root/*" }, "ForAllValues:StringEquals" = { "kms:EncryptionContextKeys" = ["dolphin-identity"] } }
+    },
+  ] : statement if var.rehearsal != null]
   practice_policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = concat(local.practice_allows, [{ Effect = "Deny", NotAction = local.practice_actions, Resource = "*" }])
+    Version = "2012-10-17"
+    Statement = concat(local.practice_allows, local.rehearsal_allows, [{ Effect = "Deny", NotAction = concat(local.practice_actions, local.rehearsal_actions), Resource = "*" }],
+      [for statement in [
+        { Effect = "Deny", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], NotResource = try(var.rehearsal.lock_tables, []) },
+        { Effect = "Deny", Action = ["kms:Decrypt", "kms:Encrypt"], NotResource = concat([local.practice_key_arn], try(var.rehearsal.wrapping_keys, [])) },
+        # A key's ARN says nothing of whose it is, so its alias has to: given another environment's by mistake, it's refused.
+        { Effect = "Deny", Action = ["kms:Decrypt", "kms:Encrypt"], Resource = try(var.rehearsal.wrapping_keys, []), Condition = { "ForAllValues:StringNotLike" = { "kms:ResourceAliases" = "alias/${var.name}-rehearsal-*" } } },
+    ] : statement if var.rehearsal != null])
   })
   practice_key_policy = jsonencode({
     Version = "2012-10-17"
@@ -220,7 +246,9 @@ locals {
     { Effect = "Deny", Action = "*", Resource = "*", Condition = { DateGreaterThanEquals = { "aws:CurrentTime" = "@END@" } } },
     { Effect = "Deny", Action = "*", Resource = "*", Condition = { StringNotEquals = { "aws:SourceVpc" = var.restores.vpc } } },
   ]
-  sessions = {
+  sessions = merge(var.rehearsal == null ? {} : {
+    rehearsal = jsonencode({ Version = "2012-10-17", Statement = concat([local.practice_opens], local.rehearsal_allows, local.session_ends) })
+    }, {
     practice = jsonencode({ Version = "2012-10-17", Statement = concat(local.practice_allows, local.session_ends) })
     trial = jsonencode({
       Version = "2012-10-17"
@@ -231,7 +259,7 @@ locals {
         { Effect = "Allow", Action = ["logs:FilterLogEvents", "logs:GetLogEvents"], Resource = "${local.arn.logs}:log-group:${var.copies.log_group}:*" },
       ], local.session_ends)
     })
-  }
+  })
 
   function_trust = jsonencode({
     Version   = "2012-10-17"

@@ -320,7 +320,7 @@ class SayTests(unittest.TestCase):
     def test_a_reading_that_was_not_whole_counts_for_nothing(self):
         for changed, words in (({"opened": "older", "passedOver": 1, "why": ["wrong-hash"], "set": None}, "doesn't count: older (wrong-hash)"), ({"opened": "keys-missing"}, "doesn't count: keys-missing"),
                                ({"opened": "none", "why": ["does-not-open", "part-missing"]}, "doesn't count: none (does-not-open, part-missing)"), ({"opened": "older", "why": ["entry-does-not-open", "example-secret"]}, "older (entry-does-not-open)"),
-                               ({"purpose": "practice"}, "it was practice"), ({"opened": "fine"}, "doesn't read"), ({"v": 2}, "doesn't read"), ({"restore": "r_2"}, "doesn't read"), ({"approval": None}, "doesn't read"),
+                               ({"purpose": "practice"}, "nothing real was opened"), ({"opened": "fine"}, "doesn't read"), ({"v": 2}, "doesn't read"), ({"restore": "r_2"}, "doesn't read"), ({"approval": None}, "doesn't read"),
                                ({"approval": "x"}, "doesn't read"), ({"passedOver": 1}, "doesn't read"), ({"why": ["wrong-hash"]}, "doesn't read"), ({"set": "copies/x"}, "doesn't read"), ({"set": None}, "doesn't read"), ({"why": 5}, "doesn't read"), ({"why": None}, "doesn't read"), ({"why": {}}, "doesn't read"), ({"why": [[1]]}, "doesn't read")):
             with self.subTest(changed=changed):
                 self.setUp()

@@ -18,8 +18,9 @@ import re
 import secrets
 import uuid
 
-# "practice" opens made-up things only, by a role of its own (handout.py)
-PURPOSES = ("practice", "trial", "restore")
+# The made-up ones open made-up things only, by a role of their own (handout.py). "rehearsal" is a whole restore of a made-up key service, and writes there.
+MADE_UP = ("practice", "rehearsal")
+PURPOSES = (*MADE_UP, "trial", "restore")
 WHY = re.compile(r"[^\r\n]{1,200}")
 # No I, L, O, 0 or 1; the last of eight is a check of the other seven, so that a slip of the finger doesn't spend an approval.
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -166,7 +167,7 @@ def approve(event, settings, clients, now):
     restore = need(event, "restore", RESTORE)
     purpose, environment, pair = event.get("purpose"), event.get("environment"), event.get("pair")
     if purpose not in PURPOSES:
-        raise Refused("the purpose is practice, trial or restore")
+        raise Refused("the purpose is practice, rehearsal, trial or restore")
     if environment != settings["environment"]:
         raise Refused(f"this is {settings['environment']}")
     if type(pair) is not int or not 2 <= pair <= 999999:
@@ -203,7 +204,7 @@ def approve(event, settings, clients, now):
     clients.publish(
         f"Family recovery key ({environment}): approve this only if every line matches the screen.\n"
         + (f"This program was accepted only {age} hours ago. If that wasn't you, don't type the code.\n"
-           if age < WAIT // 3600 and purpose != "practice" else "") +
+           if age < WAIT // 3600 and purpose not in MADE_UP else "") +
         f"This is approval {number} for this step.{replaces}\n"
         f"The program was last accepted {age} hours ago.\n"
         f"restore: {restore}\nnew pair: {pair}\npurpose: {purpose}\ntask: {task}\n"

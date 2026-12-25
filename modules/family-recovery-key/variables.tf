@@ -95,3 +95,26 @@ variable "restores" {
     error_message = "restores must name this environment's own cluster, topic and task, with their network."
   }
 }
+
+variable "rehearsal" {
+  type        = object({ bucket = string, log_group = string, lock_tables = list(string), wrapping_keys = list(string) })
+  default     = null
+  description = "A key service of its own on which a whole restore is tried: the bucket of its copies, the log of its minute's lines, its two lock tables, and its wrapping key in each Region. Null: there is none, and nobody may write a lock."
+  validation {
+    condition     = var.rehearsal == null ? true : var.rehearsal.bucket == "${var.name}-rehearsal-copies-${var.account_id}" && var.rehearsal.log_group == "/family/${var.name}-rehearsal-copies"
+    error_message = "The rehearsal's own bucket and log: <name>-rehearsal-copies-<account> and /family/<name>-rehearsal-copies."
+  }
+  validation {
+    # By its name: the lock tables of an environment that people use are never given here. A key's ARN has no name, so the role's policy goes by its alias (policies.tf).
+    condition     = var.rehearsal == null ? true : length(var.rehearsal.lock_tables) == 2 && length(distinct(var.rehearsal.lock_tables)) == 2 && alltrue([for table in var.rehearsal.lock_tables : can(regex("^arn:aws:dynamodb:[a-z]{2}-[a-z]+-[0-9]:${var.account_id}:table/${var.name}-rehearsal-key-locks$", table))])
+    error_message = "Two lock tables of this account, each named <name>-rehearsal-key-locks."
+  }
+  validation {
+    condition     = var.rehearsal == null ? true : length(var.rehearsal.wrapping_keys) > 0 && length(var.rehearsal.wrapping_keys) <= 2 && alltrue([for key in var.rehearsal.wrapping_keys : can(regex("^arn:aws:kms:[a-z]{2}-[a-z]+-[0-9]:${var.account_id}:key/(mrk-)?[0-9a-f-]+$", key))])
+    error_message = "The rehearsal's wrapping key, by its ARN in one or two Regions of this account."
+  }
+  validation {
+    condition     = var.rehearsal == null || !endswith(var.name, "-prod")
+    error_message = "A rehearsal never runs in production's account."
+  }
+}
