@@ -410,9 +410,13 @@ call '{"op": "approve", "task": "<the task's ARN>", "purpose": "trial", "restore
 The owner gets a message with the same lines. The code is in it, or in the window where they approved. If they match the restore's screen, type the code there within 15 minutes. A wrong
 code spends the approval: make another, and only the newest one counts. For practice the purpose is `practice`. `"op": "withdraw"` takes an accepted program back for good.
 
-**In the owner's own window** (`family-owner-sign-in.tf`) nobody sends them a program to paste. They fetch `scripts/family-approve.sh` from `main` at a commit that the jumpbox's page names, compare its checksum with
-that page, and then type one line for each step, `accept ...` or `approve ...`. It shows in words what would be done, waits for `yes`, and sends that one request. What they compare is the same whoever sent the line, so what
+**In the owner's own window** (`family-owner-sign-in.tf`) nobody sends them a program to paste. They fetch `scripts/family-approve.sh` from `main` with the line below, whose commit and
+checksum stand on the jumpbox's page. The window compares the checksum and runs nothing if it doesn't fit. Then they type one line for each step, `accept ...` or `approve ...`. It shows in words what would be done, waits for `yes`, and sends that one request. What they compare is the same whoever sent the line, so what
 counts against a wrong one is the message on the phone: the approving function writes it by itself, and it says first whether something real is opened.
+
+```bash
+curl -fsSo approve.sh https://raw.githubusercontent.com/ejc3/aws/<commit>/scripts/family-approve.sh && echo "<checksum>  approve.sh" | sha256sum -c - && . ./approve.sh
+```
 
 **To stop the key for good or for now,** its end is asked for: nobody can only switch it off. As the role `family-stage-recovery-key-end`, on an
 administration machine, and with the 30 days written out, since a request without them is refused:
