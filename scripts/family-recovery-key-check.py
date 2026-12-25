@@ -293,11 +293,12 @@ def check(aws, name, key):
         if held["MaxSessionDuration"] != reviewed_["seconds"] or held.get("PermissionsBoundary"):
             found.append(f"{role}: its sessions may be longer or shorter than reviewed, or it has a boundary")
     # The hand-out knows a task by its role's session, which is named after it. Whoever else could take that role could name one like a task.
-    trust = aws["iam"].get_role(RoleName=key["runner"])["Role"]["AssumeRolePolicyDocument"]["Statement"]
     account = key["arn"].split(":")[4]
-    if not trust or any(s.get("Effect") != "Allow" or s.get("Principal") != {"Service": "ecs-tasks.amazonaws.com"} or s.get("Action") != "sts:AssumeRole" or
-                        (s.get("Condition") or {}).get("StringEquals", {}).get("aws:SourceAccount") != account for s in trust):
-        found.append(f"{key['runner']}: may be taken by others than the container service")
+    for runner in [one for one in (key["runner"], key.get("rehearsal_runner")) if one]:
+        trust = aws["iam"].get_role(RoleName=runner)["Role"]["AssumeRolePolicyDocument"]["Statement"]
+        if not trust or any(s.get("Effect") != "Allow" or s.get("Principal") != {"Service": "ecs-tasks.amazonaws.com"} or s.get("Action") != "sts:AssumeRole" or
+                            (s.get("Condition") or {}).get("StringEquals", {}).get("aws:SourceAccount") != account for s in trust):
+            found.append(f"{runner}: may be taken by others than the container service")
     found += readers(aws, name, account, key["mail_sha256"]) + standing(aws, name)
     # a grant lets somebody use the key past its policy
     lent = aws["kms"].list_grants(KeyId=key["arn"])
@@ -311,7 +312,8 @@ def reviewed(text, name):
     try:
         given = json.loads(text)
         key, codes = given["arn"], given["code"]
-        good = re.fullmatch(r"[0-9a-f]{64}", given["mail_sha256"]) and re.fullmatch(rf"{name}-restore[a-z-]*", given["runner"]) and sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(given["restores"]["roles"]) == sorted(f"{name}-{role}" for role in RESTORES) and \
+        good = re.fullmatch(r"[0-9a-f]{64}", given["mail_sha256"]) and re.fullmatch(rf"{name}-restore[a-z-]*", given["runner"]) and sorted(given["roles"]) == sorted(f"{name}-{role}" for role in ROLES) and sorted(given["restores"]["roles"]) == sorted(f"{name}-{role}" for role in (*RESTORES, *(["restore-rehearsal"] if given.get("rehearsal_runner") else []))) and \
+            given.get("rehearsal_runner") in (None, f"{name}-restore-rehearsal") and \
             all(sorted(one) == ["name", "policy", "seconds", "trust"] for one in given["restores"]["roles"].values()) and sorted(codes) == sorted(FUNCTIONS) and all(re.fullmatch(r"[A-Za-z0-9+/]{43}=", codes[f]) for f in FUNCTIONS) and re.fullmatch(rf"arn:aws:kms:{REGION}:\d{{12}}:key/[0-9a-z-]+", key)
     except (ValueError, KeyError, TypeError):
         return None

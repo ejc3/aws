@@ -112,7 +112,7 @@ class Account:
             "taskRoleArn": ROLE, "executionRoleArn": "arn:aws:iam::111122223333:role/family-stage-restore-execution",
             "containerDefinitions": [{
                 "name": "restore", "image": "r.example/keys@" + DIGEST, "essential": True, "command": ["serve"], "cpu": 0,
-                "portMappings": [], "mountPoints": [], "volumesFrom": [], "linuxParameters": {"initProcessEnabled": True},
+                "portMappings": [], "mountPoints": [], "volumesFrom": [], "linuxParameters": {"initProcessEnabled": True, "capabilities": {"drop": ["ALL"]}},
                 "ulimits": [{"name": "core", "softLimit": 0, "hardLimit": 0}],
                 "environment": [{"name": "RESTORE_ENVIRONMENT", "value": "staging"}]}]}
         self.folder = Path(tempfile.mkdtemp())
@@ -173,9 +173,9 @@ class Account:
     def accept(self, now=NOW - 2 * 86400, why="example reason"):
         self.owner({"op": "accept", "program": "runner", "definition": DEFINITION, "digest": DIGEST, "why": why}, now)
 
-    def approve(self, task=TASK, now=NOW, restore="r_example", purpose="trial"):
+    def approve(self, task=TASK, now=NOW, restore="r_example", purpose="trial", environment="stage"):
         """Approves, and returns the code from the message that went."""
-        self.owner({"op": "approve", "task": task, "purpose": purpose, "restore": restore, "environment": "stage", "pair": 2}, now)
+        self.owner({"op": "approve", "task": task, "purpose": purpose, "restore": restore, "environment": environment, "pair": 2}, now)
         return re.search(r"CODE: (\w{8})", self.messages[-1]).group(1)
 
     def ask(self, code, task=TASK, now=NOW, purpose="trial", settings=SETTINGS, who=None):

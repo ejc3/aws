@@ -5,14 +5,17 @@
 # 1. enabled: the cluster, its network, the roles, the record, the repositories and the role that pushes to them. Nothing can
 #    run yet, since no image is named.
 # 2. image: the digest of the image built from the reviewed commit, read off that build's own page.
-# 3. endpoints_on: only around a run; they are charged by the hour.
+# 3. endpoints_until: before a run, a time in UTC at most 24 hours away. They are charged by the hour, and AWS deletes them itself at that time.
+#
+# While a whole restore is tried on a directory of its own (family-rehearsal.tf, tried) there is a task for that beside them, with an image of its own.
 locals {
   family_restore = {
     stage = {
-      enabled      = false
-      practice_key = false # once the recovery key's module has made alias/family-stage-recovery-practice
-      image        = null  # "sha256:..."
-      endpoints_on = false
+      enabled         = false
+      practice_key    = false # once the recovery key's module has made alias/family-stage-recovery-practice
+      image           = null  # "sha256:..."
+      rehearsal_image = null  # the same, of the image built for the rehearsal
+      endpoints_until = null  # "2027-01-08T20:00:00Z"
     }
   }
 }
@@ -26,8 +29,10 @@ module "family_restore_stage" {
   account_id        = module.family_account.account_id
   region            = var.aws_region
   availability_zone = "${var.aws_region}a"
-  images            = { keys = each.value.image == null ? null : "${module.family_account.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com/family-stage-restore-keys@${each.value.image}" }
-  endpoints_on      = each.value.endpoints_on
+  images = { for kind, image in { keys = each.value.image, rehearsal = each.value.rehearsal_image } : kind =>
+  image == null ? null : "${module.family_account.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com/family-stage-restore-${kind}@${image}" }
+  endpoints_until = each.value.endpoints_until
+  rehearsal       = contains(keys(local.family_rehearsal_tried), each.key) ? { records_bucket = "family-stage-rehearsal-records-${module.family_account.account_id}" } : null
   # until the owner has a sign-in of their own, staging's restores are started from the administration machine
   person_principal     = local.family_production_appliers.pinned_role_arn
   handout_function_arn = "arn:aws:lambda:${var.aws_region}:${module.family_account.account_id}:function:family-stage-recovery-handout"
@@ -90,7 +95,7 @@ resource "aws_iam_role" "family_restore_image" {
 resource "aws_iam_role_policy" "family_restore_image" {
   provider = aws.family
   for_each = local.family_restore_images
-  name     = "push-one-repository"
+  name     = "push-one-repository" # and the rehearsal's, while there is one
   role     = aws_iam_role.family_restore_image[each.key].id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -102,7 +107,7 @@ resource "aws_iam_role_policy" "family_restore_image" {
           "ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:CompleteLayerUpload", "ecr:DescribeImages",
           "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart",
         ]
-        Resource = each.value.arn
+        Resource = [for kind, repository in module.family_restore_stage[each.key].repositories : repository.arn if contains(["keys", "rehearsal"], kind)]
       },
     ]
   })
