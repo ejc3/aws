@@ -122,7 +122,7 @@ class WaitingTests(unittest.TestCase):
 
     def test_a_case_is_told_with_how_many_and_the_day(self):
         for left, words in ((4, "Somebody has to decide by 3 February 2027 (UTC), for the most urgent one."), (0, "Somebody has to decide today, on 30 January 2027 (UTC)"),
-                            (-2, "The day by which somebody had to decide was 28 January 2027: please look now."), (None, "By which day isn't known, so please look today.")):
+                            (-2, "The day by which somebody had to decide was 28 January 2027: please look now."), (None, "No last day is given for it, so please look today.")):
             with self.subTest(left=left):
                 ((subject, message),), clean = run({**WELL, "EndingWaiting": 2, **({} if left is None else {"EndingDecideDays": left})})
                 self.assertTrue(clean)
@@ -231,7 +231,7 @@ class WaitingTests(unittest.TestCase):
         self.assertNotIn("31 January", first[0][1])
         self.assertIn("by 31 January 2027", run({**WELL, "EndingWaiting": 2, "EndingDecideDays": 1}, now=later + hours(1), memory=memory)[0][0][1])
         memory = told(**one)  # the day stops coming, and the case is still there
-        self.assertIn("By which day isn't known", run({**WELL, "EndingWaiting": 2}, now=later, memory=memory)[0][0][1])
+        self.assertIn("No last day is given for it", run({**WELL, "EndingWaiting": 2}, now=later, memory=memory)[0][0][1])
         self.assertEqual(run({**WELL, "EndingWaiting": 2}, now=later + hours(1), memory=memory)[0], [])
 
     def test_what_was_told_can_be_lost_and_never_keeps_it_quiet(self):
@@ -319,7 +319,7 @@ class WaitingTests(unittest.TestCase):
 
     def test_only_the_newest_line_with_numbers_says_how_it_is_now(self):
         # two minutes ago a case waited until tomorrow; now one waits without a day, and then none
-        for now_there, words in (({"EndingWaiting": 1}, "By which day isn't known"), ({"EndingWaiting": 0}, None)):
+        for now_there, words in (({"EndingWaiting": 1}, "No last day is given for it"), ({"EndingWaiting": 0}, None)):
             line = json.dumps({"ending": {**WELL, **now_there}})
             sent = run(there=Log({"EndingWaiting": (3, 3), "EndingDecideDays": (1, 3), "MailsLate": (1, 3), "EndingBroken": (1, 3)}, lines=[(1, line)]))[0]
             self.assertEqual(bool(sent), words is not None)
@@ -374,7 +374,7 @@ class WaitingTests(unittest.TestCase):
 
     def test_a_day_that_is_old_is_not_told(self):
         said = run({**WELL, "EndingWaiting": 1, "EndingDecideDays": (3, 50)})[0][0][1]
-        self.assertIn("By which day isn't known", said)
+        self.assertIn("No last day is given for it", said)
 
     def test_what_else_calls_for_a_person(self):
         for name, value, words in (("EndingBroken", 1, "wasn't deleted in time"), ("MailsNoContact", 1, "Mails are being held back"), ("EndingUnreachedGone", 2, "nobody had decided"), ("EndingStopped", 1, "has stopped by itself"),

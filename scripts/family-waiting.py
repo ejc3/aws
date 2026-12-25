@@ -108,7 +108,7 @@ def decide_by(found):
 
 def by_when(day, now):
     if day is None:
-        return "By which day isn't known, so please look today."
+        return "No last day is given for it: it waits until somebody decides, so please look today."  # such as after an outage of the directory's mails
     said, today = f"{day.day} {day:%B %Y}", now.astimezone(UTC).date()
     if day < today:
         return f"The day by which somebody had to decide was {said}: please look now."
