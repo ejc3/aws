@@ -54,6 +54,7 @@ BOT = f"arn:aws:secretsmanager:us-west-1:{ACCOUNT}:secret:family-stage-recovery/
 APPROVALS, USES = (f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/family-stage-recovery-{t}" for t in ("approvals", "uses"))
 RULES = f"arn:aws:ssm:us-west-1:{ACCOUNT}:parameter/family/family-stage-recovery/rules"
 READY = RULES.replace("/rules", "/ready")
+OPENED_SET = RULES.replace("/rules", "/opened-set")  # read by modules/family-key-copies
 TOPIC = f"arn:aws:sns:us-west-1:{ACCOUNT}:family-stage-restore-uses"
 MADE_UP_KEY, MADE_UP = KEY.replace("0123", "7777"), f"arn:aws:s3:::family-stage-recovery-practice-{ACCOUNT}"
 A_TASK = f"arn:aws:ecs:us-west-1:{ACCOUNT}:task/family-stage-restores/" + "a" * 32
@@ -311,7 +312,7 @@ class RecoveryKeyTests(unittest.TestCase):
         self.assertIn(':parameter/family/family-stage-recovery/ready"', (ROOT / "family-recovery-key-ready.tf").read_text())
         for who in HERE:
             for action in ("PutParameter", "DeleteParameter", "DeleteParameters", "LabelParameterVersion"):
-                for statement in (RULES, ready):
+                for statement in (RULES, ready, OPENED_SET):
                     self.assertEqual(decide(self.r["inside_rule"], who, f"ssm:{action}", resource=statement), "NoGrant" if who == ADMIN else "Deny", (who, action))
                     self.assertEqual(decide(self.r["inside_rule"], who, f"ssm:{action}", resource=statement + "2"), "NoGrant")
 
@@ -647,11 +648,15 @@ class Hold(unittest.TestCase):
             rules = dict(enabled=True, rules_on=True, practised=self.PRACTISED)
             places = re.search(r"^locals \{\n  family_recovery_key_restores .*\n\}\n", text, re.M)[0]
             self.assertIn("stage = null", places)
+            # the rule on who may start a restore, as family-restore-rules.tf has it: not there, off, or on
+            starts = lambda what: "locals {\n  family_restores = { %s }\n}\n" % what
+            places += starts("")
             somewhere, open_caller = places.replace("null", '{ cluster = "x" }'), "raise Refused('not decided yet')"
+            ruled, unruled = (somewhere.replace(starts(""), starts("stage = { rules_on = %s }" % on)) for on in ("true", "false"))
             for source, caller, place, settings, fine in (
                     ("sts.assume_role()", open_caller, places, {}, True), ("sts.assume_role()", "", somewhere, dict(enabled=True), False),
                     ("", open_caller, somewhere, dict(enabled=True), False), ("", "", places, dict(enabled=True), False), ("", "", somewhere, dict(enabled=True), True),
-                    ("", "", somewhere, dict(rules_on=True), False), ("", "", somewhere, dict(enabled=True, rules_on=True), False), ("", "", somewhere, rules, True),
+                    ("", "", somewhere, dict(rules_on=True), False), ("", "", somewhere, dict(enabled=True, rules_on=True), False), ("", "", ruled, rules, True), ("", "", unruled, rules, False), ("", "", somewhere, rules, False),
                     ("", "", somewhere, dict(enabled=True, practised=self.PRACTISED), False), ("", "", somewhere, dict(enabled=True, practised=self.PRACTISED, lifted='"#1235"'), True)):
                 self.set(root, **settings)
                 block = re.search(r"^locals \{\n(?:.*\n)*?^\}\n", (root / "family-recovery-key.tf").read_text(), re.M)[0]

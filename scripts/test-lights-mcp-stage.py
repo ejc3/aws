@@ -147,7 +147,9 @@ class ContainerTests(unittest.TestCase):
     def test_the_site_hears_of_the_server_only_once_it_is_routed(self):
         self.assertRegex(TF, r'(?m)^  lights_mcp_stage_site_secrets = local\.lights_mcp_stage_route \? \{ LIGHTS_MCP_URL = "https://\$\{cloudflare_zero_trust_access_application\.lights_mcp_stage_public\[0\]\.domain\}/mcp" \} : \{\}$')
         self.assertRegex(VISION, r"secret_string = jsonencode\(merge\([^{]*local\.lights_mcp_stage_site_secrets, \{")
-        self.assertEqual(EVERYTHING.count("LIGHTS_MCP_URL ="), 1)
+        # Named here once; the only other is production's own address, for production's site (lights-mcp-prod.tf).
+        self.assertEqual(TF.count("LIGHTS_MCP_URL ="), 1)
+        self.assertEqual(EVERYTHING.count("LIGHTS_MCP_URL ="), 2)
 
 
 class NoValueTests(unittest.TestCase):

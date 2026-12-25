@@ -18,6 +18,9 @@ locals {
   log_stream   = "directory"
   log_arn      = "arn:aws:logs:${var.region}:${var.account_id}:log-group:${local.log_group}"
   metric_space = "Family/Copies"
+  # Which set was opened last, written by scripts/family-recovery-key-say.py after each opening. Until then it isn't there.
+  opened_name  = "/family/${var.name}-recovery/opened-set"
+  reads_opened = { Sid = "ReadWhichSetWasOpened", Effect = "Allow", Action = ["ssm:GetParameter"], Resource = ["arn:aws:ssm:${var.region}:${var.account_id}:parameter${local.opened_name}"] }
 
   # S3's own list of the copies' names, for the watcher. It holds no copy.
   inventory_bucket = "${local.prefix}-inventory-${var.account_id}"
@@ -121,12 +124,14 @@ locals {
     purge = [
       { Sid = "ListTheCopies", Effect = "Allow", Action = ["s3:ListBucketVersions"], Resource = [local.bucket_arn] },
       { Sid = "DeleteAVersion", Effect = "Allow", Action = ["s3:DeleteObjectVersion"], Resource = local.copy_paths },
+      local.reads_opened,
     ]
     watch = [
       { Sid = "ListTheCopies", Effect = "Allow", Action = ["s3:ListBucketVersions"], Resource = [local.bucket_arn] },
       { Sid = "ItsOwnObjectADay", Effect = "Allow", Action = ["s3:PutObject"], Resource = [local.canary_path] },
       { Sid = "ListTheInventory", Effect = "Allow", Action = ["s3:ListBucket"], Resource = [local.inventory_arn] },
       { Sid = "ReadTheInventory", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${local.inventory_arn}/*"] },
+      local.reads_opened,
     ]
   }
   function_role_policies = { for f, statements in local.function_policies : f => jsonencode({

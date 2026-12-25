@@ -67,7 +67,7 @@ resource "aws_cloudwatch_metric_alarm" "check" {
   provider = aws.copies
   for_each = {
     off   = { metric = "RulesOff", says = "The rules on Family's recovery key are off. Told every hour until they are back on." }
-    found = { metric = "Wrong", says = "The rules on Family's recovery key don't hold or can't be told, the statement about them is missing or wrong, or something stands in its tables that no function wrote. Told every hour." }
+    found = { metric = "Wrong", says = "The rules on Family's recovery key don't hold or can't be told, the statement about them is missing or wrong, or something stands in its tables that no function wrote: told every hour. Or no copy of the keys was opened for 8 days or more: told daily. The function's log says which." }
   }
   alarm_name          = "${local.roles.check}-${each.key}"
   alarm_description   = each.value.says

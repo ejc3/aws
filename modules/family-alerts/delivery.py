@@ -28,7 +28,7 @@ RECOVERY_KEY = {
     "phone-failed": "A message about a restore did not reach the owner's phone. The mail has it",
     "phone-held-back": "A message about a restore is held back on its way to the owner's phone. The mail has it",
     "check-off": "The rules around the recovery key are off",
-    "check-found": "Something around the recovery key is not as it has to be, or can't be told",
+    "check-found": "Something around the recovery key is wrong or can't be told, or no copy was opened for 8 days or more",
     "check-silent": "Nobody has checked the rules around the recovery key for 3 hours",
 }
 CATEGORIES = {

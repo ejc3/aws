@@ -13,6 +13,8 @@
 # dolphin-maps-moderation.tf here through aws.dolphin).
 # dolphin-maps also gets dolphin-maps/musickit (Apple Music's developer-token key, dolphin-maps-musickit.tf), kept in THIS
 # account and read with the caller's own credentials; while it has no value the load goes on without it.
+# lights also gets lights/tracking-api-key (the 17TRACK key, in THIS account) as LIGHTS_TRACKING_API_KEY, but only while
+# scripts/lights-tracking-site.txt says production; while it has no value the load goes on without it.
 # The merged JSON is piped to `wrangler secret bulk`, so no value is on a command line, in a file or in this script's
 # output; only names are printed. Run it AFTER the site's own deploy has finished: a secret change made while a deploy is
 # uploading can be lost when that deploy activates.
@@ -23,6 +25,9 @@
 # dolphin-labs/sync-touch (dolphin-sync-touch.tf here), the value the Dolphin functions send, and the key of the sync's
 # switches (SYNC_CONFIG_SECRET: dolphin-labs #9449) from dolphin-labs/sync-config (dolphin-sync-config.tf here), which no
 # function holds. Load just those bindings after the site deploys; Wrangler keeps all other bindings.
+#
+# lights-mcp (Worker lights-mcp-prod, lights-mcp-prod.tf) is Terraform's alone: workers-prod/lights-mcp/terraform and nothing
+# out of band. The load refuses it without every name the Worker's sign-in and site need, and with any other.
 #
 # Production values only ever go to `<SITE>-prod`; staging has its own containers and loader (workers-stage-secrets.sh).
 set -euo pipefail
@@ -62,8 +67,20 @@ case "$SITE" in
     # shared browserbase/credentials in this account (as workers-stage-secrets.sh lights does for staging).
     OUT_OF_BAND_NAMES="BROWSERBASE_API_KEY BROWSERBASE_PROJECT_ID"
     ;;
+  lights-mcp) OUT_OF_BAND_NAMES="" ;; # every value is Terraform's
   *) echo "no production Worker secrets are defined for $SITE (workers-prod-secrets.tf)" >&2; exit 2 ;;
 esac
+
+# Which one site holds the 17TRACK key: scripts/lights-tracking-site.txt, `staging` or `production` (README, "Lights package
+# tracking"). 17TRACK has one webhook, so with the key on both sites one site's deletion would delete the other's parcels.
+TRACKING_SITE=""
+if [[ "$SITE" == lights ]]; then
+  TRACKING_SITE=$(cat "$(dirname "${BASH_SOURCE[0]}")/lights-tracking-site.txt") || TRACKING_SITE=""
+  case "$TRACKING_SITE" in
+    staging | production) ;;
+    *) echo "scripts/lights-tracking-site.txt must say exactly staging or production: nothing loaded" >&2; exit 2 ;;
+  esac
+fi
 
 read_container() {
   if [[ -z "$SOURCE_ACCOUNT" ]]; then
@@ -122,6 +139,8 @@ except (ValueError, TypeError, KeyError):
     sys.exit("browserbase/credentials must contain BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID")
 ') || exit 1
   unset browserbase
+elif [[ -z "$OUT_OF_BAND_NAMES" ]]; then
+  OUT_OF_BAND="" # none is defined, so none is read
 else
   OUT_OF_BAND=$(read_container "workers-prod/$SITE") || exit 1
 fi
@@ -150,6 +169,27 @@ if [[ "$SITE" == dolphin-maps ]]; then
   rm -f "$MKERR"
 fi
 
+# The 17TRACK key (lights/tracking-api-key): a plain string in THIS account, read with the caller's own credentials. With no
+# value yet the site is loaded without it (the Worker reports tracking off); any other failure refuses the whole load.
+TRACKING=""
+if [[ "$SITE" == lights && "$TRACKING_SITE" != production ]]; then
+  echo "tracking is staging's (scripts/lights-tracking-site.txt): if $WORKER's /api/health still says tracking is on, run: wrangler secret delete LIGHTS_TRACKING_API_KEY --name $WORKER" >&2
+elif [[ "$SITE" == lights ]]; then
+  TKERR=$(mktemp)
+  if ! TRACKING=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id lights/tracking-api-key --query SecretString --output text 2>"$TKERR"); then
+    TRACKING=""
+    if grep -q ResourceNotFoundException "$TKERR"; then
+      echo "lights/tracking-api-key has no value yet: loading without the tracking key (tracking stays off)" >&2
+    else
+      echo "could not read lights/tracking-api-key in this account:" >&2
+      sed 's/^/  /' "$TKERR" >&2
+      rm -f "$TKERR"
+      exit 1
+    fi
+  fi
+  rm -f "$TKERR"
+fi
+
 # Lights' Apple key (lights-apple-key.tf): in THIS account, read with the caller's own credentials, and made into the
 # Worker's four APNS_ names by scripts/lights-apple-key.py. With no value yet the site is loaded without it (messages stay
 # off); any other failure refuses the whole load.
@@ -174,11 +214,13 @@ if [[ "$SITE" == lights ]]; then
 fi
 
 # Merge and check in one place; the merged object goes to stdout, names and refusals to stderr.
-JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" APPLE_KEY="$APPLE_KEY" MANAGED_CONTAINER="$MANAGED_CONTAINER" OUT_OF_BAND_NAMES="$OUT_OF_BAND_NAMES" python3 -c '
+JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" APPLE_KEY="$APPLE_KEY" MANAGED_CONTAINER="$MANAGED_CONTAINER" OUT_OF_BAND_NAMES="$OUT_OF_BAND_NAMES" python3 -c '
 import json, os, re, sys
 merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
     if label == "MANAGED" and not os.environ["MANAGED_CONTAINER"]:
+        continue
+    if label == "OUT_OF_BAND" and not os.environ["OUT_OF_BAND_NAMES"]:
         continue
     try:
         d = json.loads(os.environ[label])
@@ -207,10 +249,23 @@ elif sys.argv[1] == "lights":
     # rest only once it can verify it, which needs the team and the audience of the host application. ACCESS_AUD joins
     # the container at step 2, so the loader runs then, and never loads a Worker that cannot check the token.
     required = {"ACCESS_TEAM_DOMAIN", "ACCESS_AUD"}
+elif sys.argv[1] == "lights-mcp":
+    # Every name is written by Terraform (lights-mcp-prod.tf). Without LIGHTS_SITE the Worker answers 503.
+    required = {"ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL", "ACCESS_TOKEN_URL",
+                "ACCESS_JWKS_URL", "ACCESS_ISSUER", "LIGHTS_SITE", "LIGHTS_SERVICE_SECRET"}
+    if set(merged) - required:
+        sys.exit("workers-prod/lights-mcp/terraform holds names the Worker does not read: " + ", ".join(sorted(set(merged) - required)))
 if required:
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
+if sys.argv[1] == "lights":
+    # Refused on either site: from a container it would reach the site that does not hold tracking.
+    if "LIGHTS_TRACKING_API_KEY" in merged:
+        sys.exit("LIGHTS_TRACKING_API_KEY is in a container: each name has one owner (lights/tracking-api-key)")
+    tracking = os.environ.get("TRACKING", "").strip()
+    if tracking:
+        merged["LIGHTS_TRACKING_API_KEY"] = tracking
 for k, v in json.loads(os.environ.get("APPLE_KEY") or "{}").items():
     if k in merged:
         sys.exit("%s is in two containers: each name has one owner (lights-apple-key.tf)" % k)
@@ -236,11 +291,12 @@ if musickit:
         sys.exit("dolphin-maps/musickit: MUSICKIT_KEY_ID and MUSICKIT_TEAM_ID are 10-character Apple ids")
     if "-----BEGIN PRIVATE KEY-----" not in d["MUSICKIT_PRIVATE_KEY"]:
         sys.exit("dolphin-maps/musickit: MUSICKIT_PRIVATE_KEY is not the PEM text of the .p8")
-source = {"dolphin-labs": "Dolphin news", "lights": "browserbase/credentials and workers-prod/lights/terraform"}.get(sys.argv[1], "workers-prod/" + sys.argv[1])
+source = {"dolphin-labs": "Dolphin news", "lights": "browserbase/credentials and workers-prod/lights/terraform",
+          "lights-mcp": "workers-prod/lights-mcp/terraform"}.get(sys.argv[1], "workers-prod/" + sys.argv[1])
 print("%s: loading %d names into %s: %s" % (source, len(merged), sys.argv[2], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$SITE" "$WORKER")
-unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY
+unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY TRACKING
 
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 CLOUDFLARE_API_TOKEN=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id cloudflare-workers-deploy-token --query SecretString --output text | tr -d '\n')
