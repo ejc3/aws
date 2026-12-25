@@ -185,6 +185,19 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual(came, sorted({(hour, stage(left(hour))) for hour in [24 * day for day in range(7)] + first}))
         self.assertNotIn("The last day for that", run({**WELL, "EndingWaiting": 0, "EndingDecideDays": 1}, event={"test": True})[0][0][1])
 
+    def test_what_a_restore_holds_is_told_every_day_until_each_is_decided(self):
+        memory, came = Memory(), []
+        for hour in range(72):
+            held = 0 if hour < 5 else 3 if hour < 40 else 4 if hour < 60 else 0
+            sent = run({**WELL, "EndingHeld": held, **({"EndingHeldDays": 16} if held else {})}, now=DAILY + hours(hour), memory=memory)[0]
+            came += [(hour, sent[0][1].split(".")[0])] if sent else []
+        three, four = (f"{n} deletions are held since a restore, and nothing happens until a person decides each" for n in (3, 4))
+        self.assertEqual(came, [(5, three), (24, three), (40, four), (48, four)])
+        self.assertIn("The oldest was asked for 16 days ago.", run({**WELL, "EndingHeld": 1, "EndingHeldDays": 16.9})[0][0][1])
+        self.assertIn("1 deletion is held since a restore", run({**WELL, "EndingHeld": 1})[0][0][1])
+        self.assertIn("on a day that isn't known", run({**WELL, "EndingHeld": 1})[0][0][1])
+        self.assertEqual(run(memory=Memory()), ([], True), "before the directory says it, its absence is no fault")
+
     def test_a_run_that_fails_is_made_up_for(self):
         for wrong in ({"sends": False}, {}):
             memory, values = told(DAILY - hours(24), cases=2, about=["cases"]), {**WELL, "EndingWaiting": 2}

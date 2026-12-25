@@ -3,7 +3,7 @@
 CloudWatch's alarms speak once when they begin. A case that waits for a person needs more than that, so this looks every hour and tells the owner,
 by the way of Family's other outside alarms (mail and Telegram):
   - once a day, as long as anything is on: how many cases wait, by which day somebody has to decide, and which alarms are still on;
-  - within the hour, when there are more cases than at the last look, or more that were asked for again, when the last day by which somebody has to decide is three days away, has come or has passed, when the day has come nearer than was told, or when a number says something new or stops coming: the job has
+  - within the hour, when there are more cases than at the last look, or more that were asked for again or are held since a restore, when the last day by which somebody has to decide is three days away, has come or has passed, when the day has come nearer than was told, or when a number says something new or stops coming: the job has
     stopped, something is overdue, or the directory's mails don't go out.
 What was told stands in one parameter. A run that fails is made up for by the next, and a parameter that can't be read means told again,
 in every run until it can be, and never kept quiet. A number that stops twice in a day is told once.
@@ -29,6 +29,7 @@ BROKEN, STOPPED, LATE, GONE = "EndingBroken", "EndingStopped", "EndingLate", "En
 HELD, MAILS_LATE = "MailsNoContact", "MailsLate"
 LACKING, WRONG, BACK = "LocksLacking", "LocksWrong", "LocksBack"
 AGAIN = "EndingAgain"  # asked for once more, after one of us had held it until it was called off. Back to 0 once one of us has said that they looked, or it's over.
+HELD_BACK, HELD_DAYS = "EndingHeld", "EndingHeldDays"  # deletions that a restore holds until somebody decides, and how long ago the oldest was asked for
 ASKED, WOULD = "EndingAsked", "EndingWould"  # in place of all the job's own, as long as it is off: what it would carry out one day, and what of that is due
 # What else calls for a person: from which value on, and what is said then.
 OTHERS = {
@@ -73,7 +74,7 @@ def numbers_of(message):
     """The numbers in one line, by the names that are known here, or None if it doesn't say how the job and the mails stand."""
     try:
         given = json.loads(message)["ending"]
-        return {name: given[name] for name in (DAYS, *OTHERS, WAITING, AGAIN, RAN, MAILS, ASKED, WOULD)
+        return {name: given[name] for name in (DAYS, *OTHERS, WAITING, AGAIN, HELD_BACK, HELD_DAYS, RAN, MAILS, ASKED, WOULD)
                 if type(given.get(name)) in (int, float) and abs(given[name]) < 1e9 and (given[name] >= 0 or name == DAYS)}
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
@@ -158,6 +159,11 @@ def of_the_numbers(found, now, job):
             lines["again"] = (f"{again} {'request that one of us had held was' if again == 1 else 'requests that one of us had held were'} made once more. Whoever asked may only have wanted the hold to end, so please look today. "
                               "It doesn't wait for anybody: it's carried out by itself, seven days after it was made at the earliest. "
                               "This comes every day until one of us has said that they've looked: node scripts/hold.mjs seen <what> <id>, in dolphin-labs' services/identity. Which one it is stands in the log.")
+    if HELD_BACK in fresh:
+        counts["held"] = held = math.ceil(fresh[HELD_BACK][1])
+        if held > 0:
+            days = f"{math.floor(fresh[HELD_DAYS][1])} days ago" if HELD_DAYS in fresh else "on a day that isn't known"
+            lines["held"] = f"{held} {'deletion is' if held == 1 else 'deletions are'} held since a restore, and nothing happens until a person decides each. The oldest was asked for {days}."
     if RAN in fresh and fresh[RAN][1] > STILL:
         lines["still"] = "The job that carries out deletions hasn't run to its end for more than a day."
     for name, (from_, says) in OTHERS.items():
@@ -215,7 +221,7 @@ def due(now, daily_at):
     return at if at <= now else at - DAY
 
 
-COUNTED = ("cases", "again")  # one more of either is told within the hour, whatever was told of the others
+COUNTED = ("cases", "again", "held")  # one more of either is told within the hour, whatever was told of the others
 
 
 def remembered(state, name, now):
