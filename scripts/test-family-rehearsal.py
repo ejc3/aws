@@ -234,13 +234,19 @@ class ReminderTests(unittest.TestCase):
             self.assertRaises(RuntimeError, reminder.handler, {}, None, datetime(2027, 1, 27, tzinfo=timezone.utc), lambda _host: self.THERE, no)
 
 
+class Refusal(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
 class Account:
     """A stand-in for the account, whose simulator goes by the rendered role policies."""
 
     def __init__(self, roles, also=()):
         self.roles, self.also = {f"arn:aws:iam::{ACCOUNT}:role/family-stage-rehearsal-{name}": policy for name, policy in roles.items()}, also
         self.keys = {"wrap": KEYS["wrap"], "find": KEYS["find"], "seal": KEYS["seal"], "stage": STAGE_KEYS[0]}
-        self.region = None
+        self.region, self.lets_in, self.second = None, (), Refusal("AccessDeniedException")
 
     def __call__(self, name, region):
         self.region = region
@@ -255,7 +261,27 @@ class Account:
     def describe_table(self, TableName):
         return {"Table": {"TableArn": f"arn:aws:dynamodb:{self.region}:{ACCOUNT}:table/{TableName}"}}
 
+    def answer(self, arn):
+        if arn in self.lets_in:
+            raise Refusal("DryRunOperationException")
+        raise Refusal("AccessDeniedException")
+
+    def get_item(self, TableName, Key):
+        if f"arn:aws:dynamodb:{self.region}:{ACCOUNT}:table/{TableName}" in self.lets_in:
+            return {}
+        raise Refusal("AccessDeniedException")
+
+    def encrypt(self, KeyId, Plaintext, DryRun, **how):
+        assert DryRun is True and how in ({"EncryptionAlgorithm": "RSAES_OAEP_SHA_256"}, {"EncryptionContext": ROOT_KEY})
+        self.answer(KeyId)
+
+    def generate_mac(self, KeyId, Message, MacAlgorithm, DryRun):
+        assert DryRun is True
+        self.answer(KeyId)
+
     def list_aliases(self):
+        if self.region == "us-west-2":
+            raise self.second
         return {"Aliases": [{"AliasName": f"alias/family-stage-{'key-broker' if name == 'stage' else 'rehearsal-' + name}", "TargetKeyId": arn} for name, arn in self.keys.items()] + [{"AliasName": "alias/aws/s3"}]}
 
     def list_keys(self):
@@ -282,10 +308,22 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(self.check(Account(self.roles)), [])
 
     def test_one_right_too_many_is_found(self):
-        for action, resource in (("dynamodb:GetItem", locks.TABLES[1]), ("kms:Decrypt", STAGE_KEYS[0]), ("s3:PutObject", f"{copies.BUCKET}/copies/x"), ("sts:AssumeRole", DEPLOYS)):
+        for action, resource in (("dynamodb:GetItem", locks.TABLES[1]), ("kms:Decrypt", STAGE_KEYS[0]), ("s3:PutObject", f"{copies.BUCKET}/copies/x"), ("sts:AssumeRole", DEPLOYS), ("secretsmanager:GetSecretValue", "*")):
             found = self.check(Account(self.roles, also={(action, resource)}))
             self.assertEqual(len(found), 3, found)  # the stand-in gives it to each of the three roles
             self.assertTrue(all(action in line and resource in line for line in found))
+
+    def test_a_table_or_key_that_lets_in_the_role_this_looks_with_is_found(self):
+        for arn in (*TABLES, *KEYS.values()):
+            account = Account(self.roles)
+            account.lets_in = (arn,)
+            found, = self.check(account)
+            self.assertIn(arn, found)
+
+    def test_a_second_region_that_does_not_answer_for_another_reason_stops_it(self):
+        account = Account(self.roles)
+        account.second = Refusal("ThrottlingException")
+        self.assertRaises(Refusal, self.check, account)
 
     def test_a_simulator_that_refuses_everything_proves_nothing(self):
         nothing = {name: {"Statement": []} for name in self.roles}
@@ -299,4 +337,4 @@ class SimulatorTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(buffer=True)

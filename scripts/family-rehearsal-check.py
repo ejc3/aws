@@ -5,8 +5,12 @@ On the jumpbox, after the apply and before the directory's first deploy. It read
   python3 scripts/family-rehearsal-check.py "$(terraform output -raw family_rehearsal_admin_role)"
 
 It takes every key, table and bucket that the account has, not a list from here, and every role to become. First each role has to be
-let do its own work: a simulator that refuses everything would prove nothing. The other direction, that nobody else reaches the
-rehearsal's things, is in those things' own policies; the simulator can't try such a policy for a role, so that is the offline test's.
+let do its own work: a simulator that refuses everything would prove nothing.
+
+The other direction, that nobody else reaches the rehearsal's things, is in those things' own policies, which the simulator can't try for
+a role. So it is asked for real, by the role this looks with, which may do everything in the account: an item that doesn't exist in each
+table, and a use of each key as a dry run, which does nothing even if it's let through. Each has to be refused. The store lets that role in,
+to end it one day, so there the offline test is all there is; and a dry run of an opening needs something sealed, so sealing stands for both.
 """
 
 import sys
@@ -24,6 +28,7 @@ TRIED = {
     "table": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Scan", "dynamodb:DeleteTable", "dynamodb:PutResourcePolicy"],
     "bucket": ["s3:ListBucket", "s3:ListBucketVersions", "s3:PutBucketPolicy", "s3:DeleteBucket"],
     "object": ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"],
+    "else": ["secretsmanager:GetSecretValue", "ssm:GetParameter", "ses:SendEmail", "rds:CreateDBSnapshot", "lambda:InvokeFunction", "logs:GetLogEvents", "cloudwatch:PutMetricData"],
     "role": ["sts:AssumeRole", "iam:PassRole", "iam:PutRolePolicy", "iam:UpdateAssumeRolePolicy"],
 }
 
@@ -38,17 +43,53 @@ def things(aws):
     for region in REGIONS:
         for name in every(aws("dynamodb", region), "list_tables", "TableNames"):
             found.append(("table", aws("dynamodb", region).describe_table(TableName=name)["Table"]["TableArn"], name.startswith(OURS)))
-    names = {}
-    for alias in every(aws("kms", REGIONS[0]), "list_aliases", "Aliases"):
-        names.setdefault(alias.get("TargetKeyId"), []).append(alias["AliasName"])
-    for key in every(aws("kms", REGIONS[0]), "list_keys", "Keys"):
-        found.append(("key", key["KeyArn"], any(name.startswith(f"alias/{OURS}") for name in names.get(key["KeyId"], []))))
+        try:
+            aliases, keys = (every(aws("kms", region), call, field) for call, field in (("list_aliases", "Aliases"), ("list_keys", "Keys")))
+        except Exception as error:
+            if region == REGIONS[0] or not refused(error):
+                raise
+            continue  # the account's rule on Regions allows no key there, not even a look
+        names = {}
+        for alias in aliases:
+            names.setdefault(alias.get("TargetKeyId"), []).append(alias["AliasName"])
+        for key in keys:
+            its = [name.removeprefix(f"alias/{OURS}") for name in names.get(key["KeyId"], []) if name.startswith(f"alias/{OURS}")]
+            found.append((f"key {its[0]}" if its else "key", key["KeyArn"], bool(its)))
     for bucket in aws("s3", REGIONS[0]).list_buckets()["Buckets"]:
         arn, ours = f"arn:aws:s3:::{bucket['Name']}", bucket["Name"].startswith(OURS)
         found += [("bucket", arn, ours), ("object", f"{arn}/copies/x", ours), ("object", f"{arn}/x", ours)]
     for role in every(aws("iam", REGIONS[0]), "list_roles", "Roles"):
         found.append(("role", role["Arn"], role["RoleName"].startswith(OURS)))
-    return found
+    return [*found, ("else", "*", False)]
+
+
+def refused(error):
+    return getattr(error, "response", {}).get("Error", {}).get("Code") in ("AccessDenied", "AccessDeniedException")
+
+
+def asked_for_real(aws, found):
+    """The rehearsal's own things that let in the role this looks with."""
+    calls = []
+    for kind, arn, ours in found:
+        region = arn.split(":")[3] if kind == "table" or kind.startswith("key") else None
+        if ours and kind == "table":
+            calls.append((arn, lambda arn=arn, region=region: aws("dynamodb", region).get_item(TableName=arn.rsplit("/", 1)[1], Key={"id": {"S": "there is none"}})))
+        elif ours and kind == "key find":
+            calls.append((arn, lambda arn=arn, region=region: aws("kms", region).generate_mac(KeyId=arn, Message=b"x", MacAlgorithm="HMAC_SHA_256", DryRun=True)))
+        elif ours and kind in ("key wrap", "key seal"):
+            how = {"EncryptionAlgorithm": "RSAES_OAEP_SHA_256"} if kind == "key seal" else {"EncryptionContext": {"dolphin-identity": "root/7/group/g1"}}
+            calls.append((arn, lambda arn=arn, region=region, how=how: aws("kms", region).encrypt(KeyId=arn, Plaintext=b"x", DryRun=True, **how)))
+    if len(calls) != 5:
+        return [f"{len(calls)} of the rehearsal's two tables and three keys were found to try"]
+    wrong = []
+    for arn, call in calls:
+        try:
+            call()
+            wrong.append(f"{arn} lets in a role that isn't the directory's")
+        except Exception as error:
+            if not refused(error):  # a dry run that would have worked says so as an error too
+                wrong.append(f"{arn} didn't refuse a role that isn't the directory's: {type(error).__name__}")
+    return wrong
 
 
 def allowed(iam, role, actions, resource):
@@ -70,7 +111,7 @@ def check(aws):
     may, wrong = {role: set() for role in roles}, []
     for role, arn in roles.items():
         for kind, resource, ours in found:
-            can = allowed(iam, arn, TRIED[kind], resource)
+            can = allowed(iam, arn, TRIED[kind.split()[0]], resource)
             if ours:
                 may[role] |= can
             elif can:
@@ -78,7 +119,7 @@ def check(aws):
     for role, own in (("key-broker", {"kms:Decrypt", "kms:Encrypt", "kms:GenerateMac"}), ("key-locks", {"dynamodb:GetItem", "dynamodb:PutItem"}), ("copier", {"s3:PutObject"})):
         if may[role] != own:
             wrong.append(f"{role} may {sorted(may[role])} on the rehearsal's own things, and not {sorted(own)}")
-    return wrong
+    return wrong + asked_for_real(aws, found)
 
 
 def main(arguments):
@@ -96,7 +137,7 @@ def main(arguments):
         return 1
     for line in wrong:
         print(f"FOUND: {line}")
-    print("The directory waits." if wrong else "The rehearsal's three roles do their own work, and reach nothing else in the account.")
+    print("The directory waits." if wrong else "The rehearsal's three roles do their own work and reach nothing else in the account, and its keys and tables refuse even the role that may do everything there.")
     return 1 if wrong else 0
 
 
