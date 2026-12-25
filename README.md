@@ -984,18 +984,19 @@ unhealthy, as long as the service still wants one task. `promote_previous` never
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)
-and [support](https://family.dolphin-labs.dev/support/). The dedicated
-`family-public-pages` Worker serves these documents with their styles inline.
+and [support](https://family.dolphin-labs.dev/support/). The [about page](https://family.dolphin-labs.dev/about/)
+says what Family is and who sends its mail. The dedicated `family-public-pages` Worker serves these documents with
+their styles inline.
 Family's staging Worker and its API keep their existing Access policy.
 
 To update the published text, run `pnpm run export:public` in the Family web
-package in `dolphin-labs-hq/dolphin-labs` and review its two
+package in `dolphin-labs-hq/dolphin-labs` and review its three
 `apps/family/web/legal-release/*.html` files there. Update the source commit and
-both SHA-256 digests in `family-stage-public.tf`. Terraform verifies each private
-file before publishing. The Worker serves both documents from its own deployment.
+the three SHA-256 digests in `family-stage-public.tf`. Terraform verifies each private
+file before publishing. The Worker serves the documents from its own deployment.
 For the first release, target `cloudflare_workers_custom_domain.family_stage_public`
-first and verify both documents with the staging Access service token. Apply the
-public path application after the authenticated responses match the two digests.
+first and verify the documents with the staging Access service token. Apply the
+public path application after the authenticated responses match the digests.
 
 ### Family's practice trial
 
