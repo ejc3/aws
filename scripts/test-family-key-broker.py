@@ -484,7 +484,12 @@ class AlarmTests(unittest.TestCase):
         self.assertRegex(MAIN, r'resource "aws_cloudwatch_event_rule" "guard_primary" \{\n  count\s+= var\.alarm_topic_arn == null \? 0 : 1\n  provider\s+= aws\.primary')
         self.assertRegex(MAIN, r'resource "aws_cloudwatch_event_rule" "guard_replica" \{\n  count\s+= var\.replica_region == null \? 0 : 1\n  provider\s+= aws\.replica')
         self.assertIn("condition     = var.replica_region == null || var.alarm_topic_arn != null", VARS)
-        self.assertNotIn("alarm_topic_arn", WIRING.split('module "family_key_broker_stage"', 1)[1])
+        stage = block(WIRING, 'module "family_key_broker_stage"')
+        self.assertNotIn("alarm_topic_arn", stage)
+        # The module counts on this ARN: built from known values, never read from the topic, or the plan fails.
+        self.assertIn("alarm_topic_arn      = local.family_prod_key_alarm_arn", block(WIRING, 'module "family_key_broker_prod"'))
+        self.assertIn('family_prod_key_alarm_arn = "arn:aws:sns:${local.family_primary_region}:${module.family_prod_account.account_id}:family-prod-key-alarm"', WIRING)
+        self.assertIn('name     = "family-prod-key-alarm"', block(WIRING, 'resource "aws_sns_topic" "family_prod_key_alarm"'))
 
 
 def block(text, header):
@@ -592,7 +597,8 @@ class WiringTests(unittest.TestCase):
     def test_staging_trusts_exactly_its_own_issuer_and_no_other_environment_is_on(self):
         federation = WIRING[WIRING.index("  family_key_broker_federation = {"):]
         federation = federation[:federation.index("\n  }\n")]
-        self.assertEqual(re.findall(r"(?m)^    (\w+) = ", federation), ["stage"])
+        self.assertEqual(re.findall(r"(?m)^    (\w+) = ", federation), ["stage", "prod"])
+        self.assertRegex(federation, r"(?m)^    prod = null$")  # no issuer for production is chosen: it is off
         # What the service signs with: dolphin-labs services/identity/wrangler.jsonc env.staging, changed in the same review.
         for line in ('issuer_url = "https://family-identity-stage.dolphin-labs.dev/aws-federation"',
                      'audience   = "sts.amazonaws.com"',
@@ -611,11 +617,50 @@ class WiringTests(unittest.TestCase):
         self.assertNotIn("replica_region", call)
         self.assertNotIn("family-terraform", call.split("key_admin_role_arn", 1)[1])
 
-    def test_it_stands_on_main_without_a1(self):
-        code = "\n".join(line for line in WIRING.splitlines() if not line.lstrip().startswith("#"))
-        for a1 in ("family_prod_account", "aws.family_prod", "family_primary_region", "family_recovery_region",
-                   "family_production_appliers"):
-            self.assertNotIn(a1, code)
+    def test_with_no_issuer_production_gets_nothing(self):
+        # Every production addition, in the four files that make one, hangs on this one local.
+        self.assertIn("family_key_broker_prod_on = local.family_key_broker_federation.prod != null", WIRING)
+        self.assertIn("for_each = local.family_key_broker_prod_on ? { prod = local.family_key_broker_federation.prod } : {}",
+                      block(WIRING, 'module "family_key_broker_prod"'))
+        for kind in ('resource "aws_sns_topic" "family_prod_key_alarm"', 'resource "aws_sns_topic_subscription" "family_prod_key_alarm"'):
+            self.assertIn("count     = local.family_key_broker_prod_on ? 1 : 0" if "subscription" in kind else
+                          "count    = local.family_key_broker_prod_on ? 1 : 0", block(WIRING, kind))
+        locks = (ROOT / "family-key-locks.tf").read_text()
+        self.assertIn("for_each = module.family_key_broker_prod\n", block(locks, 'module "family_key_locks_prod"'))
+        self.assertIn("if local.family_key_broker_prod_on", locks)
+        account = block((ROOT / "family-production-accounts.tf").read_text(), 'module "family_prod_account"')
+        self.assertIn("local.family_key_broker_prod_on ? local.family_key_broker_recovery_actions : []", account)
+        self.assertIn('dynamodb_replica_table = local.family_key_broker_prod_on ? "family-prod-key-locks" : null', account)
+        self.assertRegex(account, r"dynamodb_table_actions = local\.family_key_broker_prod_on \? \[[^\]]*\] : \[\]")
+
+    def test_no_resource_outside_the_modules_is_made_while_production_is_off(self):
+        # A plan cannot run here, so the guard is read: every resource these files add beside the module calls.
+        made = re.findall(r'(?m)^resource "(\w+)" "(\w+)" \{$', WIRING)
+        self.assertGreaterEqual(len(made), 4)
+        for kind, name in made:
+            self.assertRegex(block(WIRING, f'resource "{kind}" "{name}"'),
+                             r"(?m)^  count\s+= local\.family_key_broker_prod_on \? 1 : 0$", f"{kind}.{name}")
+        topic = block(WIRING, 'resource "aws_sns_topic" "family_prod_key_alarm"')
+        self.assertIn("local.family_key_broker_federation.prod.person_token_issuers", topic)
+
+    def test_only_the_administering_role_can_silence_productions_key_alarm(self):
+        guard = block(WIRING, 'resource "aws_organizations_policy" "family_prod_key_alarm_guard"')
+        for action in ("sns:DeleteTopic", "sns:SetTopicAttributes", "sns:Unsubscribe"):
+            self.assertIn(f'"{action}"', guard)
+        self.assertIn("ArnNotEquals", guard)
+        self.assertIn("local.family_production_appliers.bootstrap_role_name", guard)
+        self.assertIn('Effect   = "Deny"', guard)
+        self.assertIn('Resource = [local.family_prod_key_alarm_arn, "${local.family_prod_key_alarm_arn}:*"]', guard)
+        attached = block(WIRING, 'resource "aws_organizations_policy_attachment" "family_prod_key_alarm_guard"')
+        self.assertIn("policy_id = aws_organizations_policy.family_prod_key_alarm_guard[0].id", attached)
+        self.assertIn("target_id = module.family_prod_account.account_id", attached)
+        topic = block(WIRING, 'resource "aws_sns_topic" "family_prod_key_alarm"')
+        self.assertIn("family_key_broker_federation.prod[value] != local.family_key_broker_federation.stage[value]", topic)
+
+    def test_production_shares_nothing_with_staging(self):
+        prod = block(WIRING, 'module "family_key_broker_prod"') + block((ROOT / "family-key-locks.tf").read_text(), 'module "family_key_locks_prod"')
+        for of_staging in ("family-stage", "module.family_account", "aws.family\n", "family_identity", "_stage"):
+            self.assertNotIn(of_staging, prod)
 
     # The recovery Region's decision, call by call: what each resource there needs, as this module uses it, and what
     # is refused there on purpose. A1's KMS list is proposed in ejc3/aws#1206 (family_recovery_kms_actions); IAM and STS
