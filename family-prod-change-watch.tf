@@ -1,6 +1,6 @@
 # family-prod-change-watch.tf -- tells the owner of changes to Family production at Cloudflare that are not a release.
 #
-# WHAT IS WATCHED (scripts/family-prod-change-watch.py has the one list): every write, successful or refused, in the
+# WHAT IS WATCHED (scripts/family-prod-change-watch.py has the lists): every write, successful or refused, in the
 # Cloudflare account's audit log (v2) to
 #   - the Workers in family_prod_change_watch_workers, everything under their names, live log sessions included;
 #   - Durable Object namespaces and R2 buckets (all, until the variables name production's);
@@ -8,19 +8,29 @@
 #     mail routing, load balancing and domain registration;
 #   - Access, all of it;
 #   - the account's members, roles, API tokens, single sign-on, settings, log exports and audit log;
-#   - an entry that names no path and no zone.
+#   - every other part of the account and of the API, but for the few the script names as not watched, and an entry that
+#     cannot be placed.
 # With family_prod_change_watch_every_write, every write in the account counts.
+# A read of the token of production's tunnels counts too, but for the token this repository applies with
+# (family_prod_change_watch_admin_token_id). Cloudflare's documents say the log has reads "for supported endpoints" and do
+# not say whether this is one: the alarm may not see it.
 # The only writes left out are a release's own calls on its own Worker by that Worker's release token
 # (family_prod_change_watch_release_tokens, by immutable id). This repository's own applies count.
 #
-# HOW: a function in the main account reads the last hour every 5 minutes, and the last 48 hours once a day. It tells each
-# entry once, by mail (its own topic, to the address of production's other alarms) and by Telegram (alerts/telegram), and
-# keeps what it told in a table. Who and what: its log, /aws/lambda/family-prod-change-watch, change_outside_release.
-# Two alarms stand behind it, to the same topic and to cost-alerts:
-#   family-prod-cloudflare-changed       at least one such write in what was last read
-#   family-prod-cloudflare-watch-blind   a run failed (a read, a partial one too, or a message), or none succeeded for 15
-#                                        minutes. Missing data breaches. It may go off once when it is made.
-# Releases have no part in it and no permission on it.
+# TWO KINDS OF TELLING. At once, by mail and Telegram: all of the above, except a change in a zone or in Access that shows
+# it is not production's. It shows that when it is about an Access application, policy or group that is not in the lists of
+# production's (given that list has any), or it makes a DNS record, route or application for a name that is none of
+# production's. Those go once a day in one mail, by number and kind. What does not show either way is told at once.
+#
+# HOW: two functions in the main account, one for the last hour every 5 minutes and one for the last 48 hours once a day.
+# Each entry is told once: mail to the function's own topic (to the address of production's other alarms), Telegram with
+# alerts/telegram; what was told is kept in a table. Who and what: their logs, /aws/lambda/family-prod-change-watch and
+# -daily, change_outside_release. Three alarms stand behind them:
+#   family-prod-cloudflare-changed       something was to be told at once. To the topic of this file only, and no OK.
+#   family-prod-cloudflare-watch-blind   the 5-minute run read nothing whole for 15 minutes. Missing data breaches. It may
+#                                        go off once when it is made.
+#   family-prod-cloudflare-watch-errors  a message could not be sent, or the daily run failed.
+# The last two go to the topic of this file and to cost-alerts. Releases have no part in it and no permission on it.
 #
 # AT THE FIRST APPLY the topic sends one confirmation mail: announce it, and confirm it as for Family staging's alarms
 # (README.md, "Family staging's alarms"). No mail arrives before that.
@@ -31,20 +41,26 @@
 #
 # THE DRILL, on staging, before anything depends on it. Apply with
 #   -var family_prod_change_watch_enabled=true -var 'family_prod_change_watch_workers=["family-identity-stage"]'
-# and see each of these, looking in the log at what Cloudflare recorded:
+# and see each of these, looking in the logs at what Cloudflare recorded:
 #   1. A harmless change to family-identity-stage by another token than the release's: one mail, one Telegram.
 #   2. A refused attempt (a write with a token that may not make it): told, as not successful.
 #   3. A live log session (wrangler tail family-identity-stage): told.
 #   4. A query in the dashboard's data viewer on a staging Durable Object: told.
 #   5. Two changes some minutes apart: two messages, and no entry told twice.
-#   6. The audit token revoked in Cloudflare: family-prod-cloudflare-watch-blind goes off. The next apply makes it again.
-#   7. A real release (dolphin-labs' deploy-family-identity.yml) with
+#   6. An entry keeps its id between two reads: read the same window twice, some minutes apart, and compare. The logs of
+#      two runs show no entry a second time.
+#   7. A read of a tunnel's token (with a staging tunnel's id put in the function's TUNNELS): see whether the log has it,
+#      and set family_prod_change_watch_admin_token_id if the applying token's reads are told.
+#   8. Zone and Access entries: see whether most show a hostname or an id of the lists. If most do not, so that nearly all
+#      are told at once, the two kinds of telling need another way.
+#   9. The audit token revoked in Cloudflare: family-prod-cloudflare-watch-blind goes off. The next apply makes it again.
+#  10. A real release (dolphin-labs' deploy-family-identity.yml) with
 #      -var 'family_prod_change_watch_release_tokens={"family-identity-stage":"<the staging deploy token's id>"}': nothing
 #      is told. A call of the release's that is told belongs in RELEASE_CALLS.
 # Then once in production: an Access or DNS change applied from the jumpbox is told.
 #
-# COST while on: about $1.30 a month (two alarms, one reading two metrics, $0.30; two custom metrics, $0.60; one secret,
-# $0.40). The invocations, the table, the messages and the log are pennies.
+# COST while on: about $1.70 a month (three alarms, one reading two metrics, $0.40; three custom metrics, $0.90; one
+# secret, $0.40). The invocations, the table, the messages and the logs are pennies.
 
 variable "family_prod_change_watch_enabled" {
   type        = bool
@@ -107,6 +123,40 @@ variable "family_prod_change_watch_durable_object_namespace_ids" {
   description = "Production's Durable Object namespaces. Empty counts writes to every namespace."
 }
 
+variable "family_prod_change_watch_hostnames" {
+  type        = set(string)
+  default     = null
+  description = "Production's hostnames. Null is those of the API and the sync connection; add the website's when it has one."
+}
+
+variable "family_prod_change_watch_access_app_ids" {
+  type        = set(string)
+  default     = []
+  description = "Access applications that are production's, besides those this repository makes."
+}
+
+variable "family_prod_change_watch_access_policy_ids" {
+  type        = set(string)
+  default     = []
+  description = "Access policies that are production's, besides those this repository makes."
+}
+
+variable "family_prod_change_watch_access_group_ids" {
+  type        = set(string)
+  default     = []
+  description = "Access groups that production's policies use."
+}
+
+variable "family_prod_change_watch_admin_token_id" {
+  type        = string
+  default     = null
+  description = "The Cloudflare id of the token this repository applies with: its reads of a tunnel's token are not counted."
+  validation {
+    condition     = var.family_prod_change_watch_admin_token_id == null || can(regex("^[0-9a-f]{32}$", var.family_prod_change_watch_admin_token_id))
+    error_message = "A token id is 32 hex digits. It is not the token."
+  }
+}
+
 locals {
   family_prod_change_watch         = var.family_prod_change_watch_enabled ? 1 : 0
   family_prod_change_watch_account = coalesce(var.family_prod_change_watch_account_id, var.cloudflare_account_id)
@@ -117,6 +167,16 @@ locals {
     try(module.family_prod_account.production_tunnels.sync, ""),
   ])
   family_prod_change_watch_notify = concat(aws_sns_topic.family_prod_change_watch[*].arn, var.family_prod_change_watch_enabled ? [aws_sns_topic.cost_alerts.arn] : [])
+  family_prod_change_watch_hosts  = var.family_prod_change_watch_hostnames == null ? [local.family_production_api_host, local.family_production_sync_host] : tolist(var.family_prod_change_watch_hostnames)
+  family_prod_change_watch_apps = concat(tolist(var.family_prod_change_watch_access_app_ids),
+  [for app in values(cloudflare_zero_trust_access_application.family_production_public) : app.id])
+  family_prod_change_watch_policies = concat(tolist(var.family_prod_change_watch_access_policy_ids),
+  cloudflare_zero_trust_access_policy.family_production_public[*].id)
+  # The two functions, by the run each makes.
+  family_prod_change_watch_runs = var.family_prod_change_watch_enabled ? {
+    recent = { name = "family-prod-change-watch", rate = "rate(5 minutes)", memory = 256 }
+    daily  = { name = "family-prod-change-watch-daily", rate = "rate(1 day)", memory = 512 }
+  } : {}
 }
 
 # Account Settings Read is all the audit log asks for. It can change nothing.
@@ -200,8 +260,8 @@ resource "aws_iam_role" "family_prod_change_watch" {
 }
 
 resource "aws_cloudwatch_log_group" "family_prod_change_watch" {
-  count             = local.family_prod_change_watch
-  name              = "/aws/lambda/family-prod-change-watch"
+  for_each          = local.family_prod_change_watch_runs
+  name              = "/aws/lambda/${each.value.name}"
   retention_in_days = 90
 }
 
@@ -215,7 +275,7 @@ resource "aws_iam_role_policy" "family_prod_change_watch" {
       {
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "${aws_cloudwatch_log_group.family_prod_change_watch[0].arn}:*"
+        Resource = [for group in aws_cloudwatch_log_group.family_prod_change_watch : "${group.arn}:*"]
       },
       {
         Effect    = "Allow"
@@ -249,14 +309,14 @@ data "archive_file" "family_prod_change_watch" {
 }
 
 resource "aws_lambda_function" "family_prod_change_watch" {
-  count            = local.family_prod_change_watch
-  function_name    = "family-prod-change-watch"
+  for_each         = local.family_prod_change_watch_runs
+  function_name    = each.value.name
   role             = aws_iam_role.family_prod_change_watch[0].arn
   handler          = "index.handler"
   runtime          = "python3.12"
   architectures    = ["arm64"]
   timeout          = 300
-  memory_size      = 256
+  memory_size      = each.value.memory
   filename         = data.archive_file.family_prod_change_watch[0].output_path
   source_code_hash = data.archive_file.family_prod_change_watch[0].output_base64sha256
   # One at a time, so that no entry is told twice by two runs side by side.
@@ -275,34 +335,40 @@ resource "aws_lambda_function" "family_prod_change_watch" {
       STATE_TABLE     = aws_dynamodb_table.family_prod_change_watch[0].name
       TOPIC_ARN       = aws_sns_topic.family_prod_change_watch[0].arn
       TELEGRAM_SECRET = aws_secretsmanager_secret.alert_telegram.arn
+      HOSTS           = jsonencode(local.family_prod_change_watch_hosts)
+      APPS            = jsonencode(local.family_prod_change_watch_apps)
+      POLICIES        = jsonencode(local.family_prod_change_watch_policies)
+      GROUPS          = jsonencode(var.family_prod_change_watch_access_group_ids)
+      ADMIN_TOKEN_ID  = var.family_prod_change_watch_admin_token_id == null ? "" : var.family_prod_change_watch_admin_token_id
     }
   }
   depends_on = [aws_iam_role_policy.family_prod_change_watch, aws_cloudwatch_log_group.family_prod_change_watch]
 }
 
 resource "aws_cloudwatch_event_rule" "family_prod_change_watch" {
-  for_each            = var.family_prod_change_watch_enabled ? { recent = "rate(5 minutes)", daily = "rate(1 day)" } : {}
-  name                = "family-prod-change-watch-${each.key}"
-  schedule_expression = each.value
+  for_each            = local.family_prod_change_watch_runs
+  name                = each.value.name
+  schedule_expression = each.value.rate
 }
 
 resource "aws_cloudwatch_event_target" "family_prod_change_watch" {
   for_each   = aws_cloudwatch_event_rule.family_prod_change_watch
   rule       = each.value.name
-  arn        = aws_lambda_function.family_prod_change_watch[0].arn
+  arn        = aws_lambda_function.family_prod_change_watch[each.key].arn
   input      = jsonencode({ check = each.key })
   depends_on = [aws_lambda_permission.family_prod_change_watch]
 }
 
 resource "aws_lambda_permission" "family_prod_change_watch" {
   for_each      = aws_cloudwatch_event_rule.family_prod_change_watch
-  statement_id  = "AllowEventBridge-${each.key}"
+  statement_id  = "AllowEventBridge"
   action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.family_prod_change_watch[0].function_name
+  function_name = aws_lambda_function.family_prod_change_watch[each.key].function_name
   principal     = "events.amazonaws.com"
   source_arn    = each.value.arn
 }
 
+# One topic and no OK: it is the backstop of the messages, which the functions send themselves.
 resource "aws_cloudwatch_metric_alarm" "family_prod_cloudflare_changed" {
   count               = local.family_prod_change_watch
   alarm_name          = "family-prod-cloudflare-changed"
@@ -315,39 +381,54 @@ resource "aws_cloudwatch_metric_alarm" "family_prod_cloudflare_changed" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1
   treat_missing_data  = "notBreaching" # the alarm below tells of no data
+  alarm_actions       = aws_sns_topic.family_prod_change_watch[*].arn
+}
+
+# Looked is put by a 5-minute run that read its whole window, so one failed run of three does not set this off.
+resource "aws_cloudwatch_metric_alarm" "family_prod_cloudflare_watch_blind" {
+  count               = local.family_prod_change_watch
+  alarm_name          = "family-prod-cloudflare-watch-blind"
+  alarm_description   = "Changes to Family production at Cloudflare may go untold: the audit log has not been read for 15 minutes. Read /aws/lambda/family-prod-change-watch."
+  namespace           = "Family/ProdChangeWatch"
+  metric_name         = "Looked"
+  statistic           = "Sum"
+  period              = 900
+  evaluation_periods  = 1
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  treat_missing_data  = "breaching"
   alarm_actions       = local.family_prod_change_watch_notify
   ok_actions          = local.family_prod_change_watch_notify
 }
 
-# Lambda's own Errors has the runs that raised or timed out; Looked has those that read the whole window.
-resource "aws_cloudwatch_metric_alarm" "family_prod_cloudflare_watch_blind" {
+resource "aws_cloudwatch_metric_alarm" "family_prod_cloudflare_watch_errors" {
   count               = local.family_prod_change_watch
-  alarm_name          = "family-prod-cloudflare-watch-blind"
-  alarm_description   = "Changes to Family production at Cloudflare may go untold: a run of family-prod-change-watch failed, or none succeeded for 15 minutes. Read /aws/lambda/family-prod-change-watch."
+  alarm_name          = "family-prod-cloudflare-watch-errors"
+  alarm_description   = "A message about a change to Family production could not be sent, or the daily run failed. Read /aws/lambda/family-prod-change-watch and family-prod-change-watch-daily."
   evaluation_periods  = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1
-  treat_missing_data  = "breaching"
+  treat_missing_data  = "notBreaching"
   metric_query {
-    id          = "blind"
-    expression  = "IF(FILL(errors, 0) > 0 OR FILL(looked, 0) < 1, 1, 0)"
+    id          = "failed"
+    expression  = "FILL(notsent, 0) + FILL(daily, 0)"
     return_data = true
   }
   metric_query {
-    id = "errors"
+    id = "notsent"
     metric {
-      namespace   = "AWS/Lambda"
-      metric_name = "Errors"
-      dimensions  = { FunctionName = aws_lambda_function.family_prod_change_watch[0].function_name }
+      namespace   = "Family/ProdChangeWatch"
+      metric_name = "NotSent"
       period      = 900
       stat        = "Sum"
     }
   }
   metric_query {
-    id = "looked"
+    id = "daily"
     metric {
-      namespace   = "Family/ProdChangeWatch"
-      metric_name = "Looked"
+      namespace   = "AWS/Lambda"
+      metric_name = "Errors"
+      dimensions  = { FunctionName = aws_lambda_function.family_prod_change_watch["daily"].function_name }
       period      = 900
       stat        = "Sum"
     }

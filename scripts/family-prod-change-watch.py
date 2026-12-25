@@ -1,24 +1,30 @@
 """Tell of changes to Family production at Cloudflare that are not a release (family-prod-change-watch.tf).
 
-Every 5 minutes it reads the last hour of the Cloudflare account's audit log (v2, GET /accounts/<id>/logs/audit), and once
-a day ({"check": "daily"}) the last 48 hours. It counts the writes, successful or refused, to what AREAS and the Workers
-in WORKERS cover (with EVERY_WRITE, to anything). A write is any method but GET, HEAD and OPTIONS. The only writes left
-out are a release's own calls on its own Worker (RELEASE_CALLS), made by the token RELEASE_TOKENS names for that Worker,
-known by its immutable id.
+One function reads the last hour of the Cloudflare account's audit log (v2, GET /accounts/<id>/logs/audit) every 5
+minutes; a second ({"check": "daily"}) reads the last 48 hours once a day. Each counts the writes, successful or refused,
+to what AREAS and the Workers in WORKERS cover, and to any part of the account that is not in NOT_WATCHED (with
+EVERY_WRITE, to anything). A write is any method but GET, HEAD and OPTIONS. A read of the token of a tunnel in TUNNELS
+counts too, except by ADMIN_TOKEN_ID. The only writes left out are a release's own calls on its own Worker
+(RELEASE_CALLS), made by the token RELEASE_TOKENS names for that Worker, known by its immutable id.
 
-Each entry it counts is told once by mail and once by Telegram, each sent here, so that one failing leaves the other; what
-was told is kept in the table STATE_TABLE. A message has the area, what was done, the time and whether a person or a token did it. The
-rest goes to this function's log only.
+Each entry it counts is told once, and what was told is kept in the table STATE_TABLE:
+  - at once, by mail and by Telegram, each sent here, so that one failing leaves the other;
+  - but a change in the zone or in Access that shows it is not production's (not_productions) goes in one mail a day,
+    by number and kind.
+A message has the area, what was done, when and whether a person or a token did it. The rest goes to this function's log.
 
-A run that read its whole window puts Changes in the namespace Family/ProdChangeWatch, and the 5-minute run Looked (1) too.
-A read that fails or is partial raises, and so does a message that could not be sent.
+A run that read its whole window puts Changes (what is told at once) in the namespace Family/ProdChangeWatch, and the
+5-minute run Looked (1) too. A message that could not be sent puts NotSent. A read that fails or is partial raises, and
+so does a message that could not be sent.
 """
+import fnmatch
 import hashlib
 import json
 import os
 import re
 import urllib.parse
 import urllib.request
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 NAMESPACE = "Family/ProdChangeWatch"
@@ -45,6 +51,8 @@ AREAS = {
 ZONE = "a zone: DNS, routes, rules, certificates, scripts, mail or settings"
 UNPLACED = "an entry that cannot be placed"
 UNNAMED = "a Worker the entry does not name"
+# The parts of /accounts/<id>/<part>/ that are known and not watched. Any other part that AREAS does not have is UNPLACED.
+NOT_WATCHED = ("ai", "ai-gateway", "d1", "hyperdrive", "images", "pages", "queues", "storage", "stream", "vectorize")
 # Parts of /accounts/<id>/workers/ that change nothing watched.
 NOT_WATCHED_WORKERS = ("account-settings", "assets", "dispatch")
 LOG_READS = ("keys", "query", "values")
@@ -55,7 +63,7 @@ RELEASE_CALLS = {("PUT", ""), ("POST", "versions"), ("POST", "deployments"), ("P
 THINGS = {"versions": "version", "deployments": "deployment", "secrets": "secret", "secrets-bulk": "secret", "tails": "live log session",
           "subdomain": "workers.dev address", "schedules": "schedule", "settings": "setting", "script-settings": "setting",
           "dns_records": "DNS record", "routes": "route", "rulesets": "ruleset", "apps": "application", "policies": "policy",
-          "groups": "group", "service_tokens": "service token", "identity_providers": "identity provider", "members": "member"}
+          "token": "token", "groups": "group", "service_tokens": "service token", "identity_providers": "identity provider", "members": "member"}
 UUID = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
@@ -108,7 +116,9 @@ def judge(entry, watched):
     except (AttributeError, TypeError, ValueError):
         return UNPLACED
     if reads:
-        return None
+        # A tunnel's token lets its holder serve the tunnel's names.
+        of_tunnel = segments[:1] == ["accounts"] and segments[2:3] == ["cfd_tunnel"] and segments[4:] == ["token"]
+        return "tunnels" if of_tunnel and segments[3] in watched["tunnels"] else None
     area = None
     if segments[:1] == ["accounts"]:
         top, rest = (segments[2:3] or [None])[0], segments[3:]
@@ -121,7 +131,7 @@ def judge(entry, watched):
         elif top == "cfd_tunnel" and rest and watched["tunnels"] and rest[0] not in watched["tunnels"]:
             area = None
         else:
-            area = AREAS.get(top)
+            area = AREAS.get(top, None if top in NOT_WATCHED else UNPLACED)
     elif segments[:1] == ["zones"]:
         # With no id, a zone is being made.
         area = ZONE if len(segments) == 1 or segments[1] in watched["zones"] else None
@@ -129,6 +139,8 @@ def judge(entry, watched):
         area = "certificates"
     elif not segments:
         area = ZONE if zone_id in watched["zones"] else None if zone_id else UNPLACED
+    else:
+        area = UNPLACED
     if not area and zone_id in watched["zones"]:
         area = ZONE
     if not area and watched["every"]:
@@ -153,10 +165,67 @@ def release_call(entry, tokens):
     return (method, "/".join(rest[3:])) in RELEASE_CALLS
 
 
-def counted(entries, watched, tokens):
+def admin_read(entry, token_id):
+    """Whether the entry is a read by the token that this repository applies with."""
+    try:
+        reads, actor = read(entry)[3], part(entry, "actor")
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return bool(reads and token_id and actor.get("context") == "api_token" and actor.get("token_id") == token_id)
+
+
+def counted(entries, watched, tokens, admin=""):
     """(entry, area) for each entry that counts."""
     judged = ((e, judge(e, watched)) for e in entries)
-    return [(e, area) for e, area in judged if area and not release_call(e, tokens)]
+    return [(e, area) for e, area in judged if area and not release_call(e, tokens) and not admin_read(e, admin)]
+
+
+def hostnames(entry, segments):
+    """The hostnames that the entry's request and response show."""
+    found = []
+    for side in ("request", "response"):
+        body = field(entry, "resource", side)
+        if isinstance(body, dict) and isinstance(body.get("result"), dict):
+            body = body["result"]
+        if not isinstance(body, dict):
+            continue
+        values = [body.get("domain"), body.get("hostname"), body.get("pattern")]
+        if "dns_records" in segments:
+            values.append(body.get("name"))
+        if isinstance(body.get("self_hosted_domains"), list):
+            values += body["self_hosted_domains"]
+        if isinstance(body.get("destinations"), list):
+            values += [d.get("uri") for d in body["destinations"] if isinstance(d, dict)]
+        found += [v.split("//")[-1].split("/")[0].lower().rstrip(".") for v in values if isinstance(v, str) and v]
+    return found
+
+
+def not_productions(entry, area, prod):
+    """Whether a change in the zone or in Access shows that it is not production's. When it does not show, it is taken
+    to be. `prod` has production's hostnames, and the ids of its Access applications, policies and groups."""
+    if area not in (ZONE, "Access"):
+        return False
+    try:
+        method, segments, _, _ = read(entry)
+        shown = hostnames(entry, segments)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    # A record's name may be given without its zone, and a name with "*" covers others.
+    if any(fnmatch.fnmatchcase(p, h) or p.startswith(h + ".") for h in shown for p in prod["hosts"]):
+        return False
+    another_name = bool(shown and prod["hosts"])
+    if "access" in segments:
+        rest = segments[segments.index("access") + 1:]
+        if any(prod.get(kind) and name in prod[kind] for kind, name in zip(rest, rest[1:])):
+            return False
+        if rest[:1] not in (["apps"], ["policies"], ["groups"]):
+            return False
+        if len(rest) > 1:
+            return bool(prod[rest[0]])
+        return rest == ["apps"] and method == "POST" and another_name
+    # Only a new record or route shows all it is about: a change to one that exists does not say what it was.
+    made = method == "POST" and segments[:1] == ["zones"] and segments[2:] in (["dns_records"], ["workers", "routes"])
+    return made and another_name
 
 
 def audit_entries(account, token, since, before, pages, opener):
@@ -188,25 +257,44 @@ def entry_id(entry):
     return value if isinstance(value, str) and value else hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
 
 
-def line(entry, area):
-    """One change as a message says it: no address, token id or path, and nothing of the entry's but its time."""
+def kind(entry, area):
+    """What a message says of a change, but for its time: nothing of the entry's own words, addresses, ids or path."""
     who = {"api_token": "by a token", "oauth": "by a token", "api_key": "by a person", "dash": "by a person"}
-    when = str(field(entry, "action", "time") or "")
-    when = when[:16].replace("T", " ") + " UTC" if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d.*", when) else "time unknown"
-    refused = ", not successful" if field(entry, "action", "result") not in (None, "success") else ""
     try:
         thing = next((THINGS[s] for s in reversed(read(entry)[1]) if s in THINGS), "")
     except (AttributeError, TypeError, ValueError):
         thing = ""
-    kind = field(entry, "action", "type")
-    done = " ".join(filter(None, [thing, kind if kind in ("create", "update", "delete") else "write"]))
-    return f"- {area}: {done}, {who.get(field(entry, 'actor', 'context'), 'by an unknown caller')}, {when}{refused}"
+    did = field(entry, "action", "type")
+    did = {"create": "create", "update": "update", "delete": "delete", "view": "read"}.get(str(did), "write")
+    refused = ", not successful" if field(entry, "action", "result") not in (None, "success") else ""
+    return (f"{area}: {' '.join(filter(None, [thing, did]))}, "
+            f"{who.get(str(field(entry, 'actor', 'context')), 'by an unknown caller')}{refused}")
+
+
+def line(entry, area):
+    when = str(field(entry, "action", "time") or "")
+    when = when[:16].replace("T", " ") + " UTC" if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d.*", when) else "time unknown"
+    return f"- {kind(entry, area)}, {when}"
 
 
 def message(found):
     more = [f"- and {len(found) - LINES} more"] if len(found) > LINES else []
     return "\n".join([f"Family production: {len(found)} change(s) at Cloudflare outside a release",
                       *(line(e, area) for e, area in found[:LINES]), *more])
+
+
+def digest(found):
+    kinds = Counter(kind(e, area) for e, area in found)
+    return "\n".join([f"Family production: {len(found)} other change(s) in the zone and Access, not naming production",
+                      *(f"- {n} x {what}" for what, n in sorted(kinds.items()))])
+
+
+def older(entry, than):
+    """Whether the entry's time is before `than`, or cannot be read."""
+    try:
+        return datetime.fromisoformat(str(field(entry, "action", "time")).replace("Z", "+00:00")) < than
+    except (TypeError, ValueError):
+        return True
 
 
 class Told:
@@ -253,40 +341,55 @@ def watch(run, secrets, cloudwatch, db, sns, now=None, opener=urllib.request.url
     token = secrets.get_secret_value(SecretId=env["CF_TOKEN_SECRET"])["SecretString"].strip()
     stamp = "%Y-%m-%dT%H:%M:%SZ"
     entries = audit_entries(env["CF_ACCOUNT_ID"], token, since.strftime(stamp), now.strftime(stamp), RUNS[run]["pages"], opener)
-    found = counted(entries, watched, tokens)
+    found = counted(entries, watched, tokens, env["ADMIN_TOKEN_ID"])
+    prod = {name: set(json.loads(env[name.upper()])) for name in ("hosts", "apps", "policies", "groups")}
+    prod["hosts"] = {h.lower() for h in prod["hosts"]}
+    others = [(e, a) for e, a in found if not_productions(e, a, prod)]
+    at_once = [(e, a) for e, a in found if not not_productions(e, a, prod)]
+    if run == "daily":
+        # What is younger is the 5-minute run's, so that the two do not tell it side by side.
+        at_once = [(e, a) for e, a in at_once if older(e, now - timedelta(minutes=RUNS["recent"]["minutes"]))]
 
     told = Told(db, env["STATE_TABLE"], now)
-    channels = {
-        "mail": lambda text: sns.publish(TopicArn=env["TOPIC_ARN"], Subject="Family production changed outside a release", Message=text),
-        "telegram": lambda text: telegram(text, secrets, env["TELEGRAM_SECRET"], telegram_opener),
-    }
-    new = {channel: told.new(channel, found) for channel in channels}
-    for entry, area in {entry_id(e): (e, area) for some in new.values() for e, area in some}.values():
+    def mail(subject, text):
+        sns.publish(TopicArn=env["TOPIC_ARN"], Subject=subject, Message=text)
+
+    # Each way of telling: the name it is remembered by, what it has to say, and how it sends it.
+    ways = [
+        ("mail", at_once, lambda some: mail("Family production changed outside a release", message(some))),
+        ("telegram", at_once, lambda some: telegram(message(some), secrets, env["TELEGRAM_SECRET"], telegram_opener)),
+    ]
+    if run == "daily":
+        ways.append(("daily", others, lambda some: mail("Family production: the day's other changes", digest(some))))
+    ways = [(name, told.new(name, some), send) for name, some, send in ways]
+    for entry, area in {entry_id(e): (e, a) for _, some, _ in ways for e, a in some}.values():
         actor = {k: field(entry, "actor", k) for k in ("type", "context", "token_name", "token_id", "email")}
         print(json.dumps({"change_outside_release": {
             "area": area, "id": entry_id(entry), "time": field(entry, "action", "time"),
             "result": field(entry, "action", "result"), "method": field(entry, "raw", "method"),
             "uri": field(entry, "raw", "uri"), **actor}}))
 
+    def put(*metrics):
+        cloudwatch.put_metric_data(Namespace=NAMESPACE, MetricData=[
+            {"MetricName": name, "Value": value, "Unit": "Count"} for name, value in metrics])
+
     # A daily run tells what came late; the alarm has had the rest.
-    changes = len({entry_id(e) for some in new.values() for e, _ in some}) if run == "daily" else len(found)
-    metrics = [{"MetricName": "Changes", "Value": changes, "Unit": "Count"}]
-    if run == "recent":
-        metrics.append({"MetricName": "Looked", "Value": 1, "Unit": "Count"})
-    cloudwatch.put_metric_data(Namespace=NAMESPACE, MetricData=metrics)
+    changes = len({entry_id(e) for name, some, _ in ways if name != "daily" for e, _ in some}) if run == "daily" else len(at_once)
+    put(("Changes", changes), *([("Looked", 1)] if run == "recent" else []))
 
     failed = []
-    for channel, send in channels.items():
-        if not new[channel]:
+    for name, some, send in ways:
+        if not some:
             continue
         try:
-            send(message(new[channel]))
-            told.add(channel, new[channel])
-        except Exception as error:  # noqa: BLE001 - the other channel is still tried
-            print(json.dumps({"not_sent": channel, "error": type(error).__name__}))
-            failed.append(channel)
+            send(some)
+            told.add(name, some)
+        except Exception as error:  # noqa: BLE001 - the other ways are still tried
+            print(json.dumps({"not_sent": name, "error": type(error).__name__}))
+            failed.append(name)
     if failed:
-        raise RuntimeError("not sent by " + " and ".join(failed))
+        put(("NotSent", len(failed)))
+        raise RuntimeError("not sent: " + " and ".join(failed))
     return {"entries": len(entries), "outside_release": len(found)}
 
 
