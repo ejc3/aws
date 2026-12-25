@@ -338,11 +338,24 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(set(environments), {"stage", "prod"})
         for env, keys in (("stage", 1), ("prod", 2)):  # production's everyday sign-in has two from the start
             settings = {name: value.split(" #")[0].strip() for name, value in re.findall(r"^ {6}(\w+)\s+= (.*)$", environments[env], re.M)}
-            self.assertEqual(settings, {"enabled": "false", "clean_device": "false", "how_many": "{ everyday = %d }" % keys, "keys": "{ everyday = [] }", "any_level_until": "null", "uncertified": "[]", "rule_on": "false", "attach": "false"})
+            self.assertEqual(settings, {"enabled": "false", "clean_device": "false", "how_many": "{ everyday = %d }" % keys, "keys": "{ everyday = [] }", "any_level_until": "null", "uncertified": "[]", "rule_on": "false", "attach": "false", "rule_with_a_rehearsal": "false"})
         self.assertIn('local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []', account)
         backup = (ROOT / "family-production-accounts.tf").read_text().split('module "family_backup_account" {')[1].split("\n}\n")[0]
         self.assertIn('local.family_owner_sign_in.prod.enabled ? [for who in keys(local.family_owner_sign_in.prod.keys) : who == "everyday" ? "family-prod-owner" : "family-prod-owner-${who}"] : []', backup)
         self.assertRegex(backup, r"person_keys_of_any_level_until = local\.family_owner_sign_in\.prod\.any_level_until")
+
+    def test_the_rule_and_a_rehearsal_only_change_apart(self):
+        text = (ROOT / "family-owner-sign-in.tf").read_text()
+        gate = re.search(r'^resource "terraform_data" "family_owner_gate" \{\n(.*?)^\}', text, re.M | re.S)[1]
+        self.assertIn("if owner.rule_on }", gate)
+        self.assertRegex(text, r"rule_with_a_rehearsal\s+= false\n")
+        condition, = re.findall(r"^\s+condition\s+= (.*)\n", gate, re.M)
+        for known, tried in ((False, False), (False, True), (True, False), (True, True)):
+            with tempfile.TemporaryDirectory(prefix="family-owner-gate-") as tmp:
+                Path(tmp, "main.tf").write_text("locals {\n  looked = { stage = { rule_with_a_rehearsal = %s } }\n  family_rehearsal_tried = %s\n}\n" % (json.dumps(known), '{ stage = "x" }' if tried else "{}")
+                                                + "output \"good\" {\n  value = [for env, owner in local.looked : (" + condition.replace("each.value", "owner").replace("each.key", "env") + ")][0]\n}\n")
+                ran = subprocess.run(["terraform", "plan", "-no-color", "-input=false"], capture_output=True, text=True, cwd=tmp, timeout=60)
+                self.assertIn(f"good = {json.dumps(known == tried)}", ran.stdout, (known, tried, ran.stderr))
 
     def test_what_tells_the_owner_knows_the_name(self):
         for env in ("stage", "prod"):
