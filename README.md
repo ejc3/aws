@@ -865,18 +865,25 @@ notification path is confirmed. Keep public email sign-in gated until the
 delivery checks pass.
 
 After those infrastructure checks, the owner approves the W5 request and monitored contact, confirms
-that recipients request their messages and SES handles bounces and
-complaints, and handles any SES review questions. The jumpbox submits the
+that people ask for the codes they get, that notices go only to people with an account, and that SES
+handles bounces and complaints, and handles any SES review questions. The jumpbox submits the
 production-access request for `family-prod` in `us-west-1`. Use the approved
-contact, `TRANSACTIONAL` mail type and the Family website.
-[Family website](https://family.dolphin-labs.dev/)
+contact, `TRANSACTIONAL` mail type and a page of the Family website that opens without a sign-in and says what Family is.
+On 2026-12-25 the first page and `/about/` asked for one; [the support page](https://family.dolphin-labs.dev/support/) and the
+privacy page didn't.
 
-Use this description in the request or its follow-up.
+Use this description in the request or its follow-up. **Before it goes out, compare it with what Family sends that day** and with the privacy page's
+list of mails: all three say the same. The website and the privacy page stand under the domain that the owner chose, and both open without a sign-in.
 
-> Family sends an eight-digit sign-in code when a person requests one in
-> the app. We use email for these transactional codes only. We do not send
-> newsletters or marketing or import mailing lists. We expect a few thousand
-> codes per month at first. Requests are rate-limited per email and network
+> Family is an app for households: a shared calendar, chores and lists. It
+> sends an eight-digit code when a person asks for one, to sign in or to
+> confirm a change to their own account. If codes for an address are asked
+> for many times, it sends one longer code and holds the others back. We will
+> also send short notices about a person's own account or household, for
+> example that its deletion was asked for. All of these are plain text and
+> transactional. We send no newsletters or marketing, we email no
+> invitations, and we import no mailing lists. We expect a few thousand
+> messages per month at first. Requests are rate-limited per email and network
 > address. Amazon SES suppresses addresses with qualifying hard bounces or
 > complaints. We monitor account-level bounce and complaint rates and pause
 > sending to investigate when they exceed our limits. Our privacy policy is
@@ -2093,6 +2100,12 @@ The same in the backup account, with a Telegram secret and a confirmation mail o
   and three DKIM records. One change in place, the parameter `/infra/family-prod`, where the app's stack reads its settings.
 - **For staging:** its identity, its DKIM and its return address don't change. The new DMARC record is for the sender domain that both share.
   It only asks for reports.
+- **With a domain of its own for production's mail,** set `family_production_sender` (the domain and its zone) in the same pull request. That choice
+  is the owner's and comes before this step: Amazon's approval, Apple's list of senders and what mail providers know of a sender hang on it.
+  Then 16 are added: production also makes the MX and SPF records of its return address, and staging's domain gets nothing. The zone has to be one
+  that this stack's Cloudflare token may write; a zone in another Cloudflare account needs a provider of its own first. Two more things by hand: the reports'
+  mailbox has to accept reports about the new domain (`<domain>._report._dmarc.<the mailbox's domain>`, TXT `v=DMARC1`), and the new sender is
+  registered with Apple, or people who hide their address there get no mail.
 - **It works when** the checks in "Family production sign-in email" pass: DKIM verified, both suppression reasons set, the two alarms on step
   1's topic.
 - **Only the owner:** the yes.

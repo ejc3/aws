@@ -379,6 +379,20 @@ class EmailTests(unittest.TestCase):
         self.assertIn("zone_id         = var.dolphin_zone_id", sender)
         self.assertRegex(sender, r'from_local_part = "[a-z0-9.+-]+"')
 
+    def test_production_shares_that_sender_until_a_domain_of_its_own_is_chosen(self):
+        mail = (ROOT / "family-production-email.tf").read_text()
+        self.assertRegex(block('variable "family_production_sender"', mail), r"\n  default\s+= null\n")
+        sender = block("family_production_sender = {", mail)
+        for field in ("domain", "zone_id"):
+            self.assertRegex(sender, rf"{field}\s+= try\(var\.family_production_sender\.{field}, local\.family_email_sender\.{field}\)")
+        # Staging owns the return address's records of the shared domain, and nobody those of another one.
+        self.assertRegex(sender, r"manage_mail_from_dns\s+= var\.family_production_sender != null")
+        # The identity and its DMARC record are of the same domain.
+        self.assertIn("merge(local.family_production_sender, {", block('module "family_prod_account"', PRODUCTION))
+        module = block('module "family_production_email"', mail)
+        self.assertRegex(module, r"sender_domain\s+= local\.family_production_sender\.domain")
+        self.assertRegex(module, r"zone_id\s+= local\.family_production_sender\.zone_id")
+
 
 
 class ProductionIngressTests(unittest.TestCase):
