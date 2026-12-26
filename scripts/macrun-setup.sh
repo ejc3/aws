@@ -126,7 +126,8 @@ PLIST
 
   # Pass the non-secret installer payload directly to root's shell without writing any
   # runner-writable temp script (eliminates local-to-root TOCTOU from concurrent CI jobs).
-  root_installer=$(cat <<INSTALLER
+  # Uses read -d '' instead of $(cat ...) so macOS Bash 3.2 does not misparse nested parens.
+  IFS= read -r -d '' root_installer <<INSTALLER || true
 exec </dev/null
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -139,7 +140,8 @@ check_root_dir() {
   uid=\$(stat -f '%u' "\$dir")
   mode=\$(stat -f '%Lp' "\$dir")
   [ "\$uid" = "0" ] || { echo "refusing non-root directory \$dir (uid=\$uid)" >&2; exit 1; }
-  case "\$mode" in *2|*3|*6|*7|?2?|?3?|?6?|?7?) echo "refusing group/world-writable directory \$dir (mode=\$mode)" >&2; exit 1 ;; esac
+  [[ \$mode =~ ^[0-7]{3,4}\$ ]] || { echo "unexpected mode \$mode on \$dir" >&2; exit 1; }
+  [ \$(( (8#\$mode) & 022 )) -eq 0 ] || { echo "refusing group/world-writable directory \$dir (mode=\$mode)" >&2; exit 1; }
 }
 
 check_root_dir /usr/local
@@ -175,7 +177,6 @@ done
 /bin/launchctl bootstrap system /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist
 /bin/launchctl print system/com.dolphinlabs.fseventsd-guard | grep -E "state =|last exit code|run interval|program ="
 INSTALLER
-)
 
   if [ "${MACRUN_SUDO_STDIN:-0}" = "1" ]; then
     # sudo -k forces -S to consume the password line from stdin; exec </dev/null closes stdin inside root's shell;
