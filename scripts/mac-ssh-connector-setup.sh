@@ -38,6 +38,8 @@
 set -euo pipefail
 
 REGION=${AWS_REGION:-us-west-1}
+# Active fcvm-metal-arm runs in Ohio (us-east-2, ohio-dev.tf), while nextjs-ct and Secrets Manager remain in REGION (us-west-1).
+FCVM_REGION=${FCVM_REGION:-us-east-2}
 # fcvm-metal-arm's address is not kept in this repository: FCVM_HOST, else the HostName of the user's `fcvm-arm` ssh
 # alias (ssh -G prints the alias itself for a name with no entry, which is not an address), else an error.
 fcvm_host() {
@@ -56,7 +58,7 @@ CFD_VERSION=2026.9.3
 CFD_SHA256_DARWIN_ARM64_TGZ=587c2cfb1c230fe36c7fa7727da78be459dae028cabe8c001291999350f07095
 CFD_SHA256_DARWIN_ARM64_BIN=5472c1a01c84bc31b3021056a73b4e5774ddddefc572124ea8fdf6c340639f32
 
-usage() { echo "usage: mac-ssh-connector-setup.sh ALIAS [--bootstrap-port PORT | --lan SSH_DEST]   (ALIAS: mac, air, colton-mac, colin-mac, mini)" >&2; exit 2; }
+usage() { echo "usage: mac-ssh-connector-setup.sh ALIAS [--bootstrap-port PORT | --lan SSH_DEST]   (ALIAS: mac, air, colton-mac, colin-mac, mini, macrun-06, macrun-17)" >&2; exit 2; }
 ALIAS=${1:-}
 shift || true
 BOOTSTRAP_PORT=""
@@ -112,6 +114,15 @@ case "$ALIAS" in
     TOKEN_FILE=.cloudflared/mini-ssh.token
     LOG_FILE=Library/Logs/mini-ssh-cloudflared.log
     ;;
+  # The leased MacRun Macs (macrun-ssh.tf). The first run goes through a Tailscale-capable host (e.g. from the MacBook on
+  # the tailnet with --lan runner@<Tailscale IP>, or from a jumpbox via a ProxyJump SSH alias in ~/.ssh/config).
+  macrun-06 | macrun-17)
+    TUNNEL_SECRET=$ALIAS-ssh-tunnel-token
+    CLIENTS="fcvm:ubuntu nextjs:ejc3"
+    LABEL=com.ccgames.$ALIAS-ssh.cloudflared
+    TOKEN_FILE=.cloudflared/$ALIAS-ssh.token
+    LOG_FILE=Library/Logs/$ALIAS-ssh-cloudflared.log
+    ;;
   # The Tart VMs on the mini (mac-vms.tf), set up INSIDE the guest through `tart exec` on the host, so --lan names the
   # host. The guest's admin has passwordless sudo (the Cirrus Labs image), so step 2 needs nobody at the VM. One tunnel
   # per VM serves both its routes (Screen Sharing and SSH).
@@ -145,12 +156,12 @@ if [ -n "${VM:-}" ]; then
   # Inside the VM, as its admin: the host runs `tart exec -i` (stdin attached), the guest's bash does the eval.
   on_mac() {
     local cmd="eval $*"
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$LAN" "\$HOME/.local/bin/tart exec -i $VM /bin/bash -c $(printf '%q' "$cmd")"
+    ssh -o BatchMode=yes -o ConnectTimeout=10 -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes "$LAN" "\$HOME/.local/bin/tart exec -i $VM /bin/bash -c $(printf '%q' "$cmd")"
   }
 elif [ -n "$LAN" ]; then
-  on_mac() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$LAN" "eval $*"; }
+  on_mac() { ssh -o BatchMode=yes -o ConnectTimeout=10 -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes "$LAN" "eval $*"; }
 else
-  on_mac() { on_fcvm "ssh -o BatchMode=yes -o ConnectTimeout=10 $MAC_SSH $*"; }
+  on_mac() { on_fcvm "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes $MAC_SSH $*"; }
 fi
 
 # A client's public key as exactly `ssh-ed25519 <blob>`, or nothing. The text comes from another box, so it is refused
@@ -168,20 +179,20 @@ clean_key() {
 # never stand in for another's. Run Command, not ssh, so this works wherever the operator has an admin AWS session (the
 # jumpbox, or a Mac signed in to Identity Center whose only key to fcvm-arm is a security key that wants a touch).
 box_key() {
-  local instance=$1 user=$2 cmd_id
+  local region=$1 instance=$2 user=$3 cmd_id
   [[ $user =~ ^[a-z][a-z0-9]*$ ]] || return 1
-  cmd_id=$(aws ssm send-command --region "$REGION" --instance-ids "$instance" --document-name AWS-RunShellScript \
+  cmd_id=$(aws ssm send-command --region "$region" --instance-ids "$instance" --document-name AWS-RunShellScript \
     --parameters "$(python3 -c 'import json,sys; print(json.dumps({"commands": [sys.argv[1]]}))' "cat /home/$user/.ssh/to-$ALIAS.pub")" \
     --query Command.CommandId --output text)
-  aws ssm wait command-executed --region "$REGION" --command-id "$cmd_id" --instance-id "$instance" >/dev/null 2>&1 || true
-  aws ssm get-command-invocation --region "$REGION" --command-id "$cmd_id" --instance-id "$instance" \
+  aws ssm wait command-executed --region "$region" --command-id "$cmd_id" --instance-id "$instance" >/dev/null 2>&1 || true
+  aws ssm get-command-invocation --region "$region" --command-id "$cmd_id" --instance-id "$instance" \
     --query StandardOutputContent --output text
 }
 
-# A running instance by one tag, or nothing.
+# A running instance by one tag in the given region, or nothing.
 running_instance() {
-  local id
-  id=$(aws ec2 describe-instances --region "$REGION" --filters "Name=tag:$1,Values=$2" Name=instance-state-name,Values=running \
+  local region=$1 tag=$2 val=$3 id
+  id=$(aws ec2 describe-instances --region "$region" --filters "Name=tag:$tag,Values=$val" Name=instance-state-name,Values=running \
     --query 'Reservations[0].Instances[0].InstanceId' --output text)
   [ -n "$id" ] && [ "$id" != None ] && printf '%s' "$id"
 }
@@ -225,16 +236,16 @@ for client in $CLIENTS; do
   case "$box" in
     fcvm)
       [ "$user" = ubuntu ] || { echo "only ubuntu on fcvm-arm" >&2; exit 1; }
-      [ -n "$FCVM_ID" ] || FCVM_ID=$(running_instance Name fcvm-metal-arm) || { echo "fcvm-metal-arm is not running" >&2; exit 1; }
-      key=$(clean_key "$(box_key "$FCVM_ID" ubuntu || true)") ||
+      [ -n "$FCVM_ID" ] || FCVM_ID=$(running_instance "$FCVM_REGION" Name fcvm-metal-arm) || { echo "fcvm-metal-arm is not running in $FCVM_REGION" >&2; exit 1; }
+      key=$(clean_key "$(box_key "$FCVM_REGION" "$FCVM_ID" ubuntu || true)") ||
         { echo "fcvm-arm ubuntu has no single valid ~/.ssh/to-$ALIAS.pub (mac-ssh-client.tf makes it)" >&2; exit 1; }
       KEYS+="$key fcvm-arm ubuntu -> $ALIAS"$'\n'
       ;;
     nextjs)
       # The containerized box (nextjs-ct.tf), found by its Box tag, which it keeps through the cutover (its Name
       # becomes nextjs-dev then). Each account's container home is the host's /home/<account>.
-      [ -n "$NEXTJS_ID" ] || NEXTJS_ID=$(running_instance Box nextjs-ct) || { echo "the nextjs-ct box is not running" >&2; exit 1; }
-      key=$(clean_key "$(box_key "$NEXTJS_ID" "$user" || true)") ||
+      [ -n "$NEXTJS_ID" ] || NEXTJS_ID=$(running_instance "$REGION" Box nextjs-ct) || { echo "the nextjs-ct box is not running in $REGION" >&2; exit 1; }
+      key=$(clean_key "$(box_key "$REGION" "$NEXTJS_ID" "$user" || true)") ||
         { echo "nextjs-ct $user has no single valid ~/.ssh/to-$ALIAS.pub (the container's provision makes it at setup)" >&2; exit 1; }
       KEYS+="$key nextjs $user -> $ALIAS"$'\n'
       ;;

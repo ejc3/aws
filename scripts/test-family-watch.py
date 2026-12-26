@@ -122,7 +122,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(text.split("\n\n")[0], "The owner's jumpbox TOOK OFF the rule that nobody can delete or switch off the encryption keys, "
                                                 "from Family's production account, Monday 28 December at 12:05 Pacific time.")
         self.assertIn("NOBODY ANNOUNCED THIS", text)
-        self.assertEqual(subject, "Family: a protection changed. Nobody announced this")
+        self.assertEqual(subject, "Family production: a rule was taken off, and nobody announced it")
         self.assertIn("DetachPolicy family-prod-key-broker-key-guard, event example-event", text)
         self.assertEqual(aws.sent[0]["TopicArn"], "arn:example:topic")
 
@@ -134,7 +134,7 @@ class Watch(unittest.TestCase):
 
     def test_what_somebody_announced_is_expected_and_says_what(self):
         subject, text = self.told("2026-12-28T20:00:00Z", "2026-12-28T20:30:00Z")
-        self.assertEqual(subject, "Family: a protection changed, as expected")
+        self.assertEqual(subject, "Family production: a rule was put on. Announced: the new key guard, #1")
         self.assertIn("Expected: the new key guard, #1", text)
         self.assertNotIn("NOBODY", text)
         for start, end, what in (("2026-12-28T19:00:00Z", "2026-12-28T20:04:59Z", "over by then"), ("2026-12-28T20:05:01Z", "2026-12-28T20:30:00Z", "from later on"),
@@ -160,7 +160,7 @@ class Watch(unittest.TestCase):
         for case in cases:
             with self.subTest(case=case):
                 subject, text = self.told(*window, **case)
-                self.assertIn("Nobody announced this", subject)
+                self.assertIn(", and not as announced", subject)
                 self.assertNotIn("Expected", text)
                 self.assertIn("Something else was announced for that time: the new key guard, #1", text)
 
@@ -213,7 +213,7 @@ class Watch(unittest.TestCase):
         stranger = {"type": "AssumedRole", "sessionContext": {"sessionIssuer": {"userName": "example-dev"}}}
         watch.handler(event("DetachPolicy", {"policyId": "p-keys", "targetId": "222222222222"}, stranger, errorCode="AccessDenied"), make=aws)
         subject, text = said(aws)
-        self.assertEqual(subject, "Family: a try to change a protection. Nobody announced this")
+        self.assertEqual(subject, "Family production: a refused try to take a rule off, and nobody announced it")
         self.assertTrue(text.startswith('Somebody using "example-dev" tried to take off the rule that nobody can delete'), text)
         self.assertIn("and AWS refused it.", text)
         for name, asked, words in (("CloseAccount", {"accountId": "222222222222"}, "tried to close Family's production account"),
@@ -230,7 +230,7 @@ class Watch(unittest.TestCase):
             for asked in (None, {}):
                 aws = Aws(POLICIES)
                 self.assertEqual(watch.handler(event(name, asked, errorCode="AccessDenied"), make=aws), "reported", name)
-                self.assertIn("a try to change a protection", said(aws)[0])
+                self.assertRegex(said(aws)[0], r"^Family: a refused try to \w+")
         aws = Aws(POLICIES)
         watch.handler(event("DetachPolicy", None, errorCode="AccessDenied"), make=aws)
         self.assertIn("from an account that AWS's record doesn't name", said(aws)[1])
@@ -247,7 +247,7 @@ class Watch(unittest.TestCase):
         self.assertIn("TOOK OFF the rule that nobody can delete or switch off the encryption keys, from Family's production account", said(aws)[1])
         self.assertIn("couldn't check whether this was announced", said(aws)[1])
         self.assertNotIn("NOBODY", said(aws)[1])
-        self.assertLessEqual(len(said(aws)[0]), 100)
+        self.assertLessEqual(len(said(aws)[0]), 99)
         aws = Aws(broken=("organizations",))
         watch.handler(event("DetachPolicy", {"policyId": "p-gone", "targetId": "222222222222"}), make=aws)
         self.assertIn("TOOK OFF a rule, from Family's production account", said(aws)[1])
@@ -280,6 +280,7 @@ class Watch(unittest.TestCase):
             finally:
                 NOW[0] = watch.when("2026-12-28T20:08:00Z")
             self.assertEqual("THIS MESSAGE IS LATE" in said(aws)[1], late, now)
+            self.assertEqual(said(aws)[0].startswith("LATE: Family"), late, now)
             self.assertIn("Monday 28 December", said(aws)[1])
 
     def test_what_has_no_words_is_reported_as_that(self):
@@ -366,11 +367,52 @@ class Watch(unittest.TestCase):
         self.assertEqual(watch.handler(self.ARRIVED, make=aws), "probe failed")
         self.assertEqual((len(aws.waiting["east"]), aws.metrics), (1, []))
 
-    def test_a_subject_sns_takes(self):
-        aws = Aws(POLICIES)
-        watch.handler(event("DetachPolicy", {"policyId": "p-keys", "targetId": "222222222222"}, errorCode="AccessDenied"), make=aws)
-        self.assertLessEqual(len(said(aws)[0]), 100)
-        self.assertTrue(said(aws)[0].isascii())
+    def test_every_subject_says_what_happened_whole_and_sns_takes_it(self):
+        names = re.findall(r'"(\w+)"', re.search(r"family_watch_organization_events = \[(.*?)\]", TF, re.S)[1])
+        self.assertEqual(set(names), set(watch.HEADLINES))
+        named = {"policyId": "p-keys", "targetId": "222222222222", "accountId": "222222222222"}
+        # late, and in the account with the longest name there is
+        longest = max(re.findall(r"^    (\w+)\s+= module\.family_\w*account$", TF, re.M), key=len)
+        was, watch.FAMILY, NOW[0] = watch.FAMILY, {"222222222222": longest}, watch.when("2027-01-05T08:00:00Z")
+        self.addCleanup(lambda: (setattr(watch, "FAMILY", was), NOW.__setitem__(0, watch.when("2026-12-28T20:08:00Z"))))
+        ends = (", and nobody announced it", ". Announced? Not known")
+        for name in names:
+            for error in ({}, {"errorCode": "AccessDenied"}, {"errorCode": "ExampleFailure"}):
+                for broken, asked in (((), named), (("ssm",), named), ((), None if error else named), (("ssm",), None if error else named)):
+                    aws = Aws(POLICIES, {"p-keys": ["222222222222"]}, broken=broken)
+                    who = {"type": "Root"} if error else JUMPBOX
+                    watch.handler(event(name, asked, who, **error), make=aws)
+                    subject = said(aws)[0]
+                    with self.subTest(subject):
+                        # SNS takes fewer than 100 characters of plain ASCII: nothing may be cut off
+                        self.assertTrue(subject.startswith("LATE: Family") and subject.endswith(ends) and len(subject) <= 99 and subject.isascii())
+
+    def test_the_subject_shows_what_was_announced_beside_what_was_done(self):
+        window = ("2026-12-28T20:00:00Z", "2026-12-28T20:30:00Z")
+        # somebody announced one thing and did another: both are there to compare
+        self.assertEqual(self.told(*window, name="DetachPolicy", what="put on the new key guard")[0],
+                         "Family production: a rule was taken off. Announced: put on the new key guard")
+        long = self.told(*window, what="caf\u00e9\n\tguard " + "x" * 190)[0]
+        self.assertTrue(long.startswith("Family production: a rule was put on. Announced: caf? guard xxx") and long.endswith("x..."), long)
+        self.assertEqual((len(long), long.isascii(), long.isprintable()), (99, True, True))
+        # SNS refuses a subject with a control character in it, and then nobody would hear of the change
+        self.assertEqual(self.told(*window, what="a \x1b[31mred\x00 key\x7f guard\u2028#1")[0],
+                         "Family production: a rule was put on. Announced: a [31mred key guard?#1")
+
+    def test_no_subject_says_which_account_where_aws_does_not(self):
+        for name, words in (("CloseAccount", "Family: a refused try to close an account (AWS doesn't say where), and nobody announced it"),
+                            ("DetachPolicy", "Family: a refused try to take a rule off (AWS doesn't say where), and nobody announced it")):
+            aws = Aws(POLICIES)
+            watch.handler(event(name, None, {"type": "Root"}, errorCode="AccessDenied"), make=aws)
+            self.assertEqual(said(aws)[0], words)
+
+    def test_a_rule_put_on_and_one_taken_off_can_be_told_apart_by_the_subject(self):
+        for name, target, words in (("AttachPolicy", "ou-ex-stag", "Family staging: a rule was put on, and nobody announced it"),
+                                    ("DetachPolicy", "111111111111", "Family staging: a rule was taken off, and nobody announced it"),
+                                    ("DetachPolicy", "r-ex", "Family: a rule was taken off every account, and nobody announced it")):
+            aws = Aws(POLICIES)
+            watch.handler(event(name, {"policyId": "p-keys", "targetId": target}), make=aws)
+            self.assertEqual(said(aws)[0], words)
 
     def test_every_rule_on_a_family_account_has_words(self):
         """Read from the files that make them, so that a new one can't be forgotten."""

@@ -223,7 +223,7 @@ class ProductionAccountTests(unittest.TestCase):
 
     def test_family_backup_only_uses_the_named_production_and_backup_accounts(self):
         source = (ROOT / "family-production-backup.tf").read_text()
-        for flag, value in (("family_backup_storage_enabled", "true"), ("family_backup_ledger_enabled", "false"), ("family_regional_rds_backup_enabled", "false")):
+        for flag, value in (("family_backup_storage_enabled", "true"), ("family_backup_ledger_enabled", "false"), ("family_regional_rds_backup_enabled", "true")):
             self.assertRegex(source, rf"\b{flag}\s*=\s*{value}\b")
         for account in ("prod", "backup"):
             provider = block(f'provider "aws" {{\n  alias  = "family_{account}_recovery"', source)

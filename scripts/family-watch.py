@@ -199,6 +199,41 @@ def applier(identity):
     return issuer in PEOPLE
 
 
+# The subject, which may be all that somebody reads on a phone: what happened, and the same after "a try to".
+HEADLINES = {
+    "AttachPolicy": ("a rule was put on", "put a rule on"),
+    "DetachPolicy": ("a rule was taken off", "take a rule off"),
+    "UpdatePolicy": ("a rule was rewritten", "rewrite a rule"),
+    "EnablePolicyType": ("a kind of rule was switched on", "switch on a kind of rule"),
+    "DisablePolicyType": ("a whole kind of rule was switched off", "switch off a whole kind of rule"),
+    "MoveAccount": ("an account was moved", "move an account"),
+    "RemoveAccountFromOrganization": ("an account was taken out", "take an account out"),
+    "CloseAccount": ("an account was closed", "close an account"),
+    "PutResourcePolicy": ("who may change the rules was changed", "change who may change the rules"),
+    "DeleteResourcePolicy": ("who may change the rules was changed", "change who may change the rules"),
+    "EnableOrganizationsRootSessions": ("root's powers were opened", "open root's powers"),
+    "EnableOrganizationsRootCredentialsManagement": ("root's powers were opened", "open root's powers"),
+}
+
+
+def plain(text):
+    """Somebody's words as SNS takes them in a subject: one line of printable ASCII. With anything else in it nothing would be sent."""
+    return " ".join(re.sub(r"[^ -~]+", " ", text.encode("ascii", "replace").decode()).split())
+
+
+def headline(detail, error, refused):
+    """What happened and to which of Family's accounts, if the record names one, for the subject."""
+    name, asked = detail.get("eventName"), detail.get("requestParameters") or {}
+    target = str(asked.get("targetId" if name in ("AttachPolicy", "DetachPolicy") else "accountId") or "")
+    where = f"Family {FAMILY[target]}" if target in FAMILY else "Family"
+    done, tried_to = HEADLINES.get(name, ("something was changed", "change something"))
+    about_one = name in ("AttachPolicy", "DetachPolicy", "MoveAccount", "RemoveAccountFromOrganization", "CloseAccount")
+    every = " every account" if target.startswith("r-") else " (AWS doesn't say where)" if about_one and not target else ""
+    if error:
+        return f"{where}: a {'refused' if refused else 'failed'} try to {tried_to}{every}"
+    return f"{where}: {done}{every}"
+
+
 def message(detail, org, ssm, now=None):
     done = change(detail, org)
     if not done:
@@ -212,20 +247,23 @@ def message(detail, org, ssm, now=None):
         said = f"{actor} tried to {tried(text)}, {clock(moment)}, and " + ("AWS refused it." if refused else "it didn't work.")
     else:
         said = f"{actor} {text}, {clock(moment)}."
-    if (now or datetime.datetime.now(UTC)) - moment > LATE:
+    late = (now or datetime.datetime.now(UTC)) - moment > LATE
+    if late:
         said = f"THIS MESSAGE IS LATE: it got stuck on the way. {said}"
-    thing = "a try to change a protection" if error else "a protection changed"
+    thing = ("LATE: " if late else "") + headline(detail, error, refused)
     try:
         plan, unread = announced(moment, ssm), False
     except Exception:  # noqa: BLE001 - say that, and not that nobody did
         plan, unread = None, True
     if unread:
-        subject = f"Family: {thing}. Announced or not: we couldn't check"
+        subject = f"{thing}. Announced? Not known"
         verdict = "We couldn't check whether this was announced. If you don't know why it happened, have it looked into now."
     elif plan and applier(detail.get("userIdentity")) and not error and detail["eventName"] not in NEVER_EXPECTED:
-        subject, verdict = f"Family: {thing}, as expected", f"Expected: {plan}"
+        # What was announced beside what was done, since nothing here compares the two: that is for whoever reads it.
+        subject, verdict = f"{thing}. Announced: {plain(plan)}", f"Expected: {plan}"
+        subject = subject if len(subject) <= 99 else subject[:96] + "..."
     else:
-        subject = f"Family: {thing}. Nobody announced this"
+        subject = f"{thing}, and " + ("not as announced" if plan else "nobody announced it")
         verdict = "NOBODY ANNOUNCED THIS. If you don't know why it happened, have it looked into now."
         if plan:
             verdict += f" Something else was announced for that time: {plan}"
@@ -254,7 +292,7 @@ def report(event, make):
                f"For whoever looks into it: {detail.get('eventName')}, event {detail.get('eventID') or event.get('id')}.")
     if not out:
         return "not reported"
-    make("sns").publish(TopicArn=TOPIC, Subject=out[0][:100], Message=out[1])
+    make("sns").publish(TopicArn=TOPIC, Subject=out[0][:99], Message=out[1])
     print(json.dumps({"reported": detail.get("eventName"), "event": detail.get("eventID")}))
     return "reported"
 

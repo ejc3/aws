@@ -3,7 +3,7 @@ locals {
   family_backup_dumps_expected       = false # the alarm for a night without a copy: on in the same step as dolphin-labs' schedule
   family_backup_ledger_enabled       = false
   family_erasure_ledger_name         = "family-backup-erasure"
-  family_regional_rds_backup_enabled = false
+  family_regional_rds_backup_enabled = true
 }
 
 provider "aws" {

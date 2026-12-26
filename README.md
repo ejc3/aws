@@ -1058,18 +1058,19 @@ unhealthy, as long as the service still wants one task. `promote_previous` never
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)
-and [support](https://family.dolphin-labs.dev/support/). The dedicated
-`family-public-pages` Worker serves these documents with their styles inline.
+and [support](https://family.dolphin-labs.dev/support/). The [about page](https://family.dolphin-labs.dev/about/)
+says what Family is and who sends its mail. The dedicated `family-public-pages` Worker serves these documents with
+their styles inline.
 Family's staging Worker and its API keep their existing Access policy.
 
 To update the published text, run `pnpm run export:public` in the Family web
-package in `dolphin-labs-hq/dolphin-labs` and review its two
+package in `dolphin-labs-hq/dolphin-labs` and review its three
 `apps/family/web/legal-release/*.html` files there. Update the source commit and
-both SHA-256 digests in `family-stage-public.tf`. Terraform verifies each private
-file before publishing. The Worker serves both documents from its own deployment.
+the three SHA-256 digests in `family-stage-public.tf`. Terraform verifies each private
+file before publishing. The Worker serves the documents from its own deployment.
 For the first release, target `cloudflare_workers_custom_domain.family_stage_public`
-first and verify both documents with the staging Access service token. Apply the
-public path application after the authenticated responses match the two digests.
+first and verify the documents with the staging Access service token. Apply the
+public path application after the authenticated responses match the digests.
 
 ### Family's practice trial
 
@@ -2250,8 +2251,12 @@ two runs: without the `production` block, which makes only the secrets' containe
 
 - **It takes** the settings of steps 3 and 8 from `/infra/family-prod` (of step 8 the names of both secrets, `tunnel_secret_name` and `sync_tunnel_secret_name`), step 7's key (`terraform output family_prod_database_key`), and the digests of the images that staging proved.
   `family-prod.tfvars.example` lists them all.
-- **Only the owner:** the yes, the Sign in with Apple key (W3), the token key and its offline copy (W4), and the most that the database's
-  storage may grow to.
+- **Between the two runs,** announced, on the primary jumpbox: `node scripts/family-prod-keys.mjs note` and `node scripts/family-prod-keys.mjs token`.
+  Each makes one of the two keys that the API signs with, once, in the container that the first run made, and shows neither. The first
+  prints a public half, which goes to production's key service as `FAMILY_NOTE_KEYS`.
+- **Only the owner:** the yes, and the most that the database's storage may grow to. No key of his is needed for the first start: people sign in at
+  the key service, so Sign in with Apple's key (W3) isn't, and the script makes the token key (W4). A copy of it for him can come later; if
+  it's lost, nobody's data is.
 - **It works when** the follow-up plan is empty, the service wants no task, and the database is in two zones with step 7's key.
 - **Its alarms** come with dolphin-labs-hq/dolphin-labs#8877 and send to step 1's topic.
 - **Cost:** about $71.60, though nothing runs: nearly all of it is the database.
@@ -2509,8 +2514,8 @@ sent to an agent or written in a message.
 | 1, 2 | say that the test message arrived, by mail and on Telegram | 1 minute each |
 | 4 | read and approve the request to Amazon, and name the contact address | 10 minutes |
 | 4 | answer Amazon, if it asks | 10 minutes, within days |
-| 9 | make the Sign in with Apple key in Apple's developer account, and put it into production's secret on a jumpbox (PRODUCTION.md, section 5) | 15 minutes |
-| 9 | make the key that signs people's sessions, put it into production's secret on a jumpbox, and keep a copy in the password manager | 15 minutes |
+| later | make the Sign in with Apple key in Apple's developer account, for the key service, before anybody may sign in with Apple there | 15 minutes |
+| later | keep a copy of the token key in the password manager, if he still wants one. The script of step 9 makes the key | 5 minutes |
 | 9 | say how large the database's storage may grow at most | 2 minutes |
 | 11 | confirm the address of production's identity service | 1 minute |
 | before 14 | start the restore drill and sign its result (W6) | 30 minutes, with 8 days between its two halves |
@@ -3077,7 +3082,7 @@ benchmark. There is no credential copy or per-run jumpbox apply.
 
 Only one worker fits its fixed network interface. Bootstrap checks `/dev/kvm`
 and prepares disposable instance storage under `/mnt/nvme`. The worker bids up
-to $1.50/hour for Spot. If capacity is unavailable at that price, `up` fails
+to $2.50/hour for Spot. If capacity is unavailable at that price, `up` fails
 without starting an on-demand instance. Use `scripts/benchmark-worker.sh ssh
 'command'` to prepare and run from the worker. Copy results out before
 `scripts/benchmark-worker.sh down <instance-id>`; the worker's disk and temporary
@@ -3673,6 +3678,19 @@ owner's only: fcvm-arm `ubuntu` (`air-ssh-access-fcvm`) and the owner's containe
 to every member's by the owner's one pattern). Bring-up is Colin's steps 1 to 7 with `air` for `colin-mac` and the port
 from `ports claim air`; step 7 installs `scripts/mac/air-AGENTS.md`, the owner's laptop instructions (builds go to the
 mini; no scratch drive and no attached phone, unlike `mac`).
+
+### SSH to the leased MacRun Macs: `ssh macrun-06`, `ssh macrun-17`
+
+The two rented CI Macs (`macrun-unit-06`, `macrun-unit-17`; `GITHUB-RUNNERS.md`), built like the Air's above (owner,
+2026-12-26): Cloudflare Access in front of each one's Remote Login at `macrun-NN-ssh.cc-games.dev` (`macrun-ssh.tf`), a
+connector LaunchAgent on the Mac, and the `mac-ssh-client.tf` installer with alias `macrun-NN` (user `runner`). Clients,
+each with its own token, are the owner's only: fcvm-arm `ubuntu` and the owner's container.
+
+Bring-up, per Mac: read its host key on the Mac (`/etc/ssh/ssh_host_ed25519_key.pub`) into `local.mac_ssh_macs`, apply
+from a jumpbox, then run `scripts/mac-ssh-connector-setup.sh macrun-NN --lan <tailscale-ssh-alias-or-dest>` from either
+a Mac on the owner's tailnet (with an admin AWS session) or a jumpbox using a `ProxyJump` SSH alias in `~/.ssh/config`
+(the jumpbox itself does not run Tailscale). They are CI runners first: look, and clean up what a finished job left, but
+nothing heavy while a job runs.
 
 ### SSH to Colin's PC, and its screen: `ssh colin-pc`, Windows-MCP
 
@@ -5517,6 +5535,12 @@ switch-over in a fixed order so the loops never run in both places:
    id of the account whose drives it reads, as JSON `DRIVES_DB_URL`, `DRIVES_DB_TOKEN`, `DRIVES_OWNER_ID`, from stdin.
    The box's role can put it and cannot read it back. Invoke `{"mode": "signals"}` once by hand and read
    `journal/signals/` (counts only), then set `dolphin_maps_signals_enabled = true` and apply.
+5. **The trivia pass** (`dolphin-maps-loop-trivia`, daily 03:30, `dolphin-maps-trivia.tf`), on its own switch: after the
+   apply, on a jumpbox add `TRIVIA_QUEUE_TOKEN` to `dolphin-maps/trivia`: production's value from
+   `workers-prod/dolphin-maps`, merged into the JSON Terraform seeded (keep the four `R2_` keys), from stdin or a 0600
+   file, never on a command line. Add `dolphin-maps-loop-trivia` to `LOOP_LAMBDA_FUNCTIONS`, run `deploy-loop.yml`,
+   invoke `{"mode": "trivia"}` once by hand and read `journal/trivia/`, then set `dolphin_maps_trivia_enabled = true`
+   and apply.
 
 Every setup script also gives an account that has no user-level agent instructions a
 starting file (`user-agents.tf`): `~/.codex/AGENTS.md`, which Codex reads, with

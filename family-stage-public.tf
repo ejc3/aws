@@ -1,15 +1,17 @@
-# This custom domain serves two standalone HTML documents for App Store Connect.
+# This custom domain serves three standalone HTML documents: privacy and support for App Store Connect, and the
+# about page, which says what Family is and who sends its mail.
 # Cloudflare Access public destination paths also match descendants. The dedicated
 # Worker tests the hostname and exact path before selecting a document. It has
 # neither a binding to the Family application nor an upstream origin.
 locals {
   family_stage_public_hostname = "family.dolphin-labs.dev"
   # Generated in the private Family app by its export:public command. The two
-  # digests are checked before Terraform includes either document in the Worker.
-  family_stage_public_commit = "67dc399d2c702059e77dc41dbcc31ba292a3950f"
+  # digests are checked before Terraform includes any document in the Worker.
+  family_stage_public_commit = "7474f465cb7f7f1fa2e2cc3c68964461237f51e2"
   family_stage_public_digests = {
-    privacy = "c520303be4dd6d7736a10469dca0c2be17e0165b50871200bb78b1f550ea04ba"
-    support = "61d2dbe53b8f756f03fc0bb477f30d82c1ec36c6104af3b880c2367f48f7106a"
+    about   = "412db278a7bfe937ac8fbe56243a156fd6707a512155bfed045efc2e2c0a81d4"
+    privacy = "d92fa98f8a253e394da0a58d3738df200ba30290f7deb6d14a52e52b4a7e8569"
+    support = "5657f516cc8433f4f71c48196f6036cc5fb51b2e119d1efa7b356c1e6f976a82"
   }
   family_stage_public_html = {
     for name, page in data.github_repository_file.family_public_page : "/${name}/" => page.content
@@ -48,7 +50,7 @@ resource "cloudflare_zero_trust_access_application" "family_stage_public_pages" 
   domain     = "${local.family_stage_public_hostname}/privacy"
 
   # Without the trailing slash, so /privacy reaches the Worker too (which redirects it to /privacy/) instead of the
-  # host's login. Access matches the path and what is under it; the Worker serves only the two exact documents.
+  # host's login. Access matches the path and what is under it; the Worker serves only the exact documents.
   destinations = [
     for name in keys(local.family_stage_public_digests) : { type = "public", uri = "${local.family_stage_public_hostname}/${name}" }
   ]
@@ -123,8 +125,9 @@ resource "cloudflare_workers_custom_domain" "family_stage_public" {
 }
 
 output "family_public_urls" {
-  description = "Family's public pages for App Store Connect (privacy policy URL, support URL)"
+  description = "Family's public pages: about, and the privacy policy and support URLs for App Store Connect"
   value = {
+    about   = "https://${local.family_stage_public_hostname}/about/"
     privacy = "https://${local.family_stage_public_hostname}/privacy/"
     support = "https://${local.family_stage_public_hostname}/support/"
   }

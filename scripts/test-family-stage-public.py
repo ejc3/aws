@@ -28,11 +28,11 @@ def policies(app):
 
 
 class FamilyPublicPagesTests(unittest.TestCase):
-    def test_only_the_two_page_paths_get_public_destinations(self):
+    def test_only_the_three_page_paths_get_public_destinations(self):
         self.assertIn('family_stage_public_hostname = "family.dolphin-labs.dev"', code(TF))
         pins = code(TF).split("family_stage_public_digests = {", 1)[1].split("\n  }", 1)[0]
-        self.assertEqual([line.strip().split(" = ")[0] for line in pins.strip().splitlines()], ["privacy", "support"])
-        self.assertEqual(len(re.findall(r'"[0-9a-f]{64}"', pins)), 2)
+        self.assertEqual([line.split("=")[0].strip() for line in pins.strip().splitlines()], ["about", "privacy", "support"])
+        self.assertEqual(len(re.findall(r'"[0-9a-f]{64}"', pins)), 3)
         self.assertRegex(TF, r'family_stage_public_commit\s*= "[0-9a-f]{40}"')
         self.assertIn('for name, page in data.github_repository_file.family_public_page : "/${name}/" => page.content', TF)
         self.assertIn("provider   = github.dolphin_labs_ci", TF)
