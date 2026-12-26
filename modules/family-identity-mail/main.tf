@@ -43,6 +43,16 @@ variable "configuration_set_arn" {
   }
 }
 
+variable "recipient_identity_arns" {
+  type        = list(string)
+  default     = []
+  description = "In Amazon's sandbox SES also asks for the right on the verified identity of whom it mails. Mail comes from the sender's address all the same."
+  validation {
+    condition     = alltrue([for arn in var.recipient_identity_arns : can(regex("^${split("identity/", var.sender.identity_arn)[0]}identity/[a-z0-9.-]+$", arn))])
+    error_message = "Each must be one SES domain identity beside the sender's own, without a wildcard."
+  }
+}
+
 variable "federation" {
   type = object({
     oidc_provider_arn = string
@@ -90,7 +100,7 @@ locals {
         Sid       = "SendFromTheOneAddress"
         Effect    = "Allow"
         Action    = "ses:SendEmail"
-        Resource  = compact([var.sender.identity_arn, var.configuration_set_arn])
+        Resource  = concat(compact([var.sender.identity_arn, var.configuration_set_arn]), var.recipient_identity_arns)
         Condition = { StringEquals = { "ses:FromAddress" = var.sender.from } }
       },
       {

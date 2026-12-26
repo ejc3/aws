@@ -62,6 +62,11 @@ resource "aws_instance" "jumpbox_2" {
   ami           = "ami-00000000000000000"
   instance_type = "t4g.nano"
 }
+resource "aws_sesv2_email_identity" "family_production_test_inbox_recipient" {
+  count          = 1
+  provider       = aws.family_prod
+  email_identity = "family-smoke.example.com"
+}
 module "family_production_email" {
   count  = 1
   source = "./stand-ins/email"
