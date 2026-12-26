@@ -621,8 +621,8 @@ the Email Routing activity log says whether the message reached the Worker.
 ### Family production's test inbox
 
 For the trial in production before the first household (dolphin-labs-hq/dolphin-labs#10527): our own made-up people get real mailed
-codes there, and our agents have to read them. `family-production-test-inbox.tf`, off until `family_production_test_inbox_enabled`;
-off, nothing of it exists. A second Worker of the same file as staging's inbox, with a store, a hostname and a pass of its own. It keeps
+codes there, and our agents have to read them. `family-production-test-inbox.tf`, on for the trial (`family_production_test_inbox_enabled`).
+It goes off again after it, and then nothing of it exists. A second Worker of the same file as staging's inbox, with a store, a hostname and a pass of its own. It keeps
 only the code, for ten minutes, and gives it once.
 
 **Before the first apply:** production's mail sender is applied (`family_production_email_enabled`). And by hand, as for staging's inbox
