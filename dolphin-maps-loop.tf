@@ -1,4 +1,4 @@
-# dolphin-maps' scheduled loops, run in AWS: five Lambdas from one bundle on their EventBridge schedules, a journal of every pass
+# dolphin-maps' scheduled loops, run in AWS: Lambdas from one bundle on their EventBridge schedules, a journal of every pass
 # in S3, and a GitHub App for its commits. It replaces the GitHub Actions loops in dolphin-labs-hq/dolphin-maps
 # (scrape-live.yml, scrape-weekly.yml, refresh-games.yml and the dev box's crontab trigger), which stand down when that repository's
 # variable LOOPS_RUN_IN_AWS is true.
@@ -27,6 +27,9 @@
 #                                 browser. Its credential is dolphin-maps/drives-read, named by DRIVES_SECRET_ID. Its own
 #                                 switch, dolphin_maps_signals_enabled: it has no GitHub Actions copy to cut over from.
 #                                 4096 MB: the Bay Area's graph is about 2 GB of the run.
+#   dolphin-maps-loop-trivia      daily 03:30 America/Los_Angeles: {"mode": "trivia"}, the downloaded squares' trivia,
+#                                 written to the tiles bucket. No browser, no commit. Its own role, secret and switch
+#                                 (dolphin-maps-trivia.tf).
 #   dolphin-maps-loop-pems        every 5 minutes, all day: {"mode": "pems"}, Caltrans PeMS's real-time feed of District 4
 #                                 (dolphin-maps #2295: the Clearinghouse's archive is down for its upgrade, and the feed
 #                                 lists only the last half hour). Each 5-minute and 30-second snapshot not yet kept and
@@ -85,12 +88,13 @@
 #
 # Who reaches what:
 #   the functions              journal/ (write); the secrets above (read); their own logs; pems-feed/ (write, list)
+#   the trivia function        its own role: journal/trivia/ (write), dolphin-maps/trivia (read), its own logs
 #   deploy-loop.yml (main)     code/ (write); UpdateFunctionCode, GetFunction and GetFunctionConfiguration on these three
 #                              functions only (no UpdateFunctionConfiguration: the handler is Terraform's)
 #
 # A new function changes the output's LOOP_LAMBDA_FUNCTIONS: set dolphin-maps' repository variable of that name to it
 # after the apply, so deploy-loop.yml ships the bundle to the new function too (the signals function: add
-# dolphin-maps-loop-signals; the PeMS feed's: dolphin-maps-loop-pems).
+# dolphin-maps-loop-signals; the PeMS feed's: dolphin-maps-loop-pems; the trivia pass's: dolphin-maps-loop-trivia).
 #   dev-server-role            journal/ (read, list): replays on the metal boxes; pems-feed/ (read, list): the profile
 #                              rebuilt there (fetch-pems.ts --feed); dolphin-maps/pems (read, put)
 
@@ -132,6 +136,8 @@ locals {
     # Two listings, a HEAD and about a dozen files of 30-190 KB, half a second apart: well under a minute (the dev box's
     # runs take 10-20 s); the first pass after a gap fetches the whole half hour listed, about 70 files.
     pems = { schedule = "cron(*/5 * * * ? *)", timeout = 240, memory = 512 }
+    # At most five squares a pass, stopping 90 s before the limit; a slow map server makes it one or two. A quiet hour.
+    trivia = { schedule = "cron(30 3 * * ? *)", timeout = 900, memory = 1024 }
   }
   # The week and weekend passes: the sweep function, another event. Names are the schedules' suffixes. Week passes
   # are 20 minutes apart from Saturday 20:00 (a pass is a few minutes, 15 at the most); `SAT#1` is the month's first
@@ -498,8 +504,9 @@ resource "aws_lambda_function" "dolphin_maps_loop" {
     games   = "dolphin-maps games loop: each arena's home games for the next 30 days from Ball Don't Lie, committed to the repository, journal to S3"
     signals = "dolphin-maps signals loop: the light card's measured timing from the owner's recorded drives (read-only), committed to the repository as per-intersection aggregates, journal to S3"
     pems    = "dolphin-maps PeMS feed collector: each new snapshot of Caltrans PeMS's District 4 real-time feed, gzipped into pems-feed/ in S3, never replaced"
+    trivia  = "dolphin-maps trivia loop: the downloaded squares' cities, landmarks and name stories, written to the tiles bucket, journal to S3"
   }[each.key]
-  role = aws_iam_role.dolphin_maps_loop.arn
+  role = each.key == "trivia" ? aws_iam_role.dolphin_maps_trivia.arn : aws_iam_role.dolphin_maps_loop.arn
   # The bundle deploy-loop.yml uploads exports index.handler too, so the handler never changes and the deploy
   # role needs no UpdateFunctionConfiguration (which IAM cannot narrow to the handler).
   handler       = "index.handler"
@@ -518,7 +525,8 @@ resource "aws_lambda_function" "dolphin_maps_loop" {
   }
 
   environment {
-    variables = {
+    # The trivia pass is told its own secret and the journal, and nothing of the other loops'.
+    variables = merge({ for name, value in {
       BROWSERBASE_SECRET_ID = aws_secretsmanager_secret.browserbase.name
       DEEPSEEK_SECRET_ID    = aws_secretsmanager_secret.search_fetch_api_key["deepseek"].name
       EXA_SECRET_ID         = aws_secretsmanager_secret.search_fetch_api_key["exa"].name
@@ -532,7 +540,8 @@ resource "aws_lambda_function" "dolphin_maps_loop" {
       LOOP_JOURNAL_BUCKET   = aws_s3_bucket.dolphin_maps_loop.bucket
       LOOP_JOURNAL_PREFIX   = "journal/"
       PEMS_FEED_PREFIX      = "pems-feed/"
-    }
+      } : name => value if each.key != "trivia" || contains(["LOOP_JOURNAL_BUCKET", "LOOP_JOURNAL_PREFIX"], name) },
+    { for name, value in { TRIVIA_SECRET_ID = aws_secretsmanager_secret.dolphin_maps_trivia.name } : name => value if each.key == "trivia" })
   }
 
   tags = { Name = "${local.dolphin_maps_loop_name}-${each.key}", Project = "dolphin-maps" }
@@ -579,13 +588,13 @@ resource "aws_iam_role_policy" "dolphin_maps_loop_scheduler" {
   })
 }
 
-# In Los Angeles time, as the routes' arrive-by times are: no daylight-saving arithmetic anywhere. The signals and pems
-# passes have their own switches; the others share the cut-over's.
+# In Los Angeles time, as the routes' arrive-by times are: no daylight-saving arithmetic anywhere. The signals, pems and
+# trivia passes have their own switches; the others share the cut-over's.
 resource "aws_scheduler_schedule" "dolphin_maps_loop" {
   for_each   = local.dolphin_maps_loop_modes
   name       = "${local.dolphin_maps_loop_name}-${each.key}"
   group_name = "default"
-  state      = (each.key == "signals" ? var.dolphin_maps_signals_enabled : each.key == "pems" ? var.dolphin_maps_pems_feed_enabled : var.dolphin_maps_loop_enabled) ? "ENABLED" : "DISABLED"
+  state      = (each.key == "signals" ? var.dolphin_maps_signals_enabled : each.key == "pems" ? var.dolphin_maps_pems_feed_enabled : each.key == "trivia" ? var.dolphin_maps_trivia_enabled : var.dolphin_maps_loop_enabled) ? "ENABLED" : "DISABLED"
 
   flexible_time_window { mode = "OFF" }
 
@@ -762,7 +771,7 @@ resource "aws_cloudwatch_metric_alarm" "dolphin_maps_loop_dropped" {
 # one run; the games and signals loops run every day, so two days without one is a broken schedule (the signals one
 # while its own switch is on); the pems pass runs every 5 minutes, so a day without one is (while its switch is on). Missing data is a breach: no invocations publish no datapoint.
 resource "aws_cloudwatch_metric_alarm" "dolphin_maps_loop_not_running" {
-  for_each            = merge(var.dolphin_maps_loop_enabled ? { live = 4, sweep = 7, refit = 7, games = 2 } : {}, var.dolphin_maps_signals_enabled ? { signals = 2 } : {}, var.dolphin_maps_pems_feed_enabled ? { pems = 1 } : {})
+  for_each            = merge(var.dolphin_maps_loop_enabled ? { live = 4, sweep = 7, refit = 7, games = 2 } : {}, var.dolphin_maps_signals_enabled ? { signals = 2 } : {}, var.dolphin_maps_pems_feed_enabled ? { pems = 1 } : {}, var.dolphin_maps_trivia_enabled ? { trivia = 2 } : {})
   alarm_name          = "dolphin-maps-loop-${each.key}-not-running"
   alarm_description   = "dolphin-maps-loop-${each.key} has not been invoked for ${each.value} days although its schedule is on. Check the scheduler schedule dolphin-maps-loop-${each.key} and the dolphin-maps-loop-scheduler role."
   namespace           = "AWS/Lambda"
