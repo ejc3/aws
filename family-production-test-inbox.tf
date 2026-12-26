@@ -188,7 +188,7 @@ resource "cloudflare_dns_record" "family_production_test_inbox_recipient_dkim" {
   content = "${aws_sesv2_email_identity.family_production_test_inbox_recipient[0].dkim_signing_attributes[0].tokens[count.index]}.dkim.amazonses.com"
   proxied = false
   ttl     = 1
-  comment = "Verifies the test inbox's domain as a recipient in Family production; family-production-test-inbox.tf"
+  comment = "Verifies Family prod test inbox recipient domain; family-production-test-inbox.tf"
 }
 
 resource "aws_secretsmanager_secret" "family_production_test_inbox" {
