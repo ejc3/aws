@@ -32,9 +32,10 @@ locals {
     # validations and its production releases (its PRIORITY_RUNNER_SIZE variable). A runner of
     # this size carries `lp` alone, and the controller launches for it first (PRIORITY_SIZES).
     lp = ["c7a.8xlarge", "c7i.8xlarge", "c8i.8xlarge", "c6a.8xlarge", "c6i.8xlarge"]
-    # Two more sizes are not listed here: `sq`, `s` in the `lq` lane, for that lane's jobs that use a core or two, and
-    # `sp`, `s` with `lp`'s rank, for the merge queue's tick. The controller derives both from `s` (app_runner.py
-    # SMALL_PRIORITY_SIZE, SMALL_FIRST_SIZE), as it derives `prod-l` from `l`, so the Lambda environment does not carry
+    # Three more sizes are not listed here: `sq`, `s` in the `lq` lane, for that lane's jobs that use a core or two, and
+    # `sp`, `s` with `lp`'s rank, for the merge queue's tick, and `sa`, `s` behind every other size, for the suites that
+    # dolphin-labs' agents ask for. The controller derives them from `s` (app_runner.py SMALL_PRIORITY_SIZE,
+    # SMALL_FIRST_SIZE, AGENT_SIZE), as it derives `prod-l` from `l`, so the Lambda environment does not carry
     # another type list (GITHUB-RUNNERS.md, Pattern C).
     m = ["c7a.4xlarge", "c7i.4xlarge", "c8i.4xlarge", "c6a.4xlarge", "c6i.4xlarge"]
     s = ["c7a.2xlarge", "c7i.2xlarge", "c8i.2xlarge", "c6a.2xlarge", "c6i.2xlarge"]

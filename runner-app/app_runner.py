@@ -89,6 +89,13 @@ SMALL_PRIORITY_SIZE = 'sq'
 # And `s` with `lp`'s rank: for a job that has to go before the batches and needs no 32 vCPUs. The merge queue's tick is
 # that job: half of its two minutes are GitHub calls, one after the other.
 SMALL_FIRST_SIZE = 'sp'
+# And `s` behind everything else, for dolphin-labs alone: the suites its agents ask for with a label on a pull request
+# (dolphin-labs #10528). They must never hold up a landing or spend what the batches need, so at most AGENT_MAX_HOSTS run
+# at once, and one starts only while the budget is not throttled and at or over the mark at which throttling ends
+# (resume_fraction: $144 of the dolphin group's $480). GitHub's event only puts one on the list: the sweep (or the tick)
+# launches it, once no other job is left short of a machine. Those that wait do so by design: no alarm counts them.
+AGENT_SIZE = 'sa'
+AGENT_MAX_HOSTS = 6
 # Cross-Lambda mutex key in CLAIMS_TABLE for the single production lane: prevents a delivery
 # (github-app-runner) and a reconcile/tick (github-app-runner-reconcile) from launching two
 # production hosts concurrently for two different queued production jobs (#1258).
@@ -394,6 +401,9 @@ def config():
                 # New dicts: REPO_SHARED's maps are one object shared by every repo.
                 cfg['sizes'] = {**cfg['sizes'], small: cfg['sizes']['s']}
                 cfg['vcpus'] = {**cfg['vcpus'], small: cfg['vcpus']['s']}
+        if repo == PROD_REPO and 's' in cfg.get('sizes', {}):
+            cfg['sizes'] = {**cfg['sizes'], AGENT_SIZE: cfg['sizes']['s']}
+            cfg['vcpus'] = {**cfg['vcpus'], AGENT_SIZE: cfg['vcpus']['s']}
         if group_id and repo in members:
             cfg['org_group'] = group_id
             cfg['org_members'] = members
@@ -966,6 +976,18 @@ def limits(cfg, throttled):
     return hosts, None if vcpus is None else int(vcpus)
 
 
+def agents_wait(group, level, throttled, hosts):
+    """Why a job of AGENT_SIZE may not start now, or None: `hosts` of its size run or start already."""
+    if hosts >= AGENT_MAX_HOSTS:
+        return f'{hosts} of {AGENT_MAX_HOSTS} runners for agents in use'
+    if group:
+        g = budget_groups()[group]
+        mark = float(g['resume_fraction']) * capacity_usd(g)
+        if throttled or level < mark:
+            return f'budget {group} at ${level:.2f}, agents start from ${mark:.2f}'
+    return None
+
+
 def describe_bucket(state):
     return (f"{'throttled' if state['throttled'] else 'burst'}, budget {state['group']} at "
             f"${state['level_usd']:.2f} of ${state['capacity']:.2f}")
@@ -1110,7 +1132,8 @@ PRIORITY_SIZES = frozenset({'lq', 'lp', SMALL_PRIORITY_SIZE, SMALL_FIRST_SIZE})
 # ahead of even a batch: a stale feed and an unshipped fix are felt by fans now) before `lq`; the rest after.
 # `sq` is the same lane as `lq` on a smaller host, so it shares `lq`'s place (oldest first between them), as `sp` shares
 # `lp`'s.
-PRIORITY_ORDER = {'lp': 0, SMALL_FIRST_SIZE: 0, 'lq': 1, SMALL_PRIORITY_SIZE: 1}
+# `sa` goes after all of these and after the sizes not named here.
+PRIORITY_ORDER = {'lp': 0, SMALL_FIRST_SIZE: 0, 'lq': 1, SMALL_PRIORITY_SIZE: 1, AGENT_SIZE: 99}
 
 
 def queued_production(repo, cfg, pat, budget):
@@ -1333,7 +1356,7 @@ def save_scan_cursor(repo, cursor):
 # waiting: not reached (None), deferred, at a cap, or every pool refused ('failed'). Not one whose launch raised
 # ('error'): it raises again, first in the tick's oldest-first order every minute; the reconcile keeps retrying it.
 WAITING_PREFIX = 'queue/'
-WAITING_OUTCOMES = (None, 'deferred', 'cap', 'kvm cap', 'failed', 'host taken')
+WAITING_OUTCOMES = (None, 'deferred', 'cap', 'kvm cap', 'agent cap', 'failed', 'host taken')
 WAITING_MAX_AGE = 5 * 60   # two and a half reconciles: an older list is stale and the next reconcile writes a new one
 WAITING_MAX_JOBS = 100     # bounds the item (DynamoDB's 400 KB) and the tick's work; the oldest are kept
 
@@ -1807,7 +1830,7 @@ def settle(repo, instance_id, instance_type, subnet, job_id, labels, token, regi
 
 
 # ---------------------------------------------------------------- policy
-def claim(repo, job_id, vcpus, *, production=False, kvm=False):
+def claim(repo, job_id, vcpus, *, production=False, kvm=False, agent=False):
     """The claim's nonce if this invocation may launch for the job (see CLAIM_SECONDS), else None.
 
     The claim records the vCPUs of the host it launches, so a launch EC2 does not list yet counts its own size against
@@ -1817,6 +1840,8 @@ def claim(repo, job_id, vcpus, *, production=False, kvm=False):
         nonce = 'prod-' + nonce  # the consistent claim identifies the single lane before EC2 lists the host
     elif kvm:
         nonce = 'kvm-' + nonce   # identifies in-flight KVM metal launches before EC2 lists the host
+    elif agent:
+        nonce = AGENT_SIZE + '-' + nonce
     try:
         dynamodb.put_item(
             TableName=os.environ['CLAIMS_TABLE'],
@@ -2193,7 +2218,8 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=Fal
         ids = {i['InstanceId'] for i in group_listed}
         try:
             state = update_bucket(budget, repos, group_listed + [i for i in live if i['InstanceId'] not in ids],
-                                  size_rate(cfg, size) + pending_rate(budget, repos, claims, group_listed + live), at=listed_at)
+                                  # An agents' job never changes the mode the others get, not even by asking.
+                                  (0.0 if size == AGENT_SIZE else size_rate(cfg, size)) + pending_rate(budget, repos, claims, group_listed + live), at=listed_at)
         except BucketBusy as conflict:
             print(f'{repo}: {conflict}; job {job_id} waits for the next round')
             return 'deferred', None, None
@@ -2219,6 +2245,13 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=Fal
             print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
             count_refusal('kvm-hosts')
             return 'kvm cap', None, None
+    if size == AGENT_SIZE:
+        agents = (len({i['InstanceId'] for i in running if tag(i, 'Size') == AGENT_SIZE})
+                  + sum(claimed[job][0].startswith(AGENT_SIZE + '-') for job in unseen))
+        why = agents_wait(budget, state['level_usd'] if budget else 0.0, budget and state['throttled'], agents)
+        if why:
+            print(f'{repo}: job {job_id} waits: {why}')
+            return 'agent cap', None, None
     if len(in_use) >= max_hosts:
         print(f"{repo}: at its cap of {max_hosts} runners; job {job_id} waits{mode}")
         return 'cap', None, None
@@ -2279,7 +2312,7 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=Fal
         finally:
             release(repo, KVM_LANE_CLAIM, lane)
     else:
-        nonce = claim(repo, job_id, need, production=False)
+        nonce = claim(repo, job_id, need, agent=size == AGENT_SIZE)
     if not nonce:
         return 'claimed', None, None
     return None, nonce, need
@@ -2620,7 +2653,7 @@ def reconcile_repo(repo, cfg, subnets, result):
                 result['vcpus'] = sum(host_vcpus(i, cfg) for i in live)
             if cfg.get('kvm_max'):
                 result['kvm_live'] = sum(1 for i in live if tag(i, 'Size') == KVM_SIZE)
-            if outcome in ('cap', 'deferred'):
+            if outcome in ('cap', 'agent cap', 'deferred'):   # behind an agents' job there are only more of them
                 break
     finally:
         if scanned:
@@ -2640,7 +2673,9 @@ def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     (next_cursor); one that failed or raised does not, so a job no pool can ever serve cannot stop the scan for good.
     The cursor write is skipped once the repo's turn is over (save_scan_cursor), and the next round then re-reads from
     where this one started."""
-    cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'kvm cap', 'deferred', 'host taken')})
+    # An agents' job may wait for hours by design: it holds nothing up.
+    agents = {job for job, size in jobs if size == AGENT_SIZE}
+    cursor = next_cursor(scanned, {job for job, _ in jobs if job not in agents and outcome_of.get(job) in (None, 'cap', 'kvm cap', 'agent cap', 'deferred', 'host taken')})
     if cursor != scanned['read']:
         save_scan_cursor(repo, cursor)
     save_waiting(repo, {job: (size, scanned['ages'].get(job, 0.0)) for job, size in jobs
@@ -2652,7 +2687,7 @@ def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     covered = {tag(i, 'JobId') for i in live if i['InstanceId'] not in busy}
     result['label'] = cfg['label']
     result['oldest_queued_s'] = int(max([age for job, age in scanned['ages'].items()
-                                         if job not in covered and outcome_of.get(job) != 'not queued'], default=0))
+                                         if job not in covered and job not in agents and outcome_of.get(job) != 'not queued'], default=0))
     at_cap = 'cap' in outcome_of.values()
     result['oldest_uncapped_lq_s'] = 0 if at_cap else int(max(
         [scanned['ages'].get(job, 0.0) for job, size in jobs
@@ -3166,6 +3201,10 @@ def handle(event, context):
         if action == 'retry':
             job = event['job']
             return deliver_open(repo, cfg, subnets, job, frozenset(event['busy']))
+        if size == AGENT_SIZE:   # never from its event, which knows nothing of the jobs before it
+            if listening():
+                save_entry(new_entry(repo, job['id'], size, (event.get('delivery') or {}).get('received_at')), new=True)
+            return {'repo': repo, 'job': job['id'], 'size': size, 'outcome': 'in line'}
         if listening():
             # Its wait starts when the front got the event: an approval may have held it for days after `created_at`, and
             # this delivery may have waited in Lambda's queue.
@@ -3243,7 +3282,7 @@ TICK_HANDLED = ('launched', 'exists', 'claimed', 'host taken', 'not queued', 'in
 TICK_PRUNE_OUTCOMES = ('not queued', 'ineligible production job', 'ineligible kvm job')
 # Waiting at a limit that is working as designed: a repo's or the pool's cap, or the budget's group wait. Not counted in
 # PollerQueuedUnlaunched (a burst at its cap is the cap working); LaunchRefusals and Throttled say when these bind.
-TICK_AT_LIMIT = ('cap', 'kvm cap', 'deferred')
+TICK_AT_LIMIT = ('cap', 'kvm cap', 'agent cap', 'deferred')
 
 
 # Quiet runs, one item per repo in the budget table (quiet/<repo>): {run id: [updated_at, read at, tried at]} of the runs the tick
@@ -3492,7 +3531,7 @@ def tick(repos, subnets, context):
                 outcome = 'error'
                 print(f'{repo}: tick launch for job {job_id} failed: {type(error).__name__}: {error}')
             calls[repo] = calls.get(repo, 0) + GITHUB_CALLS[0] - before
-        if outcome in ('cap', 'deferred') and repo not in stopped:
+        if outcome in ('cap', 'agent cap', 'deferred') and repo not in stopped:
             stopped[repo] = outcome   # as the reconcile: once at a cap, every later job of the repo waits too
         if outcome in TICK_PRUNE_OUTCOMES:
             handled[repo].add(str(job_id))
@@ -3574,7 +3613,7 @@ FREE_SECONDS = 3 * 60           # a machine up for longer has taken a job, or ne
 PRUNED = 80                     # old items a sweep deletes at most, two for each job: more than 40 do not start in a minute
 OPEN_GONE = ('not queued', 'ineligible production job', 'ineligible kvm job')
 STARTED = ('in_progress', 'completed')   # GitHub's word that a job does not wait any more
-LANES = (PROD_SIZE, KVM_SIZE)   # they wait for their own lane by design, whatever room the pool has
+LANES = (PROD_SIZE, KVM_SIZE, AGENT_SIZE)   # they wait for their own lane by design, whatever room the pool has
 
 
 def listening():
@@ -3794,7 +3833,7 @@ def with_room(repos, book, hosts, jobs, later=()):
         count(used, repo, size, vcpus)
         if sure:
             count(real, repo, size, vcpus)
-    throttled, reserved, blocked = {}, {}, {}
+    throttled, reserved, blocked, buckets = {}, {}, {}, {}
 
     def room_for(e, counter):
         """(whether the job fits, whether its scope has no host left for a job of any size, whether a throttled budget
@@ -3802,7 +3841,8 @@ def with_room(repos, book, hosts, jobs, later=()):
         repo, size, cfg = e['repo'], e['size'], repos[e['repo']]
         scope, need, group = decision_scope(repo, cfg), size_vcpus(cfg, size), cfg.get('budget_group')
         if group and group not in throttled:
-            throttled[group] = bool((read_bucket(group) or {}).get('throttled'))
+            buckets[group] = read_bucket(group) or {}
+            throttled[group] = bool(buckets[group].get('throttled'))
             held = active_group_wait(group, repos) if throttled[group] else None
             if held:
                 reserved[group] = ((int(held['created']['N']), int(held['job']['S'])), (held['repo']['S'], held['job']['S']),
@@ -3812,6 +3852,8 @@ def with_room(repos, book, hosts, jobs, later=()):
         room = (counter[repo, 'hosts'] < most and (vcpus is None or counter[repo, 'vcpus'] + need <= int(vcpus))
                 and (size != KVM_SIZE or counter[repo, KVM_SIZE] < int(cfg.get('kvm_max') or 0)))
         budget_holds = False
+        if size == AGENT_SIZE and agents_wait(group, float(buckets.get(group, {}).get('level_usd', 0)), slow, counter[repo, size]):
+            return False, False, False
         if room and slow:   # one host of any size may run alone, as in group_capacity_check()
             free = int(budget_groups()[group]['throttled_vcpus']) - counter[scope, 'vcpus']
             room = not counter[scope, 'hosts'] or need <= free
@@ -3829,15 +3871,32 @@ def with_room(repos, book, hosts, jobs, later=()):
         return room, full, budget_holds
 
     fits = []
-    for e in jobs:
-        room, _, budget_holds = room_for(e, used)
-        if room:
-            for counter in (used,) if e['failures'] else (used, real):
-                count(counter, e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
-            fits.append(e)
-        elif budget_holds:
-            group, age = repos[e['repo']]['budget_group'], (e['born'], int(e['id']))
-            blocked[group] = min(blocked.get(group, (age, e)), (age, e), key=lambda b: b[0])
+
+    def fill(entries):
+        for e in entries:
+            room, _, budget_holds = room_for(e, used)
+            if room:
+                for counter in (used,) if e['failures'] else (used, real):
+                    count(counter, e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
+                fits.append(e)
+            elif budget_holds:
+                group, age = repos[e['repo']]['budget_group'], (e['born'], int(e['id']))
+                blocked[group] = min(blocked.get(group, (age, e)), (age, e), key=lambda b: b[0])
+
+    def others_served():
+        """Whether every other job that is short of a machine has room, one that may not be tried yet included. That room is
+        then taken, so an agents' job gets what is left."""
+        for e in [*jobs, *later]:
+            if e['size'] not in LANES and not any(e is f for f in fits):
+                if not room_for(e, used)[0]:
+                    return False
+                count(used, e['repo'], e['size'], size_vcpus(repos[e['repo']], e['size']))
+        return True
+
+    fill(e for e in jobs if e['size'] != AGENT_SIZE)
+    agents = [e for e in jobs if e['size'] == AGENT_SIZE]
+    if agents and others_served():
+        fill(agents)
     sent = {id(e) for e in fits}
     for e in [e for e in [*jobs, *later] if id(e) not in sent]:
         room, full, _ = room_for(e, real)
@@ -3868,9 +3927,9 @@ def deliver_open(repo, cfg, subnets, entry, busy, estimated=True):
             delete_open(f"{repo}#{entry['id']}", WAITS)
         elif outcome == 'launched':
             save_entry({**entry, 'sent': t, 'tries': entry['tries'] + 1, 'failures': 0})
-        elif outcome in ('cap', 'host taken'):
+        elif outcome in ('cap', 'agent cap', 'host taken'):
             # Not the job's doing: it may be tried again at once, unless the sweep's own estimate was what failed.
-            save_entry({**entry, 'sent': 0, 'again': t + REFUSED_SECONDS if estimated and outcome == 'cap' else 0})
+            save_entry({**entry, 'sent': 0, 'again': t + REFUSED_SECONDS if estimated and outcome != 'host taken' else 0})
             if outcome == 'cap' and estimated and entry['size'] not in LANES:
                 put_open(f"{FULL}{repo}/{entry['size']}", OPEN_SECONDS, at=t)
         elif outcome in ('failed', 'error', 'skipped', 'deferred', 'out of time'):
@@ -3895,7 +3954,7 @@ def job_started(repos, subnets, repo, job):
     if not note_taken(book, [h for h in hosts if h['InstanceId'] == host]):   # its own, or this event came before
         return {'repo': repo, 'job': job['id'], 'started': host}
     print(f"{repo}: job {job['id']} started on {host}, launched for another job")
-    jobs = [e for e in short_of_hosts(repos, book, hosts) if ready(e, book, hosts)]
+    jobs = [e for e in short_of_hosts(repos, book, hosts) if ready(e, book, hosts) and e['size'] != AGENT_SIZE]
     for entry in with_room(repos, book, hosts, jobs)[:1]:
         entry['sent'] = int(now().timestamp())
         save_entry(entry)
@@ -3914,7 +3973,7 @@ def confirm_open(repos, book, calls):
         if held:
             owners.add((held['repo']['S'], held['job']['S']))
     old = sorted((e for key, e in book['jobs'].items() if t - e['seen'] >= (FAILED_SECONDS if key in owners else CONFIRM_SECONDS)),
-                 key=lambda e: ((e['repo'], e['id']) not in owners, max(e['seen'], e['asked'])))
+                 key=lambda e: ((e['repo'], e['id']) not in owners, e['size'] == AGENT_SIZE, max(e['seen'], e['asked'])))
     tokens = {}
     for repo in sorted({e['repo'] for e in old}):
         try:
@@ -4012,7 +4071,7 @@ def publish_open(repos, book, short, sent, calls):
     # More than one try lately that ended without a launch (every pool refused, it raised, it ran out of time at the decision
     # lock, the budget's bucket was busy, no token), or more than one machine that found no job. Not a job that only waits for room.
     unlaunched = [e for e in book['jobs'].values() if (e['failures'] > 1 and t - e['failed'] < CONFIRM_SECONDS) or (
-        e['tries'] > 1 and e in short and t - last_full(book, e['repo'], repos[e['repo']], e['size']) >= 90)]
+        e['tries'] > 1 and e in short and e['size'] != AGENT_SIZE and t - last_full(book, e['repo'], repos[e['repo']], e['size']) >= 90)]
     data = [{'MetricName': 'PollerTicks', 'Value': 1, 'Unit': 'Count'}]
     for label in sorted({cfg['label'] for cfg in repos.values()}):
         seconds, job = waits.get(label, (0, ''))
@@ -4172,7 +4231,7 @@ def reconcile_open(repo, cfg, pat, result):
         e['sent'] = 0
     waits = [(t - e['created'], e['size'], t - last_full(book, repo, cfg, e['size']) < 150) for e in short_of_hosts(repos, book, hosts) if e['repo'] == repo]
     result['label'] = cfg['label']
-    result['oldest_queued_s'] = int(max([s for s, _, _ in waits], default=0))
+    result['oldest_queued_s'] = int(max([s for s, size, _ in waits if size != AGENT_SIZE], default=0))
     result['oldest_uncapped_lq_s'] = int(max([s for s, size, full in waits if size == 'lq' and not full], default=0))
     reruns = reconcile_reruns(repo, cfg)
     if reruns:
