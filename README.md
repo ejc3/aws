@@ -1109,12 +1109,12 @@ Until they are opened, both production hostnames follow the preview wildcard, be
 
 **Opening them is the public launch, the owner's alone** (W7, with every line of dolphin-labs-hq/dolphin-labs#8192).
 `family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
-things and changes nothing: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
-hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
+things and changes nothing (five, and the rule is changed, if the sync limit below put it there first): a limit on how often
+one address may call `/family/v1/native/`, a DNS record for each of the two hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
 their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it:
 
 - the provider token gets Zone WAF write on this zone;
-- the zone has no rate-limiting rule yet (`GET /zones/<id>/rulesets/phases/http_ratelimit/entrypoint` is a 404). If it has one, it is imported first;
+- the zone has no rate-limiting rule yet (`GET /zones/<id>/rulesets/phases/http_ratelimit/entrypoint` is a 404). If it has one that isn't this file's, it is imported first;
 - no preview on the dev box is published as `family-api` or `family-live`, and none is while the records spread, since both names led there.
 
 After it, from networks outside the cloud, over IPv4 and over a real IPv6 address:
@@ -1123,7 +1123,8 @@ After it, from networks outside the cloud, over IPv4 and over a real IPv6 addres
   and so is `curl --path-as-is` with a path that isn't in its plain form;
 - `https://family-live.dolphin-labs.dev/` says 200, and `/statz` is a 404;
 - another name under `dolphin-labs.dev` still asks for the previews' sign-in;
-- more than 60 calls of `/family/v1/native/methods` in 10 seconds from one address are answered 429, and 10 seconds later it answers 401 again.
+- more than 60 calls of `/family/v1/native/methods` (300 while the sync limit is on) in 10 seconds from one address are
+  answered 429, and 10 seconds later it answers 401 again.
 
 The website's Worker calls the same paths for all its visitors, and they can share one count. The limit doesn't read the signed header
 by which the API knows the visitor. So before the website's sign-in opens in production, those calls move to `/family/v1/site/email/`, outside the limit, which the API
@@ -1131,6 +1132,11 @@ serves only with that signature and limits for each visitor (planned in dolphin-
 
 To close it again: the switch off, **and then the app's tasks stopped** (`task_count = 0`). The switch takes the records away, so nobody new gets in, but
 whoever is connected may stay so until the sync server stops. In an emergency stop the tasks first. The data stays.
+
+The same file holds a limit on new connections for the sync address, for staging first, off
+(`local.family_sync_limit_enabled`): switched on, the plan adds the zone's rate-limiting rule (or changes it), with one
+threshold of 300 requests per address in 10 s for the sync address and the sign-in calls. The rule is the whole zone's, so it
+limits production's too once that is open. It needs Zone WAF write on the zone.
 
 Disabling the tunnels' switch is an owner-approved teardown. The jumpbox stops the
 production task before removing the tunnel and its `ingress` pointer. Secrets

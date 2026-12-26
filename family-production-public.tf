@@ -26,7 +26,23 @@
 # CREDENTIAL: the rate limit needs Zone WAF write on dolphin-labs.dev for the provider token, as cc-games.org has. The DNS records and
 # the Access applications need nothing new.
 
+# A LIMIT ON NEW CONNECTIONS FOR THE SYNC ADDRESS shares that one rule, with a switch of its own, for staging first. While it
+# is on, the one threshold is 300 requests per address in 10 s for both kinds of path, not 60: a large household behind one
+# address that comes back after a release must pass (40 devices, each trying a few times in 10 s). The rule is the whole zone's: once
+# production is open it limits production's sync address too, and production's sign-in calls then stand at 300 as well. Other
+# projects on this zone with the same path get the same limit. Both kinds of path share one count for each address, so a burst of
+# new connections can also get sign-in calls from that address a 429 for 10 s.
+
 locals {
+  family_sync_limit_enabled = false
+
+  family_rate_limit_on = local.family_production_public_enabled || local.family_sync_limit_enabled
+  family_rate_limit_paths = concat(
+    ["(starts_with(http.request.uri.path, \"/family/v1/native/\"))"],
+    local.family_sync_limit_enabled ? ["(starts_with(http.request.uri.path, \"/sync/v\"))"] : [],
+  )
+  family_rate_limit_requests = local.family_sync_limit_enabled ? 300 : 60
+
   # The owner's go, in a change of its own.
   family_production_public_enabled = false
 
@@ -85,7 +101,7 @@ resource "cloudflare_zero_trust_access_application" "family_production_public" {
 # A sign-in is two or three calls, and an app that starts makes one or two more. 60 in 10 s from one address leaves room for many
 # phones behind one carrier's address, and is far below a script.
 resource "cloudflare_ruleset" "family_production_sign_in_limit" {
-  count       = local.family_production_public_enabled ? 1 : 0
+  count       = local.family_rate_limit_on ? 1 : 0
   zone_id     = var.dolphin_zone_id
   name        = "dolphin-labs.dev rate limiting"
   description = "The zone's one rate-limiting rule (family-production-public.tf)"
@@ -95,13 +111,13 @@ resource "cloudflare_ruleset" "family_production_sign_in_limit" {
   rules = [
     {
       ref         = "family_sign_in_per_address"
-      description = "Family's sign-in calls: at most 60 requests per address in 10 s"
-      expression  = "(starts_with(http.request.uri.path, \"/family/v1/native/\"))"
+      description = "Family's sign-in calls, and its sync address once switched on: at most ${local.family_rate_limit_requests} requests per address in 10 s"
+      expression  = join(" or ", local.family_rate_limit_paths)
       action      = "block"
       ratelimit = {
         characteristics     = ["ip.src", "cf.colo.id"]
         period              = 10
-        requests_per_period = 60
+        requests_per_period = local.family_rate_limit_requests
         mitigation_timeout  = 10
       }
       enabled = true
