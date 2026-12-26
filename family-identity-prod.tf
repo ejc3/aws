@@ -13,6 +13,8 @@ module "family_identity_mail_prod" {
   account_id            = module.family_prod_account.account_id
   sender                = module.family_prod_account.pointer.email
   configuration_set_arn = module.family_production_email[0].configuration_set.arn # it counts what comes back, and production's alarms read it
+  # The made-up people's domain, while their mailbox is on (family-production-test-inbox.tf).
+  recipient_identity_arns = aws_sesv2_email_identity.family_production_test_inbox_recipient[*].arn
   federation = {
     oidc_provider_arn = each.value.broker.oidc_provider_arn
     audience          = each.value.broker.audience

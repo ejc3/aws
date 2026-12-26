@@ -19,7 +19,8 @@ LOCK = timedelta(days=21)
 class S3:
     """One bucket's versions, by id: the age in days, and whether it is current. A locked one is refused, as S3 does."""
 
-    def __init__(self, name, ages, stuck=(), listed=True, elsewhere=None, begun=()):
+    def __init__(self, name, ages, stuck=(), listed=True, elsewhere=None, begun=(), manifests=None):
+        self.manifests = manifests or {}  # by key. One that isn't here can't be read
         self.begun = begun  # unfinished uploads, by age in days. None: they cannot be listed
         self.name, self.kept, self.stuck, self.listed = name, dict(ages), stuck, listed
         self.elsewhere = elsewhere or {}
@@ -51,6 +52,10 @@ class S3:
                 continue
             yield {"Versions": [{"Key": key, "VersionId": version, "IsLatest": not version.startswith("old"),
                                  "LastModified": NOW - timedelta(days=age)}]}
+
+    def get_object(self, *, Bucket, Key):
+        assert Bucket == self.name and Key.endswith(".json"), Key  # no dump is ever read
+        return {"Body": io.BytesIO(json.dumps(self.manifests[Key]).encode())}
 
     def delete_object(self, *, Bucket, Key, VersionId):
         assert (Bucket, Key) == (self.name, f"dumps/{VersionId}")
@@ -118,6 +123,49 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(hours({"old-a": 1, "aj": 1}, {"old-a": "dumps/a.dump", "aj": "dumps/a.json"}), [])
         self.assertEqual(hours({}, names), [])
 
+    def test_it_tells_a_copy_of_an_emptied_or_another_database_from_the_one_before(self):
+        rows = {"households": 2, "members": 5, "events": 93}
+        good = {"rows": rows, "ledger": {"last": 4, "lineage": "l"}}
+
+        def hollow(new, old=good, order=("a", "b")):
+            names = {"a": "dumps/a.dump", "aj": "dumps/a.json", "b": "dumps/b.dump", "bj": "dumps/b.json"}
+            newer, older = order
+            ages = {newer: 1, newer + "j": 1, older: 2, older + "j": 2}
+            manifests = {f"dumps/{newer}.json": new, f"dumps/{older}.json": old}
+            said, raised = reports(dumps.watch, S3("one", ages, elsewhere=names, manifests=manifests), S3("two", ages, elsewhere=names))
+            self.assertIsNone(raised)
+            self.assertNotIn(("two", "HollowDump"), [what[:2] for what in said])  # it's a copy of the first
+            [value] = [value for _, name, value in said if name == "HollowDump"]
+            return value
+
+        # The newest is the last upload, whatever the names say.
+        for order in (("a", "b"), ("b", "a")):
+            self.assertEqual(hollow(good, order=order), 0)
+            self.assertEqual(hollow({**good, "rows": {**rows, "events": 70}}, order=order), 0)  # what ends by itself
+            self.assertEqual(hollow({**good, "rows": {**rows, "events": 10}}, order=order), 1)
+            self.assertEqual(hollow({**good, "rows": {**rows, "households": 1}}, order=order), 1)
+            self.assertEqual(hollow({**good, "rows": {"households": 2, "events": 98}}, order=order), 2)  # emptied, and gone
+            self.assertEqual(hollow({**good, "ledger": {"last": 3, "lineage": "l"}}, order=order), 1)
+            self.assertEqual(hollow({**good, "ledger": {"last": 9, "lineage": "other"}}, order=order), 1)
+            self.assertEqual(hollow({**good, "ledger": None}, order=order), 1)
+            self.assertEqual(hollow({"no": "rows"}, order=order), 1)  # it can't be compared
+        # A table that no household is without, empty; and one that may well be.
+        many = {"rows": {**rows, "boards": 1, "lists": 1}, "ledger": good["ledger"]}
+        self.assertEqual(hollow({**many, "rows": {**many["rows"], "boards": 0}}, many), 1)
+        self.assertEqual(hollow({**many, "rows": {**many["rows"], "lists": 0}}, many), 0)
+        # A second bad night is no better for the first: it's compared with all that are kept, until somebody accepts the new level.
+        small = {**good, "rows": {**rows, "events": 10}}
+        nights = {"a": good, "b": small, "c": small}
+        names = {f"{n}{j}": f"dumps/{n}.{'json' if j else 'dump'}" for n in nights for j in ("", "j")}
+        ages = {f"{n}{j}": 3 - i for i, n in enumerate(nights) for j in ("", "j")}
+        bucket = S3("one", ages, elsewhere=names, manifests={f"dumps/{n}.json": m for n, m in nights.items()})
+        for accepted, says in ((None, 1), (NOW - timedelta(days=3), 1), (NOW - timedelta(days=2.5), 0)):
+            said, _ = reports(lambda *args: dumps.watch(*args, accepted=accepted), bucket)
+            self.assertEqual([value for _, name, value in said if name == "HollowDump"], [says], accepted)
+        # One alone has nothing to be compared with.
+        said, _ = reports(dumps.watch, S3("one", {"a.dump": 1, "a.json": 1}))
+        self.assertNotIn("HollowDump", [name for _, name, _ in said])
+
     def test_a_bucket_it_cannot_list_does_not_hide_the_other_and_is_not_called_looked_at(self):
         bad, good = S3("bad", {}, listed=False), S3("good", {"a": 25})
         for order in ((bad, good), (good, bad)):
@@ -127,11 +175,11 @@ class WatchTests(unittest.TestCase):
 
     def test_the_metrics_are_the_ones_the_alarms_read(self):
         alarm = (HERE / "expiry.tf").read_text()
-        for handler, names in ((dumps.purge_handler, ["OverdueDumps"]), (dumps.watch_handler, ["OverdueDumps", "NewestDumpHours", "Looked"])):
+        for handler, names in ((dumps.purge_handler, ["OverdueDumps"]), (dumps.watch_handler, ["OverdueDumps", "NewestDumpHours", "HollowDump", "Looked"])):
             out = io.StringIO()
             clock = mock.Mock(wraps=datetime)
             clock.now.return_value = NOW
-            with mock.patch.object(dumps, "datetime", clock), mock.patch.object(dumps, "_buckets", return_value=[(S3("one", {"x.dump": 22, "x.json": 22}), "one")]), contextlib.redirect_stdout(out):
+            with mock.patch.object(dumps, "datetime", clock), mock.patch.object(dumps, "_buckets", return_value=[(S3("one", {"x.dump": 22, "x.json": 22, "y.dump": 23, "y.json": 23}), "one")]), contextlib.redirect_stdout(out):
                 handler({}, None)
             lines = [json.loads(line) for line in out.getvalue().splitlines() if line.startswith("{")]
             metrics = [line["_aws"]["CloudWatchMetrics"][0] for line in lines]

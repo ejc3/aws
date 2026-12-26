@@ -77,9 +77,15 @@ resource "cloudflare_zero_trust_access_application" "family_stage_public_host" {
     { type = "public", uri = local.family_stage_public_hostname },
   ]
 
-  # The same as cloudflare_zero_trust_access_application.workers_stage. Declared here, never left out: an
-  # application with no policy attached lets every request through.
-  policies = [
+  # The same as cloudflare_zero_trust_access_application.workers_stage while family_web_production_open is off; on, the
+  # pages' bypass policy (family-web-production.tf). Declared either way, never left out: an application with no policy
+  # attached lets every request through.
+  policies = local.family_web_production_open ? [
+    {
+      id         = cloudflare_zero_trust_access_policy.family_stage_public_pages.id
+      precedence = 1
+    },
+    ] : [
     {
       id         = cloudflare_zero_trust_access_policy.cc_games_allowed.id
       precedence = 1
@@ -93,6 +99,17 @@ resource "cloudflare_zero_trust_access_application" "family_stage_public_host" {
       precedence = 3
     },
   ]
+
+  lifecycle {
+    precondition {
+      condition = !local.family_web_production_open || (
+        local.family_web_production_named &&
+        local.family_web_production_visitor_keys &&
+        local.family_production_public_enabled
+      )
+      error_message = "Open needs the name (named), the visitor keys, and family_production_public_enabled."
+    }
+  }
 }
 
 resource "cloudflare_workers_script" "family_public_pages" {

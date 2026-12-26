@@ -47,7 +47,8 @@ class FamilyPublicPagesTests(unittest.TestCase):
         bypass = block(TF, "cloudflare_zero_trust_access_policy", "family_stage_public_pages")
         self.assertIn('decision   = "bypass"', bypass)
         self.assertIn("everyone = {}", bypass)
-        self.assertEqual(code(TF).count("cloudflare_zero_trust_access_policy.family_stage_public_pages.id"), 1)
+        # (the second use is the whole host's, once production's website is opened: family-web-production.tf)
+        self.assertEqual(code(TF).count("cloudflare_zero_trust_access_policy.family_stage_public_pages.id"), 2)
         self.assertEqual(len(re.findall(r'decision\s*= "bypass"', code(TF))), 1)
 
     def test_the_rest_of_the_host_has_the_staging_workers_policies(self):
@@ -55,8 +56,11 @@ class FamilyPublicPagesTests(unittest.TestCase):
         self.assertIn('domain           = local.family_stage_public_hostname', host)
         self.assertIn('{ type = "public", uri = local.family_stage_public_hostname }', host)
         stage = block(STAGE, "cloudflare_zero_trust_access_application", "workers_stage")
-        self.assertEqual(policies(host), policies(stage))
-        self.assertTrue(policies(host))
+        # while production's website is not opened: staging's. Opened, by a switch that is off: the pages' bypass, said.
+        opened, closed = host.split("policies = local.family_web_production_open ? [")[1].split("] : [")
+        self.assertEqual(policies(closed), policies(stage))
+        self.assertTrue(policies(closed))
+        self.assertEqual(policies(opened), ["cloudflare_zero_trust_access_policy.family_stage_public_pages"])
 
     def test_the_custom_domain_routes_only_to_the_dedicated_worker_after_access(self):
         worker = block(TF, "cloudflare_workers_script", "family_public_pages")
