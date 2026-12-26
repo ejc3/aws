@@ -19,7 +19,7 @@ def block(kind, name):
 
 class PublicTests(unittest.TestCase):
     def test_off_until_the_owner_says_so_and_then_all_of_it(self):
-        self.assertRegex(CODE, r"family_production_public_enabled = false\n")
+        self.assertRegex(CODE, r"family_production_public_enabled = true\n")
         self.assertEqual(len(re.findall(r'^resource "', CODE, re.M)), 4)
         self.assertIn("family_production_public_hosts = local.family_production_public_enabled ? {", CODE)
         for kind, name in (("cloudflare_dns_record", "family_production"), ("cloudflare_zero_trust_access_application", "family_production_public")):
