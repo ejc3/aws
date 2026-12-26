@@ -3,13 +3,15 @@ python3 -S -B modules/family-recovery-key/tests/test_phone.py"""
 from datetime import datetime, timezone
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from made_up import Account, NOW  # noqa: E402
+from made_up import Account, approver, NOW  # noqa: E402
 import phone  # noqa: E402
 
 TOPIC = "arn:aws:sns:us-west-1:111122223333:family-stage-restore-uses"
@@ -18,10 +20,10 @@ STAMP = "2027-01-05T12:00:00.123Z"  # NOW
 
 
 class PhoneTests(unittest.TestCase):
-    def told(self, message, *, topic=TOPIC, stamp=STAMP, now=NOW, environment="stage", log=None, send=None):
+    def told(self, message, *, topic=TOPIC, stamp=STAMP, now=NOW, environment="stage", log=None, send=None, shows=True):
         sent = []
         sns = {"TopicArn": topic, "Message": message if isinstance(message, str) else json.dumps(message), **({"Timestamp": stamp} if stamp else {})}
-        phone.pass_on({"Records": [{"EventSource": "aws:sns", "Sns": sns}]}, TOPIC, environment, now, send or sent.append, log or (lambda line: None))
+        phone.pass_on({"Records": [{"EventSource": "aws:sns", "Sns": sns}]}, TOPIC, environment, now, send or sent.append, log or (lambda line: None), shows=shows)
         return sent[0] if sent else None
 
     def messages(self):
@@ -30,6 +32,15 @@ class PhoneTests(unittest.TestCase):
         account.ask(account.approve())
         account.ask("ABCDEFGW")
         return account.messages
+
+    def test_every_first_line_of_the_two_functions_is_known(self):
+        """Another one would reach the phone as "something came that can't be read here", without the code."""
+        for purpose in approver.PURPOSES:
+            begins = approver.headline(purpose, {"environment": "stage"})
+            message = f"{begins}: approve this only if every line matches the screen.\nCODE: ABCD2345"
+            self.assertEqual(self.told(message), message, purpose)
+            self.assertIn("came too late", self.told(message, now=NOW + 3600))
+        self.assertNotIn("ABCD2345", self.told("Family recovery key (stage), something else: x\nCODE: ABCD2345"))
 
     def test_what_the_two_functions_say_goes_on_as_it_is_and_is_never_logged(self):
         said = self.messages()
@@ -46,6 +57,35 @@ class PhoneTests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as failed:
             self.told(code, log=lines.append, send=fails)
         self.assertEqual((str(failed.exception), failed.exception.__cause__, lines), ("the message did not reach the phone", None, ['{"phone": "failed"}']))
+
+    def test_without_a_device_of_the_owner_s_own_telegram_gets_everything_but_the_code(self):
+        for message in self.messages():
+            told = self.told(message, shows=False)
+            if "CODE: " not in message:
+                self.assertEqual(told, message)
+                continue
+            secret = message.split("CODE: ")[1][:8]
+            self.assertNotIn(secret, told)
+            self.assertNotIn("CODE", told)
+            self.assertEqual(told, message.replace(f"CODE: {secret}", "The code is in the mail that only your own phone opens."))
+            self.assertIn("came too late", self.told(message, shows=False, now=NOW + 3600))
+        # a message that has it a second time shows nothing of itself
+        for more in ("\nthe same again: ABCD2345", "\nCODE: ABCD2345", " ABCD2345"):
+            told = self.told("Family recovery key (stage): x ABCD2345\nCODE: ABCD2345" + more, shows=False)
+            self.assertNotIn("ABCD2345", told)
+            self.assertIn("look at the mail", told)
+
+    def test_only_a_plain_yes_shows_a_code(self):
+        """What the function is told, as AWS gives it: anything else, or nothing, shows none."""
+        code, = [m for m in self.messages() if "CODE: " in m]
+        event = {"Records": [{"EventSource": "aws:sns", "Sns": {"TopicArn": TOPIC, "Message": code, "Timestamp": STAMP}}]}
+        for said, shown in (("yes", True), ("no", False), ("Yes", False), ("", False), (None, False)):
+            sent, env = [], {"TOPIC": TOPIC, "ENVIRONMENT": "stage", "SECRET": "x", **({} if said is None else {"SHOWS_CODE": said})}
+            boto3 = mock.Mock()
+            boto3.client.return_value.get_secret_value.return_value = {"SecretString": "{}"}
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.dict(sys.modules, boto3=boto3), mock.patch.object(phone, "telegram", lambda message, *_: sent.append(message)), mock.patch("time.time", lambda: NOW):
+                phone.handler(event, None)
+            self.assertEqual(sent[0] == code, shown, said)
 
     def test_a_code_that_comes_after_its_end_is_not_shown(self):
         code, = [m for m in self.messages() if "CODE: " in m]

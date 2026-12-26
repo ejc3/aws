@@ -93,6 +93,15 @@ class KeyCopiesTests(unittest.TestCase):
     def guard(self, who, action, resource, extra=None):
         return decide(self.r["guard_policy"], who, action, resource=resource, extra=extra)
 
+    def test_before_the_service_can_sign_in_nobody_writes_and_nobody_makes_its_role(self):
+        """The store then stands without the role. Its name is held: whoever could make it, or let somebody into it, could write a copy."""
+        for who in [w for w in HERE if w != COPIER]:
+            for name in COPIES:
+                self.assertEqual(self.guard(who, "s3:PutObject", name, NEW), "Deny", who)
+            self.assertEqual(self.guard(who, "logs:PutLogEvents", STREAM), "Deny", who)
+            for action in ("CreateRole", "UpdateAssumeRolePolicy", "PutRolePolicy", "AttachRolePolicy", "PassRole"):
+                self.assertEqual(self.guard(who, f"iam:{action}", COPIER), "NoGrant" if who == ADMIN else "Deny", (who, action))
+
     def test_the_copier_writes_new_objects_a_line_and_its_numbers(self):
         mine = self.r["copier_policy"]
         for name in COPIES:
@@ -297,9 +306,10 @@ class KeyCopiesTests(unittest.TestCase):
         for who in EVERYONE:
             self.assertEqual(decide(copier, who, "sts:AssumeRole"), "NoGrant", who)
 
-    def test_staging_is_off_by_default_and_names_nothing_of_productions(self):
+    def test_staging_is_off_by_default_and_nothing_of_productions_is_named(self):
         wiring = (ROOT / "family-key-copies.tf").read_text()
         self.assertRegex(wiring, r'variable "family_key_copies_stage_enabled" \{\s+type\s+= bool\s+default\s+= false')
+        self.assertRegex(wiring, r'variable "family_key_copies_stage_armed" \{\s+type\s+= bool\s+default\s+= false')
         self.assertIn("if var.family_key_copies_stage_enabled }", wiring)
         code = "\n".join(line for line in wiring.splitlines() if not line.lstrip().startswith("#"))
         self.assertNotRegex(code, r"family_(prod|backup)")

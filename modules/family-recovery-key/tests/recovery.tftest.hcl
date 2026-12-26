@@ -173,3 +173,123 @@ run "an_alarm_topic_elsewhere_is_refused" {
   variables { alarm_topic_arn = "arn:aws:sns:us-east-1:111122223333:example-alerts" }
   expect_failures = [var.alarm_topic_arn]
 }
+
+run "the_code_goes_by_message_unless_a_clean_device_was_said" {
+  command = plan
+  variables { people = ["arn:aws:iam::111122223333:user/family-stage-owner"] }
+  assert {
+    condition     = local.function.approver.settings.CODE_TO == "message"
+    error_message = "A person alone isn't enough: a program may see that window."
+  }
+}
+
+run "then_the_window_shows_it" {
+  command = plan
+  variables {
+    people         = ["arn:aws:iam::111122223333:user/family-stage-owner"]
+    code_in_window = true
+  }
+  assert {
+    condition     = local.function.approver.settings.CODE_TO == "person" && output.recovery_key.code_to == "person"
+    error_message = "And the check is told so."
+  }
+}
+
+run "never_to_a_machine" {
+  command = plan
+  variables { code_in_window = true }
+  expect_failures = [var.code_in_window]
+}
+
+run "by_itself_everything_is_as_designed" {
+  command = plan
+  variables { people = ["arn:aws:iam::111122223333:user/family-stage-owner"] }
+  assert {
+    condition = (
+      output.recovery_key.trial_waits == "86400" && length(output.recovery_key.loosened) == 0 && output.recovery_key.by_hand_until == null &&
+      local.function.approver.settings.TRIAL_WAITS == "86400" && local.function.handout.settings.TRIAL_WAITS == "86400" && aws_iam_role.taken["restore"].assume_role_policy == local.restore_trust
+    )
+    error_message = "A trial waits a day, nothing is loosened, and only the hand-out gives the restore's role."
+  }
+}
+
+run "in_the_test_phase_staging_shows_a_machine_the_code_and_says_what_is_loose" {
+  command = plan
+  variables { test_phase = { machine_approves = true, trial_waits_hours = 0, machine_sees_codes = true, also = ["example"] } }
+  assert {
+    condition = (
+      local.function.approver.settings.CODE_TO == "machine" && !contains(keys(local.function.handout.settings), "CODE_TO") && local.function.handout.settings.TRIAL_WAITS == "0" &&
+      join("; ", output.recovery_key.loosened) == "a machine approves and starts a restore; a trial doesn't wait a day; a machine sees the codes; example"
+    )
+    error_message = "Each of them stands in what the release reads."
+  }
+}
+
+run "once_a_person_approves_no_machine_sees_a_code" {
+  command = plan
+  variables {
+    people     = ["arn:aws:iam::111122223333:user/family-stage-owner"]
+    test_phase = { machine_approves = true, trial_waits_hours = 24, machine_sees_codes = true, also = [] }
+  }
+  assert {
+    condition     = local.function.approver.settings.CODE_TO == "message" && length(output.recovery_key.loosened) == 0
+    error_message = "The owner's own sign-in ends it, whatever else is still set."
+  }
+}
+
+run "a_trial_waits_a_day_or_not_at_all" {
+  command = plan
+  variables { test_phase = { machine_approves = true, trial_waits_hours = 1, machine_sees_codes = false, also = [] } }
+  expect_failures = [var.test_phase]
+}
+
+run "a_copy_opened_by_hand_changes_one_role" {
+  command = plan
+  variables {
+    rules_on = false
+    by_hand  = { until = "2026-12-29T20:00:00Z", open = true }
+  }
+  assert {
+    condition = (
+      aws_iam_role.taken["restore"].assume_role_policy == local.opened_trust && local.opened_trust != local.restore_trust && output.recovery_key.by_hand_until == "2026-12-29T20:00:00Z" &&
+      aws_iam_role.taken["practice"].assume_role_policy == local.restore_trust && aws_kms_key.recovery.policy == local.key_policy
+    )
+    error_message = "The restore's role alone can be taken from the administration machine as well, and the key's policy stays."
+  }
+}
+
+run "once_its_time_is_over_the_way_in_is_gone" {
+  command = plan
+  variables {
+    rules_on = false
+    by_hand  = { until = "2026-12-29T20:00:00Z", open = false }
+  }
+  assert {
+    condition     = aws_iam_role.taken["restore"].assume_role_policy == local.restore_trust && local.over[0].Effect == "Deny" && local.over[0].Action == "*" && output.recovery_key.by_hand_until == null
+    error_message = "And whoever still holds a session can do nothing."
+  }
+}
+
+run "never_by_hand_while_the_rules_are_on" {
+  command = plan
+  variables { by_hand = { until = "2026-12-29T20:00:00Z", open = true } }
+  expect_failures = [var.by_hand]
+}
+
+run "outside_staging_never_a_machine" {
+  command = plan
+  variables {
+    name   = "family-prod"
+    people = []
+    copies = { bucket = "family-prod-key-copies-111122223333", log_group = "/family/family-prod-key-copies" }
+    restores = {
+      cluster         = "family-prod-restores"
+      vpc             = "vpc-0123456789abcdef0"
+      subnets         = ["subnet-0123456789abcdef0"]
+      security_groups = ["sg-0123456789abcdef0"]
+      topic           = "family-prod-restore-uses"
+      runner          = { family = "family-prod-restore-keys", role = "family-prod-restore-keys", containers = ["restore"] }
+    }
+  }
+  expect_failures = [var.people]
+}

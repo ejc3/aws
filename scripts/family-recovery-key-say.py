@@ -210,7 +210,7 @@ def result(s3, name, key, restore):
         raise No("what the run wrote down of its reading doesn't read")
     if said["opened"] != "whole" or said.get("purpose") not in ("trial", "restore"):
         why = ", ".join(one for one in WHY if one in said["why"])
-        raise No(f"this reading doesn't count: {said['opened']}{f' ({why})' if why else ''}{'' if said.get('purpose') in ('trial', 'restore') else ', and it was practice'}")
+        raise No(f"this reading doesn't count: {said['opened']}{f' ({why})' if why else ''}{'' if said.get('purpose') in ('trial', 'restore') else ', and nothing real was opened'}")
     if not SET.fullmatch(str(said.get("set"))) or said.get("passedOver") != 0 or said["why"]:
         raise No("what the run wrote down of its reading doesn't read")
     return said
@@ -280,7 +280,12 @@ def say_opened(clients, name, key, where, now, restore):
     kept = keep(clients, name, key, said["set"], restore, now())  # first: if it fails, nothing was said yet
     put(clients["ssm"], places(name)["opened"], json.dumps({
         "v": 1, "environment": ENVIRONMENT[name], "account": key["account"], "key": key["arn"], "opened": written(opened), "opened_in": f"ejc3/aws{where}",
-        "rules_since": since, "written_at": written(now())}))
+        "rules_since": since, "written_at": written(now()),
+        # The version of dolphin-labs that the restore's program was built from. Production's release of the key service compares it with what it's about to put up: a newer service may write copies that an
+        # older program refuses. None if the run didn't name one whole, and then nothing with other copied tables is released.
+        "program": said["commit"] if re.fullmatch(r"[0-9a-f]{40}", str(said.get("commit"))) else None,
+        # What is looser than the design in the test phase (family-test-phase.tf), in words. The release that lets anybody besides the owner's household in asks for an empty list.
+        "loosened": key["loosened"]}))
     return f"said: the key opened the newest set whole, under the rules, on {written(opened)}.{kept}"
 
 
@@ -299,8 +304,8 @@ def main(arguments, text, connect=real, now=lambda: datetime.now(timezone.utc)):
         arguments[1] == "rules" and arguments[2] in ("on", "off") and len(arguments) == 3 or
         arguments[1] == "opened" and len(arguments) == 4 and re.fullmatch(r"#\d{4,}", arguments[2]) and RESTORE.fullmatch(arguments[3]))
     try:
-        key = json.loads(text)["stage" if arguments[0] == "family-stage" else "production"] if fits else None
-        whole = bool(key and all(key[part] for part in ("account", "admin_role", "arn", "code", "restores", "roles"))) and len(key["rules"]) == 2
+        key = json.loads(text)["stage" if arguments[0] == "family-stage" else "prod"] if fits else None
+        whole = bool(key and all(key[part] for part in ("account", "admin_role", "arn", "code", "restores", "roles")) and isinstance(key["loosened"], list)) and len(key["rules"]) == 2
     except (ValueError, KeyError, TypeError):
         whole = False
     if not whole:

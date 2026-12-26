@@ -71,12 +71,44 @@ resource "aws_organizations_policy" "guardrails" {
         Action   = "organizations:LeaveOrganization"
         Resource = "*"
       },
-      {
-        Sid      = "DenyIamUsersAndKeys"
-        Effect   = "Deny"
-        Action   = ["iam:CreateUser", "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"]
-        Resource = "*"
-      },
+      ], [for s in [
+        {
+          Sid      = "DenyIamUsersAndKeys"
+          Effect   = "Deny"
+          Action   = ["iam:CreateUser", "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"]
+          Resource = "*"
+        },
+        ] : s if length(var.person_users) == 0], [for s in [
+        # The one exception: users with a password for a person's own sign-in, by their full names. No access key, for them either.
+        {
+          Sid      = "DenyAccessKeys"
+          Effect   = "Deny"
+          Action   = "iam:CreateAccessKey"
+          Resource = "*"
+        },
+        {
+          Sid         = "DenyIamUsersButThese"
+          Effect      = "Deny"
+          Action      = ["iam:CreateUser", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"]
+          NotResource = [for name in var.person_users : "arn:aws:iam::*:user/${name}"]
+        },
+        # What is registered for one of them has to be a security key with a FIDO certificate of level 2 at least. "Pure Rich OS software implementations of
+        # Authenticators" don't meet level 2, by the Alliance's page on it (fidoalliance.org, "Authenticator Level 2"), and level 1 doesn't say that. AWS asks the
+        # Alliance's list once, at the registration. A passkey that a browser keeps has no certificate, nor has a code from an app, and afterwards they
+        # couldn't be told from a key. A negated condition is true as well when the request says nothing of it, or AWS knows no level.
+        {
+          Sid      = "OnlyACertifiedHardwareKey"
+          Effect   = "Deny"
+          Action   = "iam:EnableMFADevice"
+          Resource = "*"
+          # With a time given it refuses again from then on by itself, without an apply.
+          Condition = merge({ StringEquals = { "iam:RegisterSecurityKey" = "Activate" }, StringNotEquals = { "iam:FIDO-certification" = ["L2", "L2plus", "L3", "L3plus"] } },
+          { for operator, time in { DateGreaterThan = { "aws:CurrentTime" = var.person_keys_of_any_level_until } } : operator => time if var.person_keys_of_any_level_until != null })
+        },
+        { Sid = "NoCodeFromAnApp", Effect = "Deny", Action = "iam:EnableMFADevice", Resource = "*", Condition = { Null = { "iam:RegisterSecurityKey" = "true" } } },
+        { Sid = "NorIsOneMade", Effect = "Deny", Action = "iam:CreateVirtualMFADevice", Resource = "*" },
+        { Sid = "NoOtherCredentialForAProgram", Effect = "Deny", Action = ["iam:CreateServiceSpecificCredential", "iam:UploadSSHPublicKey", "iam:UploadSigningCertificate"], Resource = "*" },
+      ] : s if length(var.person_users) > 0], [
       {
         # aws:RequestedRegion is the endpoint, not where a bucket goes.
         Sid      = "DenyBucketsOutsideTheAppsRegion"
