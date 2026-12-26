@@ -1441,12 +1441,17 @@ To onboard a new rented MacRun unit safely without breaking simulator jobs (#146
 1. `--provision` installs the pool's Homebrew toolchain (`python@3.12`, `node@22`, `pnpm`, `scons`, `awscli`, `ffmpeg`,
    `xcodegen`, `cocoapods`, `fastlane`, `sdl2-compat`, `sdl3`), pinned `rustup` + Rust `1.99.1` and Apple/wasm targets,
    and the `iOS 26.5` simulator runtime, and writes `~/actions-runner/.env` and `.path`.
-2. `--verify` tests the toolchain under the runner service's exact `.path` (`env -i`), requires the Xcode that
+2. `--install-fseventsd-guard` installs `/usr/local/libexec/fseventsd-guard.sh` (`scripts/macrun-fseventsd-guard.sh`)
+   and `/Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist` (every 30 min as root), which restarts
+   `fseventsd` whenever its resident or compressed memory reaches 512 MiB (#1725: a 22-day `fseventsd` leak on
+   `macrun-unit-06` consumed ~19 GiB and starved parallel iOS Simulators).
+3. `--verify` tests the toolchain under the runner service's exact `.path` (`env -i`), requires the Xcode that
    dolphin-labs' workflows pin (27.2, 27B52) to be the selected one, creates and boots a throwaway
-   `iOS 26.5` simulator, plays a CoreAudio test, checks free disk (`>= 50 GiB`), and confirms zero code-signing identities.
-3. `--register` runs `--verify` first and registers the runner in **staged** mode with only its unit label
+   `iOS 26.5` simulator, plays a CoreAudio test, checks free disk (`>= 50 GiB`), confirms zero code-signing identities,
+   and confirms `fseventsd-guard` is installed.
+4. `--register` runs `--verify` first and registers the runner in **staged** mode with only its unit label
    (`macrun-unit-NN`), so it cannot pull queued CI jobs until targeted smoke jobs pass.
-4. `--promote` re-runs `--verify`, checks the runner is `online`, and adds `ios-pool`, `ios-simulator`, `ios-fast`,
+5. `--promote` re-runs `--verify`, checks the runner is `online`, and adds `ios-pool`, `ios-simulator`, `ios-fast`,
    `ios-audio`, and `bare-metal`; then add the unit to `runner-app.tf`, `scripts/simulator-listeners.sh`, and
    `scripts/bare-metal-runners.sh`.
 
