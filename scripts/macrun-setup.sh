@@ -183,7 +183,7 @@ INSTALLER
     # a trailing sudo -k clears any cached timestamp.
     ssh -T "${SSH_OPTS[@]}" "$DEST" "sudo -k -S -p '' /bin/bash -c $(printf '%q' "$root_installer"); rc=\$?; sudo -k 2>/dev/null || true; exit \$rc"
   elif ssh "${SSH_OPTS[@]}" "$DEST" 'sudo -n true' </dev/null >/dev/null 2>&1; then
-    ssh "${SSH_OPTS[@]}" "$DEST" 'sudo -n /bin/bash -seuo pipefail' <<<"$root_installer"
+    ssh "${SSH_OPTS[@]}" "$DEST" "sudo -n /bin/bash -c $(printf '%q' "$root_installer")" </dev/null
   else
     ssh -tt "${SSH_OPTS[@]}" "$DEST" "sudo -k /bin/bash -c $(printf '%q' "$root_installer"); rc=\$?; sudo -k 2>/dev/null || true; exit \$rc"
   fi

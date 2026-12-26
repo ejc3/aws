@@ -100,7 +100,8 @@ class MacRunSetupTests(unittest.TestCase):
         self.assertIn("</dev/null", ssh_calls[0]["stdin"])
         self.assertIn('xcodebuild -downloadPlatform iOS -buildVersion "23F77" </dev/null', ssh_calls[0]["stdin"])
         self.assertIn("sudo -n true", " ".join(ssh_calls[1]["argv"]))
-        self.assertIn("com.dolphinlabs.fseventsd-guard.plist", ssh_calls[2]["stdin"])
+        self.assertIn("sudo -n /bin/bash -c ", " ".join(ssh_calls[2]["argv"]))
+        self.assertIn("com.dolphinlabs.fseventsd-guard.plist", " ".join(ssh_calls[2]["argv"]))
         self.assertIn("env -i HOME=", ssh_calls[3]["stdin"])
         self.assertIn("python3.12 --version", ssh_calls[3]["stdin"])
         self.assertIn("xcrun simctl boot", ssh_calls[3]["stdin"])
@@ -161,8 +162,14 @@ class MacRunSetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(ssh_calls), 2)
         self.assertIn("sudo -n true", " ".join(ssh_calls[0]["argv"]))
-        self.assertIn("sudo -n /bin/bash -seuo pipefail", " ".join(ssh_calls[1]["argv"]))
-        self.assert_valid_guard_installer_payload(ssh_calls[1]["stdin"])
+        remote_cmd = ssh_calls[1]["argv"][-1]
+        self.assertTrue(remote_cmd.startswith("sudo -n /bin/bash -c "))
+        # Decode the printf-%q-escaped script using bash itself (exact remote shell behavior).
+        decoded = subprocess.run(
+            ["bash", "-c", "printf '%s' " + remote_cmd.removeprefix("sudo -n /bin/bash -c ")],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assert_valid_guard_installer_payload(decoded)
 
     def test_install_fseventsd_guard_falls_back_to_interactive_tty_when_sudo_n_fails(self):
         result, ssh_calls, _ = self.run_script(
