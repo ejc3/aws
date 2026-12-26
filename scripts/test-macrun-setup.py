@@ -2,9 +2,11 @@
 """Offline tests for scripts/macrun-setup.sh: argument validation, Rust pin parity with mac-vm-setup.sh,
 staged-only registration, preflight gating before register/promote, and stdin safety for installers."""
 
+import base64
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import tempfile
@@ -22,8 +24,6 @@ stdin = sys.stdin.read()
 with open(log, "a") as fh:
     fh.write(json.dumps({"argv": sys.argv[1:], "stdin": stdin}) + "\n")
 cmd = " ".join(sys.argv[1:])
-if "mktemp /tmp/install-fseventsd-guard" in cmd:
-    print("/tmp/install-fseventsd-guard.TEST123")
 if "sudo -n true" in cmd and os.environ.get("FAIL_SUDO_N") == "1":
     sys.exit(1)
 if os.environ.get("FAIL_VERIFY") == "1" and "VERIFY_OK" in stdin:
@@ -90,23 +90,55 @@ class MacRunSetupTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2, bad)
             self.assertEqual(ssh_calls, [])
 
-    def test_default_provisions_and_verifies_without_registering(self):
+    def test_default_provisions_installs_guard_and_verifies_without_registering(self):
         result, ssh_calls, gh_calls = self.run_script(["macrun-unit-17", "runner@100.79.165.111"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(ssh_calls), 2)
+        # provision, sudo -n check, install_fseventsd_guard, verify
+        self.assertEqual(len(ssh_calls), 4)
         self.assertIn("python@3.12", ssh_calls[0]["stdin"])
         self.assertIn("brew install --quiet", ssh_calls[0]["stdin"])
         self.assertIn("</dev/null", ssh_calls[0]["stdin"])
         self.assertIn('xcodebuild -downloadPlatform iOS -buildVersion "23F77" </dev/null', ssh_calls[0]["stdin"])
-        self.assertIn("env -i HOME=", ssh_calls[1]["stdin"])
-        self.assertIn("python3.12 --version", ssh_calls[1]["stdin"])
-        self.assertIn("xcrun simctl boot", ssh_calls[1]["stdin"])
-        self.assertIn("0 valid identities found", ssh_calls[1]["stdin"])
-        self.assertIn("/usr/local/libexec/fseventsd-guard.sh", ssh_calls[1]["stdin"])
-        self.assertIn("/Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist", ssh_calls[1]["stdin"])
+        self.assertIn("sudo -n true", " ".join(ssh_calls[1]["argv"]))
+        self.assertIn("com.dolphinlabs.fseventsd-guard.plist", ssh_calls[2]["stdin"])
+        self.assertIn("env -i HOME=", ssh_calls[3]["stdin"])
+        self.assertIn("python3.12 --version", ssh_calls[3]["stdin"])
+        self.assertIn("xcrun simctl boot", ssh_calls[3]["stdin"])
+        self.assertIn("0 valid identities found", ssh_calls[3]["stdin"])
+        self.assertIn("/usr/local/libexec/fseventsd-guard.sh", ssh_calls[3]["stdin"])
+        self.assertIn("/Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist", ssh_calls[3]["stdin"])
+        self.assertIn("/usr/bin/plutil -lint /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist", ssh_calls[3]["stdin"])
+        self.assertIn("/bin/launchctl print system/com.dolphinlabs.fseventsd-guard", ssh_calls[3]["stdin"])
         self.assertEqual(gh_calls, [])
 
-    def test_install_fseventsd_guard_stages_launchdaemon_and_keeps_sudo_secret_off_argv(self):
+    def assert_valid_guard_installer_payload(self, installer_text):
+        self.assertIn("exec </dev/null", installer_text)
+        self.assertIn("export PATH=/usr/bin:/bin:/usr/sbin:/sbin", installer_text)
+        self.assertIn("check_root_dir /usr/local", installer_text)
+        self.assertIn("mktemp -d /var/tmp/fseventsd-guard.XXXXXX", installer_text)
+        self.assertLess(
+            installer_text.index('/usr/bin/plutil -lint "$stage/com.dolphinlabs.fseventsd-guard.plist"'),
+            installer_text.index('mv -f "$stage/com.dolphinlabs.fseventsd-guard.plist"'),
+        )
+        self.assertLess(
+            installer_text.index("/usr/local/libexec/fseventsd-guard.sh\n"),
+            installer_text.index("/bin/launchctl bootstrap system /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist"),
+        )
+        self.assertIn("while /bin/launchctl print system/com.dolphinlabs.fseventsd-guard", installer_text)
+        # Decode embedded base64 payloads and verify exact script + valid plist XML.
+        m_guard = re.search(r"printf '%s' '([A-Za-z0-9+/=]+)' \| /usr/bin/base64 -D > \"\$stage/fseventsd-guard\.sh\"", installer_text)
+        m_plist = re.search(r"printf '%s' '([A-Za-z0-9+/=]+)' \| /usr/bin/base64 -D > \"\$stage/com\.dolphinlabs\.fseventsd-guard\.plist\"", installer_text)
+        self.assertIsNotNone(m_guard)
+        self.assertIsNotNone(m_plist)
+        self.assertEqual(base64.b64decode(m_guard.group(1)), GUARD_SCRIPT.read_bytes())
+        plist = plistlib.loads(base64.b64decode(m_plist.group(1)))
+        self.assertEqual(plist["Label"], "com.dolphinlabs.fseventsd-guard")
+        self.assertEqual(plist["ProgramArguments"], ["/usr/local/libexec/fseventsd-guard.sh"])
+        self.assertEqual(plist["StartInterval"], 1800)
+        self.assertEqual(plist["ProcessType"], "Standard")
+        self.assertTrue(plist["RunAtLoad"])
+
+    def test_install_fseventsd_guard_stdin_mode_avoids_tmp_script_and_keeps_sudo_secret_off_argv(self):
         result, ssh_calls, gh_calls = self.run_script(
             ["macrun-unit-06", "runner@100.88.71.75", "--install-fseventsd-guard"],
             env_extra={"MACRUN_SUDO_STDIN": "1"},
@@ -114,28 +146,36 @@ class MacRunSetupTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(gh_calls, [])
-        self.assertEqual(len(ssh_calls), 3)
-        self.assertIn("mktemp /tmp/install-fseventsd-guard", " ".join(ssh_calls[0]["argv"]))
-        staged = ssh_calls[1]["stdin"]
-        self.assertIn("com.dolphinlabs.fseventsd-guard.plist", staged)
-        self.assertIn("/usr/local/libexec/fseventsd-guard.sh", staged)
-        self.assertIn("plutil -lint /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist", staged)
-        self.assertIn("launchctl bootstrap system /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist", staged)
-        exec_cmd = " ".join(ssh_calls[2]["argv"])
-        self.assertIn("sudo -S -p '' /bin/bash '/tmp/install-fseventsd-guard.TEST123'", exec_cmd)
-        self.assertIn("rm -f '/tmp/install-fseventsd-guard.TEST123'", exec_cmd)
-        self.assertEqual(ssh_calls[2]["stdin"], "FAKE_SUDO_PASS\n")
+        self.assertEqual(len(ssh_calls), 1)
+        exec_cmd = " ".join(ssh_calls[0]["argv"])
+        self.assertIn("sudo -k -S -p '' /bin/bash -c ", exec_cmd)
+        self.assertIn("sudo -k 2>/dev/null || true", exec_cmd)
+        self.assertNotIn("/tmp/install-fseventsd-guard", exec_cmd)
+        self.assertEqual(ssh_calls[0]["stdin"], "FAKE_SUDO_PASS\n")
         self.assertNotIn("FAKE_SUDO_PASS", exec_cmd)
-        self.assertNotIn("FAKE_SUDO_PASS", staged)
 
     def test_install_fseventsd_guard_uses_sudo_n_when_available(self):
         result, ssh_calls, _ = self.run_script(
             ["macrun-unit-17", "runner@100.79.165.111", "--install-fseventsd-guard"]
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(ssh_calls), 4)
-        self.assertIn("sudo -n true", " ".join(ssh_calls[2]["argv"]))
-        self.assertIn("sudo -n /bin/bash '/tmp/install-fseventsd-guard.TEST123'", " ".join(ssh_calls[3]["argv"]))
+        self.assertEqual(len(ssh_calls), 2)
+        self.assertIn("sudo -n true", " ".join(ssh_calls[0]["argv"]))
+        self.assertIn("sudo -n /bin/bash -seuo pipefail", " ".join(ssh_calls[1]["argv"]))
+        self.assert_valid_guard_installer_payload(ssh_calls[1]["stdin"])
+
+    def test_install_fseventsd_guard_falls_back_to_interactive_tty_when_sudo_n_fails(self):
+        result, ssh_calls, _ = self.run_script(
+            ["macrun-unit-17", "runner@100.79.165.111", "--install-fseventsd-guard"],
+            env_extra={"FAIL_SUDO_N": "1"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(ssh_calls), 2)
+        self.assertIn("sudo -n true", " ".join(ssh_calls[0]["argv"]))
+        self.assertIn("-tt", ssh_calls[1]["argv"])
+        exec_cmd = " ".join(ssh_calls[1]["argv"])
+        self.assertIn("sudo -k /bin/bash -c ", exec_cmd)
+        self.assertNotIn("/tmp/install-fseventsd-guard", exec_cmd)
 
     def test_verify_passes_only_the_xcode_the_jobs_are_pinned_to(self):
         # The part of the remote check that reads Xcode, run here with a stand-in xcodebuild.
@@ -197,18 +237,23 @@ class MacRunSetupTests(unittest.TestCase):
 
 
 class FseventsdGuardTests(unittest.TestCase):
-    def run_guard(self, *, pid="109", rss_kib="6880", top_mem="3824K", top_cmprs="0B", threshold_mib="512"):
+    def run_guard(self, *, pid="109", rss_kib="6880", top_mem="3824K", top_cmprs="0B", top_output=None, threshold_mib="512"):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp, "bin")
             bin_dir.mkdir()
-            kill_log = Path(tmp, "killall.log")
+            kill_log = Path(tmp, "kill.log")
+            pgrep_log = Path(tmp, "pgrep.log")
             guard_log = Path(tmp, "guard.log")
 
+            top_body = (
+                f"#!/bin/sh\nprintf '%s' '{top_output}'\n"
+                if top_output is not None
+                else f"#!/bin/sh\nprintf 'PID    MEM   CMPRS\\n%s  %s %s\\n' '{pid}' '{top_mem}' '{top_cmprs}'\n"
+            )
             stubs = {
-                "pgrep": f"#!/bin/sh\n[ -n '{pid}' ] && printf '%s\\n' '{pid}' || exit 1\n",
+                "pgrep": f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{pgrep_log}'\n[ -n '{pid}' ] && printf '%s\\n' '{pid}' || exit 1\n",
                 "ps": f"#!/bin/sh\nprintf '  %s\\n' '{rss_kib}'\n",
-                "top": f"#!/bin/sh\nprintf 'PID    MEM   CMPRS\\n%s  %s %s\\n' '{pid}' '{top_mem}' '{top_cmprs}'\n",
-                "killall": f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{kill_log}'\n",
+                "top": top_body,
                 "logger": "#!/bin/sh\nexit 0\n",
             }
             for name, body in stubs.items():
@@ -216,46 +261,84 @@ class FseventsdGuardTests(unittest.TestCase):
                 p.write_text(body)
                 p.chmod(0o755)
 
+            # Intercept bash's builtin `kill` by wrapping invocation with a shell function.
+            wrapper = (
+                f'kill() {{ printf "%s\\n" "$*" >> "{kill_log}"; }}\n'
+                f'export -f kill\n'
+                f'exec bash "{GUARD_SCRIPT}"\n'
+            )
             env = dict(
                 os.environ,
                 PATH=f"{bin_dir}:{os.environ['PATH']}",
                 FSEVENTSD_GUARD_MAX_MIB=threshold_mib,
                 FSEVENTSD_GUARD_LOG=str(guard_log),
             )
-            result = subprocess.run(["bash", str(GUARD_SCRIPT)], env=env, capture_output=True, text=True, timeout=10)
+            result = subprocess.run(["bash", "-c", wrapper], env=env, capture_output=True, text=True, timeout=10)
             kills = kill_log.read_text().splitlines() if kill_log.exists() else []
+            pgreps = pgrep_log.read_text().splitlines() if pgrep_log.exists() else []
             logs = guard_log.read_text().splitlines() if guard_log.exists() else []
-            return result, kills, logs
+            return result, kills, logs, pgreps
 
     def test_healthy_fseventsd_is_left_alone(self):
-        result, kills, logs = self.run_guard(pid="82596", rss_kib="6880", top_mem="3824K", top_cmprs="0B")
+        result, kills, logs, pgreps = self.run_guard(pid="82596", rss_kib="6880", top_mem="3824K", top_cmprs="0B")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(pgreps, ["-u 0 -x fseventsd"])
         self.assertEqual(kills, [])
         self.assertEqual(logs, [])
 
+    def test_threshold_boundary_511m_vs_512m(self):
+        r1, kills1, _, _ = self.run_guard(pid="109", rss_kib="1024", top_mem="511M", top_cmprs="0B")
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertEqual(kills1, [])
+        r2, kills2, _, _ = self.run_guard(pid="109", rss_kib="1024", top_mem="512M", top_cmprs="0B")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertEqual(kills2, ["-TERM 109"])
+
     def test_restarts_when_compressed_memory_leaks_even_with_low_rss(self):
         # Mirrors macrun-unit-06 (#1725) where fseventsd leaked 15G into the compressor.
-        result, kills, logs = self.run_guard(pid="109", rss_kib="65536", top_mem="128M", top_cmprs="15G+")
+        result, kills, logs, _ = self.run_guard(pid="109", rss_kib="65536", top_mem="4.6G", top_cmprs="15G+")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(kills, ["fseventsd"])
+        self.assertEqual(kills, ["-TERM 109"])
         self.assertEqual(len(logs), 1)
         self.assertIn("pid=109", logs[0])
         self.assertIn("cmprs=15G+", logs[0])
 
-    def test_restarts_when_rss_exceeds_threshold(self):
-        result, kills, logs = self.run_guard(pid="109", rss_kib="600000", top_mem="400M", top_cmprs="0B")
+    def test_parses_fractional_g_and_t_units(self):
+        r1, kills1, _, _ = self.run_guard(pid="109", rss_kib="1024", top_mem="0.5G", top_cmprs="0B")
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertEqual(kills1, ["-TERM 109"])
+        r2, kills2, _, _ = self.run_guard(pid="109", rss_kib="1024", top_mem="0B", top_cmprs="1T")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertEqual(kills2, ["-TERM 109"])
+
+    def test_restarts_when_rss_exceeds_threshold_even_when_top_is_empty(self):
+        result, kills, logs, _ = self.run_guard(pid="109", rss_kib="600000", top_output="")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(kills, ["fseventsd"])
+        self.assertEqual(kills, ["-TERM 109"])
         self.assertEqual(len(logs), 1)
 
+    def test_handles_non_numeric_and_leading_zero_rss_safely(self):
+        r1, kills1, _, _ = self.run_guard(pid="109", rss_kib="-", top_mem="3824K", top_cmprs="0B")
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertEqual(kills1, [])
+        r2, kills2, _, _ = self.run_guard(pid="109", rss_kib="08192", top_mem="3824K", top_cmprs="0B")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertEqual(kills2, [])
+
+    def test_rejects_invalid_threshold(self):
+        for bad in ("0", "-5", "abc"):
+            r, kills, _, _ = self.run_guard(threshold_mib=bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertEqual(kills, [])
+
     def test_restarts_when_mem_plus_cmprs_crosses_threshold(self):
-        result, kills, logs = self.run_guard(pid="109", rss_kib="300000", top_mem="300M", top_cmprs="250M")
+        result, kills, logs, _ = self.run_guard(pid="109", rss_kib="300000", top_mem="300M", top_cmprs="250M")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(kills, ["fseventsd"])
+        self.assertEqual(kills, ["-TERM 109"])
         self.assertEqual(len(logs), 1)
 
     def test_missing_fseventsd_exits_cleanly(self):
-        result, kills, logs = self.run_guard(pid="")
+        result, kills, logs, _ = self.run_guard(pid="")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(kills, [])
         self.assertEqual(logs, [])

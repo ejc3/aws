@@ -1448,7 +1448,8 @@ To onboard a new rented MacRun unit safely without breaking simulator jobs (#146
 3. `--verify` tests the toolchain under the runner service's exact `.path` (`env -i`), requires the Xcode that
    dolphin-labs' workflows pin (27.2, 27B52) to be the selected one, creates and boots a throwaway
    `iOS 26.5` simulator, plays a CoreAudio test, checks free disk (`>= 50 GiB`), confirms zero code-signing identities,
-   and confirms `fseventsd-guard` is installed.
+   and confirms `fseventsd-guard` is installed, valid (`plutil -lint`), and loaded in `launchd`. (Running with no mode
+   flag runs `--provision`, `--install-fseventsd-guard`, and `--verify` in order.)
 4. `--register` runs `--verify` first and registers the runner in **staged** mode with only its unit label
    (`macrun-unit-NN`), so it cannot pull queued CI jobs until targeted smoke jobs pass.
 5. `--promote` re-runs `--verify`, checks the runner is `online`, and adds `ios-pool`, `ios-simulator`, `ios-fast`,

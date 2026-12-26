@@ -12,10 +12,16 @@ set -euo pipefail
 THRESHOLD_MIB=${FSEVENTSD_GUARD_MAX_MIB:-512}
 LOG_FILE=${FSEVENTSD_GUARD_LOG:-/var/log/fseventsd-guard.log}
 
+if [[ ! $THRESHOLD_MIB =~ ^[0-9]+$ ]] || [ "$((10#$THRESHOLD_MIB))" -le 0 ]; then
+  echo "fseventsd-guard: invalid FSEVENTSD_GUARD_MAX_MIB='$THRESHOLD_MIB' (expected positive integer)" >&2
+  exit 2
+fi
+THRESHOLD_MIB=$((10#$THRESHOLD_MIB))
+
 # Parse a macOS `top` memory size token (e.g. 3824K, 512M, 4.6G, 15G+, 0B) to MiB (integer).
 to_mib() {
-  awk -v tok="$1" 'BEGIN {
-    gsub(/[+-]$/, "", tok)
+  LC_ALL=C awk -v tok="$1" 'BEGIN {
+    sub(/[+-]$/, "", tok)
     if (tok ~ /^[0-9]+(\.[0-9]+)?[Bb]?$/) { sub(/[Bb]$/, "", tok); printf "%d\n", tok / 1048576; exit }
     if (tok ~ /^[0-9]+(\.[0-9]+)?[Kk]$/)  { sub(/[Kk]$/, "", tok); printf "%d\n", tok / 1024; exit }
     if (tok ~ /^[0-9]+(\.[0-9]+)?[Mm]$/)  { sub(/[Mm]$/, "", tok); printf "%d\n", tok; exit }
@@ -25,11 +31,12 @@ to_mib() {
   }'
 }
 
-pid=$(pgrep -x fseventsd | head -n 1 || true)
-[ -n "$pid" ] || exit 0
+pid=$(pgrep -u 0 -x fseventsd | head -n 1 || true)
+[[ $pid =~ ^[0-9]+$ ]] || exit 0
 
 rss_kib=$(ps -p "$pid" -o rss= 2>/dev/null | tr -d '[:space:]' || true)
-rss_mib=$(( ${rss_kib:-0} / 1024 ))
+[[ $rss_kib =~ ^[0-9]+$ ]] || rss_kib=0
+rss_mib=$(( 10#$rss_kib / 1024 ))
 
 # top reports MEM (physical footprint) and CMPRS (compressed pages); a leak can live
 # mostly in the compressor (e.g. 4.6G MEM + 15G CMPRS on macrun-unit-06).
@@ -41,8 +48,6 @@ cmprs_mib=$(to_mib "${cmprs_tok:-0B}")
 total_mib=$(( mem_mib + cmprs_mib ))
 
 peak_mib=$rss_mib
-[ "$mem_mib" -gt "$peak_mib" ] && peak_mib=$mem_mib
-[ "$cmprs_mib" -gt "$peak_mib" ] && peak_mib=$cmprs_mib
 [ "$total_mib" -gt "$peak_mib" ] && peak_mib=$total_mib
 
 if [ "$peak_mib" -ge "$THRESHOLD_MIB" ]; then
@@ -50,5 +55,5 @@ if [ "$peak_mib" -ge "$THRESHOLD_MIB" ]; then
   msg="$ts fseventsd-guard: restarting fseventsd (pid=$pid rss=${rss_mib}MiB mem=${mem_tok:-?} cmprs=${cmprs_tok:-?} peak=${peak_mib}MiB >= ${THRESHOLD_MIB}MiB)"
   printf '%s\n' "$msg" >> "$LOG_FILE" 2>/dev/null || true
   logger -t fseventsd-guard "$msg" 2>/dev/null || true
-  killall fseventsd
+  kill -TERM "$pid" 2>/dev/null || true
 fi
