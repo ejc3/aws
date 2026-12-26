@@ -111,6 +111,20 @@ class JobTests(unittest.TestCase):
             for m in re.finditer(r'"lambda:UpdateFunctionCode".*', code(text)):
                 self.assertNotIn("lights_erasure", m.group(), name)
 
+    def test_only_administration_and_its_own_job_read_its_token(self):
+        pol = block('resource "aws_secretsmanager_secret_policy"', "lights_erasure_access")
+        self.assertIn("for_each   = local.lights_erasure_sites", pol)
+        self.assertEqual(re.findall(r'"(secretsmanager:\w+)"', pol), ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"])
+        self.assertRegex(pol, r'Effect\s+= "Deny"\s+Principal = "\*"')
+        self.assertIn('ArnNotLike = { "aws:PrincipalArn" = concat(local.lights_gear_photos_archive_admins, [aws_iam_role.lights_erasure[each.key].arn]) }', pol)
+        # The value is written only once the policy stands.
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.lights_erasure_access]",
+                      block('resource "aws_secretsmanager_secret_version"', "lights_erasure_access"))
+
+    def test_the_first_run_finds_what_it_needs(self):
+        self.assertIn("depends_on = [aws_iam_role_policy.lights_erasure_scheduler, aws_secretsmanager_secret_version.lights_erasure_access]",
+                      block('resource "aws_scheduler_schedule"'))
+
     def test_nothing_retries_or_opens_it(self):
         self.assertIn("maximum_retry_attempts       = 0", block('resource "aws_lambda_function_event_invoke_config"'))
         for kind in ("aws_lambda_function_url", "aws_lambda_permission"):

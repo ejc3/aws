@@ -109,7 +109,16 @@ class ArchiveTests(unittest.TestCase):
                 "DenyInsecureTransport",
                 "OnlyAdministrationAndTheErasureJobRemoveVersions",
                 "OnlyAdministrationChangesTheRules",
+                "OnlyAdministrationReadsAFile",
             ],
+        )
+        self.assertEqual(
+            re.findall(r'"(s3:\w+)"', parts["OnlyAdministrationReadsAFile"]),
+            ["s3:GetObject", "s3:GetObjectVersion"],
+        )
+        self.assertIn(
+            'Condition = { ArnNotLike = { "aws:PrincipalArn" = local.lights_gear_photos_archive_admins } }',
+            parts["OnlyAdministrationReadsAFile"],
         )
         for statement in parts.values():
             self.assertRegex(statement, r'Effect\s+= "Deny"\s+Principal\s+= "\*"')
@@ -154,7 +163,7 @@ class KeyTests(unittest.TestCase):
 
     def test_the_user_is_productions_own_with_only_that_policy_here(self):
         self.assertIn(
-            'name     = "lights-photos-worker-prod"', block('resource "aws_iam_user"')
+            'name       = "lights-photos-worker-prod"', block('resource "aws_iam_user"')
         )
         self.assertEqual(code(TF).count('resource "aws_iam_user_policy"'), 1)
         self.assertIn(

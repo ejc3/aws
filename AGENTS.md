@@ -2136,6 +2136,11 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   key goes into `workers-prod/lights/terraform`. On first activation, allow 15 minutes for S3 versioning to propagate
   after both buckets are enabled. After the apply succeeds and the site deploy finishes, run `scripts/workers-prod-secrets.sh lights`.
   The authenticated `/api/health` reports `photos: on`, `sequences: on` and `erasures: ledger on`.
+- **Lights production is guarded from the constellation account's administrator** (`lights-prod-guard.tf`):
+  `constellation-terraform`, which fcvm-metal-arm and the owner's nextjs-ct container can take, neither reads nor changes production's archives,
+  deletion ledger and job token (a resource control policy), nor changes the site's user and keys, the deletion job, its roles,
+  log, schedule and alarms (a service control policy). Only `OrganizationAccountAccessRole` does, so those changes are applied from
+  this repository. The file says what the policies do not stop. Staging's are not covered.
 - **Lights' deletions leave the archives by day 30** (`lights-erasure.tf`): the site writes a signed record of a finished
   deletion to the ledger bucket `lights-erasures-<site>-<id>`; the Lambda `lights-erasure-<site>` (constellation account,
   every 6 hours) removes every version under the prefixes it names from the photo and sequence archives, and lists again to
@@ -2143,7 +2148,7 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   held to its sha256: no CI role may update it. Stop it: the schedule's `state = "DISABLED"`. Look only: `dry_run = true`.
   Staging and production each have their own ledger, key, function and token. After an apply that changes a key or a ledger, that
   site's loader (`scripts/workers-stage-secrets.sh lights`, `scripts/workers-prod-secrets.sh lights`) once a deploy has finished.
-  Alarms `lights-erasure-*` on `constellation-alerts`.
+  Alarms `lights-erasure-*` on `constellation-alerts`. Each job's Access token is readable by administration and that job only.
 - **Lights' photos of gear** (`lights-gear-photos.tf`): people attach photos to the parts they have; the Worker
   `lights-stage` shrinks each to a JPEG, checks it with Rekognition `DetectModerationLabels` (us-west-1) and keeps it only
   when it passes. Primary: the private R2 bucket `lights-gear-photos` (no public domain, `prevent_destroy`, bound in

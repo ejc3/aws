@@ -16,7 +16,8 @@
 # The rules are staging's, for the same reasons (lights-gear-photos.tf, lights-own-shows.tf): a current file never
 # expires; a version that stopped being current leaves after 5 days, so a deletion carried out on day 23 of a request is
 # gone from both copies inside the 30 days the policy promises; only administration and production's erasure job
-# (lights-erasure.tf) remove a version, and only administration changes a rule.
+# (lights-erasure.tf) remove a version, and only administration changes a rule. Unlike staging's, only administration reads a
+# file, and the account's own administrator is held to all of it (lights-prod-guard.tf).
 #
 # Spend: Rekognition about $1 per 1,000 pictures, 50 a day an account at most (the Worker's limits.ts); S3 Standard for
 # what people keep. lights-gear-photos.tf's hourly alarm counts the whole constellation account's picture checks, so
@@ -48,10 +49,11 @@ locals {
 
 # ------------------------------------------------------------------------------------------------ second copies: S3
 resource "aws_s3_bucket" "lights_prod_archives" {
-  provider = aws.constellation
-  for_each = local.lights_prod_archives
-  bucket   = each.value.bucket
-  tags     = { Name = "lights-${each.key}-archive-prod", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  provider   = aws.constellation
+  for_each   = local.lights_prod_archives
+  bucket     = each.value.bucket
+  tags       = { Name = "lights-${each.key}-archive-prod", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  depends_on = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
   lifecycle {
     prevent_destroy = true
   }
@@ -155,6 +157,15 @@ resource "aws_s3_bucket_policy" "lights_prod_archives" {
         Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.lights_gear_photos_archive_admins, [aws_iam_role.lights_erasure["prod"].arn]) } }
       },
       {
+        # The site writes here and never reads: a copy is read back by administration alone.
+        Sid       = "OnlyAdministrationReadsAFile"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource  = "${aws_s3_bucket.lights_prod_archives[each.key].arn}/*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = local.lights_gear_photos_archive_admins } }
+      },
+      {
         Sid       = "OnlyAdministrationChangesTheRules"
         Effect    = "Deny"
         Principal = "*"
@@ -195,9 +206,10 @@ data "aws_iam_policy_document" "lights_prod_archives" {
 }
 
 resource "aws_iam_user" "lights_prod_archives" {
-  provider = aws.constellation
-  name     = "lights-photos-worker-prod"
-  tags     = { Name = "lights-photos-worker-prod", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  provider   = aws.constellation
+  name       = "lights-photos-worker-prod"
+  tags       = { Name = "lights-photos-worker-prod", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  depends_on = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
 }
 
 resource "aws_iam_user_policy" "lights_prod_archives" {

@@ -22,6 +22,8 @@
 # versions, and only for a record that key cannot forge. The signing key sits in the Worker's container with its other
 # secrets, so whoever controls the whole Worker could forge one: the 3 days and the 25 give time to see it.
 #
+# Production's half is also guarded from the constellation account's own administrator (lights-prod-guard.tf). Staging's is not.
+#
 # The code is lights-erasure/index.mjs, built in dolphin-labs (apps/lights/erasure, `pnpm --filter @lights/erasure bundle`)
 # at commit 100b03f5e8, and changes only by a pull request here: no CI role may update it, since whoever can change it can
 # empty the archives. scripts/test-lights-erasure.py holds the file to its sha256.
@@ -98,10 +100,11 @@ locals {
 
 # ------------------------------------------------------------------------------------------------ the ledger
 resource "aws_s3_bucket" "lights_erasure" {
-  provider = aws.constellation
-  for_each = local.lights_erasure_sites
-  bucket   = "lights-erasures-${each.key}-${local.constellation_account_id}"
-  tags     = { Name = "lights-erasures-${each.key}", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  provider   = aws.constellation
+  for_each   = local.lights_erasure_sites
+  bucket     = "lights-erasures-${each.key}-${local.constellation_account_id}"
+  tags       = { Name = "lights-erasures-${each.key}", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  depends_on = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
   lifecycle {
     prevent_destroy = true
   }
@@ -276,7 +279,8 @@ resource "aws_iam_role" "lights_erasure" {
       Action    = "sts:AssumeRole"
     }]
   })
-  tags = { Name = local.lights_erasure_name[each.key], Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  tags       = { Name = local.lights_erasure_name[each.key], Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  depends_on = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
 }
 
 # It can read no photo and no sequence, and write to neither archive.
@@ -473,6 +477,9 @@ resource "aws_scheduler_schedule" "lights_erasure" {
       maximum_event_age_in_seconds = 3600
     }
   }
+
+  # The first run may come at once: it needs leave to start the job, and the job its token.
+  depends_on = [aws_iam_role_policy.lights_erasure_scheduler, aws_secretsmanager_secret_version.lights_erasure_access]
 }
 
 # ------------------------------------------------------------------------------------------------ asking the site what it owes
@@ -501,6 +508,27 @@ resource "aws_secretsmanager_secret" "lights_erasure_access" {
   name        = "${local.lights_erasure_name[each.key]}/access"
   description = "Cloudflare Access service token the Lights erasure job asks /api/health with (ejc3/aws lights-erasure.tf)"
   tags        = { Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  depends_on  = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
+}
+
+# Its own policy, on both sites. Staging's holds against the account's everyday roles, not against its administrator, who
+# could take it away; production's cannot be taken away from inside the account (lights-prod-guard.tf).
+resource "aws_secretsmanager_secret_policy" "lights_erasure_access" {
+  provider   = aws.constellation
+  for_each   = local.lights_erasure_sites
+  secret_arn = aws_secretsmanager_secret.lights_erasure_access[each.key].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationAndThisSitesJobRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+      Resource  = aws_secretsmanager_secret.lights_erasure_access[each.key].arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.lights_gear_photos_archive_admins, [aws_iam_role.lights_erasure[each.key].arn]) } }
+    }]
+  })
+  block_public_policy = true
 }
 
 resource "aws_secretsmanager_secret_version" "lights_erasure_access" {
@@ -511,6 +539,7 @@ resource "aws_secretsmanager_secret_version" "lights_erasure_access" {
     client_id     = cloudflare_zero_trust_access_service_token.lights_erasure[each.key].client_id
     client_secret = cloudflare_zero_trust_access_service_token.lights_erasure[each.key].client_secret
   })
+  depends_on = [aws_secretsmanager_secret_policy.lights_erasure_access]
 }
 
 # ------------------------------------------------------------------------------------------------ alarms
