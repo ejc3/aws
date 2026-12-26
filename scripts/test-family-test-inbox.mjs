@@ -302,8 +302,8 @@ describe('where production’s is', () => {
     .join('\n')
   const resources = [...tf.matchAll(/^resource "(\w+)" "(\w+)" \{\n((?:(?!^\}).*\n)*)/gm)]
 
-  it('is off, and then nothing of it exists', () => {
-    assert.match(tf, /variable "family_production_test_inbox_enabled" \{\n\s*type\s*=\s*bool\n\s*default\s*=\s*false\n/)
+  it('is on for the trial, and once it is off nothing of it exists', () => {
+    assert.match(tf, /variable "family_production_test_inbox_enabled" \{\n\s*type\s*=\s*bool\n\s*default\s*=\s*true\n/)
     assert.ok(resources.length >= 14)
     for (const [, type, name, body] of resources)
       assert.match(body, /^\s*count\s*=\s*(3 \* )?local\.family_production_test_inbox_count$/m, `${type}.${name}`)
