@@ -1672,7 +1672,7 @@ Available if a task needs them; neither needs a key on disk.
   through `OrganizationAccountAccessRole` in the Dolphin account. Changes are dolphin-aws pull requests, applied from
   nextjs-dev.
 - **dolphin-maps' loops** (`dolphin-maps-loop.tf`). Lambdas `dolphin-maps-loop-live`,
-  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games`, `dolphin-maps-loop-signals` and `dolphin-maps-loop-pems` (one bundle) on EventBridge
+  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games`, `dolphin-maps-loop-signals`, `dolphin-maps-loop-pems` and `dolphin-maps-loop-trivia` (one bundle) on EventBridge
   schedules in America/Los_Angeles time (live samples every 5 minutes on weekday mornings, the sweep on Sunday night,
   the refit an hour later, the games at 05:15 daily with `balldontlie/api-key`; all off until
   `dolphin_maps_loop_enabled`; one failed sweep, refit or games pass alarms; the sweep function also runs the week passes
@@ -1682,7 +1682,10 @@ Available if a task needs them; neither needs a key on disk.
   `dolphin_maps_pems_feed_enabled`, keeping each snapshot of Caltrans PeMS's real-time feed under `pems-feed/` in the
   bucket, never replaced, which only administration deletes and dev-server-role reads), reading `browserbase/credentials`
   and committing to the repository through its own GitHub App (`github-app/dolphin-maps-loop`, contents
-  write on dolphin-maps only; the function and the jumpbox role read it). Every pass journals each page's
+  write on dolphin-maps only; the function and the jumpbox role read it). `dolphin-maps-loop-trivia`
+  (`dolphin-maps-trivia.tf`) runs daily at 03:30 on its own switch, `dolphin_maps_trivia_enabled`, with its own role,
+  which reads only `dolphin-maps/trivia` (the queue token and an R2 token for `dolphin-maps-tiles`); it commits
+  nothing. Every pass journals each page's
   text to `journal/` in the `dolphin-maps-loop-<account>` bucket; dev-server-role reads it for replays.
   The code ships from dolphin-maps `deploy-loop.yml` through `dolphin-maps-loop-deploy` (GitHub OIDC,
   `main` only). Output `dolphin_maps_loop` holds the deploy workflow's repository variables.
@@ -1804,6 +1807,11 @@ Available if a task needs them; neither needs a key on disk.
   `dolphin-maps-stage` Workers by `scripts/workers-prod-secrets.sh` and `scripts/workers-stage-secrets.sh` (which load
   without it while it has no value). dev-server-role may put it and describe it, never read it; only admins read it
   (`dolphin-maps-musickit.tf`, which has the put command; the grant is a statement of `dev-dolphin-maps-pems`). Never onto a command line, into a file in a repo or a commit.
+- **dolphin-maps' Apple push key** (a start asked for on the car screen). `dolphin-maps/apple-key` (us-west-1; JSON,
+  `APPLE_KEY_ID`, `APPLE_TEAM_ID` and `APPLE_PRIVATE_KEY`, the .p8's PEM text) is loaded into both dolphin-maps Workers as
+  their four `APNS_` names by the same two loaders (without it while it has no value). dev-server-role may put it and
+  describe it, never read it; only admins read it (`dolphin-maps-apple-key.tf`, which has the put command). Never onto a
+  command line, into a file in a repo or a commit.
 - **Search and fetch APIs: DeepSeek, Exa, ScrapingDog**, metal boxes, nextjs-dev and the scraping jobs: alternatives to
   Browserbase and to the Bedrock models (DeepSeek: chat and reasoning plus its fetch and search tools; Exa: web search and
   page contents; ScrapingDog: scraping API with rendering and proxies). One JSON secret each in us-west-1,
@@ -2576,17 +2584,13 @@ set, in its own account:
   3. That environment's federation object is set here and applied: staging first, production in a later change.
   4. The checks after the apply, below.
   5. K1 starts using the broker.
-- **Production, after A1.** Production is a second call of the module with A1's names, shown in the header of
-  `family-key-broker.tf`. The default provider stays the management account (for the guards); `aws.primary` and
-  `aws.replica` must apply as the administering role, which the module checks at plan. Two other pieces:
-  - A1's family-prod recovery actions gain `local.family_key_broker_recovery_actions`: the replica alarm's EventBridge
-    calls (with `EnableRule`, to restore a disabled rule), and `CancelKeyDeletion` and `EnableKey` so break-glass can
-    undo a deletion or a disabling there, and the broker's `GenerateMac` on the finding key. The identity guard keeps that EventBridge opening to the key guard's rule.
-  - A6 creates the topic first. If it is encrypted, its key policy must let `cloudwatch.amazonaws.com` and the publish
-    role (or the account's IAM policies) use the key; the AWS-managed `alias/aws/sns` key cannot, so a topic under it
-    cannot take the alarm. When the production call is added, A6's topic policy adds the module's
-    `alarm_topic_statement`, which lets the delivery alarm publish as CloudWatch. The publish role is in the same
-    account and needs no statement unless the topic policy refuses other principals.
+- **Production, wired and off.** `family-key-broker.tf` and `family-key-locks.tf` call the modules a second time, on only
+  once `local.family_key_broker_federation.prod` is set. With it the recovery Region admits
+  `local.family_key_broker_recovery_actions` (the replica alarm's EventBridge calls with `EnableRule`,
+  `CancelKeyDeletion`, `EnableKey` and `GenerateMac`) and the second lock table, and the trail records both tables.
+  The key alarm has its own email topic (family-alerts takes only CloudWatch alarms), guarded so that only the
+  administering role may delete it, change it or unsubscribe it through the API; confirm the email with authenticated
+  unsubscribe. Order in README, "Family key broker".
 - **The administering role.** Never rename, delete or recreate it. KMS knows a role in a key policy by its unique id,
   and with no account-root statement, a key whose only administrator is gone cannot be repaired from inside the
   account. The identity guard refuses its deletion.
@@ -2598,6 +2602,8 @@ set, in its own account:
     refused;
   - the alarm fires from a deliberate fault in each Region, and the delivery alarm fires when publishing is refused;
   - each use is in CloudTrail, and both guards are attached to that environment's account only.
+  - In production, any role but the administering one is refused `sns:Unsubscribe`, `sns:SetSubscriptionAttributes` and
+    `sns:SetTopicAttributes` on the key alarm's topic and subscription.
 - **Break-glass.** Under the guards nothing in the account can delete or disable a broker key; these steps are for a
   guard that was lifted or a policy that was changed. Your own undo calls and every reviewed key-policy apply page too:
   check the caller. Act at once: a key pending deletion or disabled already fails every wrap and unwrap, and its caller
@@ -2612,7 +2618,8 @@ set, in its own account:
   4. `PendingDeletion` or `PendingReplicaDeletion`: run `aws kms cancel-key-deletion`, then `aws kms enable-key` (a
      cancelled deletion leaves the key disabled).
   5. `Disabled`: run `aws kms enable-key`.
-  6. From the management account, check that both guards exist and are attached to the account. Then plan and apply
+  6. From the management account, check that both guards (and in production `family-prod-key-alarm-guard`) exist and are
+     attached to the account. Then plan and apply
      reviewed `main` from a fresh worktree and check that the follow-up plan is empty. That puts back both key policies
      and both guards, as long as the key policy still lets the administering role call `PutKeyPolicy`. If it does not
      (every call on the key is refused), stop and escalate to AWS Support: nothing in the account can repair it, and
@@ -2633,7 +2640,7 @@ set, in its own account:
 ### Family's protections are watched (family-watch.tf)
 
 A change to one of the organization's rules on a Family account, or moving, closing or taking out such an account, sends the owner one plain
-sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-labs #8592). It goes by the way of the other security messages.
+sentence: who, what, when, and whether it was announced; the subject alone says what happened (dolphin-labs #8592). It goes by the way of the other security messages.
 
 - **Before an apply that changes such a rule,** run `scripts/family-announce.sh "<what will change, with the pull request>" [minutes]` on the
   jumpbox. Without it the owner is told that nobody announced it, on their phone. `--clear` ends it early. Announce only what the reviewed
@@ -2643,21 +2650,27 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   in `family_watch_rules`; a test fails without them.
 - **What the hourly test doesn't show:** that AWS still writes its records, and that the pattern for them is right. So do step 2 again after
   a change to the pattern. What somebody does inside a Family account is the next points.
-- **After the first apply,** in this order. The coordinator of Family's work tells the owner ten minutes before step 2:
+- **After the first apply,** in this order (the first half of step 2 was done on 2026-12-23, and `family_watch_armed` is true since. Still
+  to do: the look at the alarm right after that apply, and the second half of step 2, with an announcement, and step 3: nobody has confirmed the two
+  messages of 2026-12-23, and whether alarms arrive is shown by a test alarm). The coordinator of Family's
+  work tells the owner ten minutes before step 2:
   1. Within an hour `ProbeArrived` in `Family/Watch` has a value, and the alarm `family-watch-silent` goes to OK. It tells nobody so far:
      then set `family_watch_armed` to true, in a change of its own. **Until that is applied, nobody hears of it if the watch stops.**
      **Right after that apply, look at the alarm once more:** CloudWatch tells only of a change, so one that went off before it was armed
      says nothing. If it isn't OK, repair the watch, see the alarm go to OK, and make it go off once on purpose (`aws cloudwatch
      set-alarm-state --alarm-name family-watch-silent --state-value ALARM --state-reason "a test"`), so that a message has arrived.
   2. Set it off once: make a service control policy `family-watch-test` that refuses nothing real (`Deny` on `s3:GetObject` of
-     `arn:aws:s3:::family-watch-test-example/*`), attach it to the `family` account (staging) and detach it again, without an announcement.
-     Two messages say so. Then the same with an announcement: two messages say "Expected". Delete the policy.
+     `arn:aws:s3:::family-watch-test-example/*`), attach it to the `family` account (staging) and detach it again, without an
+     announcement. Two messages say so. Then the same with an announcement: two messages say "Expected", and their subjects "Announced:"
+     with its words. Delete the policy.
   3. The owner confirms that they arrived, by mail and Telegram.
 - **It reports and stops nothing.** Whoever administers this account can switch it off, as every alarm here.
 - **Root's powers from the main account:** `EnableOrganizationsRootSessions` and `EnableOrganizationsRootCredentialsManagement`, the two IAM
   calls without which nobody here can take on the root user's powers in another account, are told like a rule's change, never "Expected".
 - **Inside production and backup** (`family-watch-accounts.tf`, from the organization's trail): any change in IAM, the mail service or
-  CloudTrail; anybody but the jumpboxes' role on a jumpbox taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
+  CloudTrail; anything done to a table with the locks on Family's keys itself (its own policy, a backup, putting it back to an earlier state), but never a
+  lock that is read or written in it; the end, the switching off, the policy and the lending of any encryption key, and what keeps a bucket's files as they are (`ANY_KEY`, `ANY_BUCKET`),
+  never their use, and a key's end or switching off never as "Expected"; anybody but the jumpboxes' role on a jumpbox taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
   `family-backup-terraform`; the taking of a role that IAM Identity Center gives a person; `sts:AssumeRoot`; anything the root user does, any
   sign-in to AWS's website, leaving the organization or closing the account; and refused tries at these. Never reads, sends, or what an
   AWS service does by itself. Staging's account is read only for the key that opens the copies of its encryption keys (below), and for the daily look at its mail.
@@ -2698,8 +2711,8 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
 - **Trying it after an apply, without harm.** The coordinator of Family's work is told before anything is set off on purpose,
   and tells the owner. All of it from a jumpbox:
   1. Within two hours `HeartbeatRead` in `Family/Watch` has values for `production` and `backup`, and `SenderRan` has one. The four
-     `family-watch-accounts-*` alarms are OK. Then set `local.family_watch_accounts_armed = true` in `family-watch-accounts.tf`, in a
-     change of its own, and apply it: until then the three alarms about silence tell nobody (the one on the queue does from the start).
+     `family-watch-accounts-*` alarms are OK. Then `local.family_watch_accounts_armed` in `family-watch-accounts.tf` is set to true and
+     applied, as it was after 2026-12-23: until then the three alarms about silence tell nobody (the one on the queue does from the start).
      **Look at the four once more right after that apply:** one that went off before it was armed says nothing. If one isn't OK, repair the
      cause, see it go to OK, and make it go off once on purpose, as for `family-watch-silent` above.
   2. A refused try: in a `family-prod-terraform` session, `aws iam create-user --user-name family-watch-test`. The guardrails refuse it and
@@ -2717,6 +2730,10 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
 ### The locks on Family's keys (family-key-locks.tf, modules/family-key-locks)
 
 README "Family key locks" says what they are for, the order to apply them in and the checks after.
+
+**Once the tables are there, and after each change of their rules,** on the jumpbox: `python3 scripts/family-lock-tables-refuse.py family-stage <the role that this repository applies with there>`, and
+`family-prod` for production. It tries for real, in both Regions, to keep a table's history, back it up, make a table of its earlier state or of a backup, export it and fill it from a file. Each has to be refused.
+In production the owner gets a message about the refused tries (`family-watch-accounts`), never as "Expected", so Family's coordinator tells them beforehand. A backup by the service AWS Backup isn't among them: the rule refuses that too, by its text, it hasn't been tried, and a try would be told.
 
 - **A table's settings are fixed when it is made, and so is the role's trust.** The guard lists the few calls allowed on a
   table and refuses every other to everyone, `UpdateTable` and `UpdateContinuousBackups` among them. A plan that changes a table's stream, recovery, protection, class or billing plans cleanly and fails when

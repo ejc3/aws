@@ -16,6 +16,21 @@ variables {
   }
 }
 
+run "a_persons_own_user_is_the_one_exception_and_gets_no_access_key" {
+  command = plan
+  variables {
+    appliers     = merge(var.appliers, { nextjs_dev_role_arn = "arn:aws:iam::111122223333:role/example-staging-dev" })
+    person_users = ["example-owner"]
+  }
+  assert {
+    condition = [for s in jsondecode(aws_organizations_policy.guardrails.content).Statement : [s.Sid, s.Action, try(s.NotResource, s.Resource)] if contains(["DenyAccessKeys", "DenyIamUsersButThese", "DenyIamUsersAndKeys"], s.Sid)] == [
+      ["DenyAccessKeys", "iam:CreateAccessKey", "*"],
+      ["DenyIamUsersButThese", ["iam:CreateUser", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"], ["arn:aws:iam::*:user/example-owner"]],
+    ]
+    error_message = "By its full name, and never with an access key."
+  }
+}
+
 run "the_existing_single_region_policy_is_exact" {
   command = plan
 
