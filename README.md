@@ -2966,7 +2966,7 @@ benchmark. There is no credential copy or per-run jumpbox apply.
 
 Only one worker fits its fixed network interface. Bootstrap checks `/dev/kvm`
 and prepares disposable instance storage under `/mnt/nvme`. The worker bids up
-to $1.50/hour for Spot. If capacity is unavailable at that price, `up` fails
+to $2.50/hour for Spot. If capacity is unavailable at that price, `up` fails
 without starting an on-demand instance. Use `scripts/benchmark-worker.sh ssh
 'command'` to prepare and run from the worker. Copy results out before
 `scripts/benchmark-worker.sh down <instance-id>`; the worker's disk and temporary

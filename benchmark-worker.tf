@@ -113,7 +113,7 @@ resource "aws_launch_template" "benchmark_worker" {
   instance_market_options {
     market_type = "spot"
     spot_options {
-      max_price                      = "1.50"
+      max_price                      = "2.50"
       spot_instance_type             = "one-time"
       instance_interruption_behavior = "terminate"
     }
