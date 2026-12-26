@@ -111,6 +111,23 @@ class LockTableTests(unittest.TestCase):
         other = f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/example"
         self.assertEqual(decide(self.r["guard_policy"], ADMIN, "dynamodb:Scan", resource=other), "NoGrant")
 
+    def test_a_lost_table_can_be_made_again_with_no_rule_off(self):
+        """By the administering role, with its settings from the first call on. Its policy follows by a call of its own, and until then the rules keep everybody else from the locks."""
+        for table in TABLES:
+            for action in ("dynamodb:CreateTable", "dynamodb:PutResourcePolicy", "dynamodb:DescribeTable", "dynamodb:TagResource"):
+                self.assertEqual(decide(self.r["guard_policy"], ADMIN, action, resource=table), "NoGrant", action)
+            for who in [w for w in IN_ACCOUNT if w != ADMIN]:
+                self.assertEqual(decide(self.r["guard_policy"], who, "dynamodb:PutResourcePolicy", resource=table), "Deny", who)
+                for action in ONE:
+                    self.assertEqual(decide(self.r["guard_policy"], who, action, resource=table), "NoGrant" if who == ROLE else "Deny", who)
+            for action in ("dynamodb:RestoreTableFromBackup", "dynamodb:RestoreTableToPointInTime", "dynamodb:ImportTable", "dynamodb:UpdateTable", "dynamodb:DeleteTable"):
+                self.assertEqual(decide(self.r["guard_policy"], ADMIN, action, resource=table), "Deny", action)
+        main = (ROOT / "modules/family-key-locks/main.tf").read_text()
+        for name in ("first", "second"):
+            made = re.search(r'^resource "aws_dynamodb_table" "%s" \{\n(.*?)^\}' % name, main, re.M | re.S)[1]
+            self.assertRegex(made, r"deletion_protection_enabled = true\n\s+stream_enabled\s+= false\n")
+            self.assertNotIn("point_in_time_recovery", made)
+
     def test_the_role_can_do_nothing_else_anywhere(self):
         other = f"arn:aws:dynamodb:us-west-1:{ACCOUNT}:table/example"
         for action in ONE:

@@ -2740,7 +2740,8 @@ In production the owner gets a message about the refused tries (`family-watch-ac
   table and refuses every other to everyone, `UpdateTable` and `UpdateContinuousBackups` among them. A plan that changes a table's stream, recovery, protection, class or billing plans cleanly and fails when
   applied. Setting a `point_in_time_recovery` block at all, even to off, may be such a call.
 - **Never add a backup plan, an export, a stream, an expiry or a global table here,** and never restore one: a copy of
-  a wiped lock brings a destroyed key back. A lost table is answered by new locks (KEY-COPIES.md "Replacing a lock").
+  a wiped lock brings a destroyed key back. A lost table is made again, empty, and the
+  service fills it from the other one: README "Family key locks", "If one of the two is gone".
 - **The second Region:** `second_region_tables` in `modules/app-account` admits DynamoDB in one other Region, for the
   tables it names. An account with a recovery Region uses `recovery` instead.
 - **Tests,** in `drift.yml`: `scripts/test-family-key-locks.py` decides each request against the rendered policies,

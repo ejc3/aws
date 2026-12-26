@@ -231,6 +231,22 @@ organization's trail records every read and write of a lock (the lock's id, neve
 The tables cannot be changed or removed from here once they exist. Changing one means first lifting the guard in a
 reviewed change. Losing both loses every key they lock.
 
+**If one of the two is gone.** Every key still opens by the other one, and nobody loses anything. But no new key can be made until the table is there again, so no new household and no change of a key. Both tables hold the
+same, so the service fills a new one from the other. **Not tried yet:** the rehearsal on staging is to show it.
+
+1. **Look first** what happened, before anything is made: as the administering role, `aws dynamodb describe-table` in both Regions, and the organization's trail for `DeleteTable`. The rules refuse a deletion to
+   everybody in the account. So if somebody did delete it, one of those rules was off: put that right first.
+2. **Announce it** (`scripts/family-announce.sh`), then `terraform plan`. It has to show the one table and its policy to add, and nothing else. **If it shows more, stop and ask,** and don't apply a part of it. No rule has to come off: the guard lets the administering role make the
+   table and set its policy, and refuses everything else as before.
+3. **Apply, and check that one Region** as in step 3 above, before the filling: deletion protection, no stream, recovery `DISABLED`, no backup (`list-backups`), the policy there, and `get-item` refused to the
+   administering role. Write the answers into the pull request. **Never restore one from anywhere:** an old table brings destroyed keys back.
+4. **The filling is dolphin-labs' step** (KEY-COPIES.md there, "A lock table that was lost"): a deploy of the service with `LOCKS_FILL=<Region>:<a word made for this one time>`. The healthy Region has to stand first in `AWS_LOCKS_REGIONS`. If the first one was lost, the same
+   deploy swaps them, and the check before a deploy refuses it otherwise. The service writes the markers of everything that was destroyed first, then the locks.
+5. **The deploy's check is red then.** That's expected, since `/health` answers 503 until the table is filled, and nothing is taken back. Wait for `locks: ok`, then run the check again.
+6. `LocksLacking` and `LocksWrong` in the daily message are quiet again ("Family, seen from outside").
+
+**If both are gone,** nothing of this helps: every key they locked comes back only by a restore from the copies.
+
 ### Family key copies
 
 `family-key-copies.tf` holds the copies of the keys that Family's identity service stores, outside Cloudflare
