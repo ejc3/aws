@@ -101,13 +101,15 @@ export function claimsHold(claims, env, nowS) {
   )
 }
 
-/** What Access's token must say: from our team, for this application, and by that one pass. A person's has no common_name. */
+/**
+ * What Access's token must say: from our team, for this application alone, and by that one pass. A person's has no common_name.
+ * The application stands in a pass's token as a plain text, and in a person's as a list.
+ */
 export function passHolds(claims, env, nowS) {
   return (
     claims.iss === env.TEAM &&
-    Array.isArray(claims.aud) &&
-    claims.aud.length === 1 &&
-    claims.aud[0] === env.AUDIENCE &&
+    !!env.AUDIENCE &&
+    (Array.isArray(claims.aud) && claims.aud.length === 1 ? claims.aud[0] : claims.aud) === env.AUDIENCE &&
     !!env.PASS &&
     claims.common_name === env.PASS &&
     typeof claims.exp === 'number' &&
