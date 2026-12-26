@@ -19,6 +19,10 @@
 #   SWIFT_VERSION        optional, with SWIFT_SHA256: swift.org's x86_64 Ubuntu toolchain of that release,
 #                        checked against SWIFT_SHA256 (the repo's pin), in /opt/swift-<version> with its
 #                        usr/bin on a job's PATH, and the Ubuntu packages it needs to build and link
+#   DOLPHIN_CI_AGENT_URL optional, with DOLPHIN_CI_AGENT_SHA256: dolphin-labs' job profiler (its
+#                        dolphin-ci/agent, built by its package.sh), an s3:// or https:// tarball checked against
+#                        the pinned sha256, in /opt/dolphin-ci-agent, and its two job hooks named in
+#                        /etc/github-app-runner/env, which bootstrap.sh adds to the runner's .env
 #
 # Each goes where the repo's own setup step looks before it downloads (rustup and wasm-bindgen: on
 # the job's PATH), so a job finds it and skips that download. A job that does not find what it asks for (an image built before a version changed)
@@ -35,6 +39,8 @@ RUSTUP_INIT_URL=${RUSTUP_INIT_URL:-https://sh.rustup.rs}
 RUNNER_PATH_FILE=${RUNNER_PATH_FILE:-/etc/github-app-runner/path}  # bootstrap.sh reads it, a directory a line
 SWIFT_MIRROR=${SWIFT_MIRROR:-https://download.swift.org}
 SWIFT_ROOT=${SWIFT_ROOT:-/opt}
+DOLPHIN_CI_AGENT_DIR=${DOLPHIN_CI_AGENT_DIR:-/opt/dolphin-ci-agent}
+RUNNER_ENV_FILE=${RUNNER_ENV_FILE:-/etc/github-app-runner/env}    # bootstrap.sh adds its lines to the runner's .env
 # What swift.org's toolchain needs on Ubuntu 24.04 to build and link a package (its list, less what only lldb,
 # the REPL and C interop use).
 SWIFT_APT="binutils libc6-dev libcurl4t64 libgcc-13-dev libncurses6 libsqlite3-0 libstdc++-13-dev libxml2 libuuid1 zlib1g-dev"
@@ -142,6 +148,38 @@ install_swift() {
   on_path "$dir/usr/bin"
 }
 
+install_dolphin_ci_agent() {
+  # The tarball holds one top directory: bin/dolphin-ci-agent (static) and hooks/. An s3:// object is read with
+  # the builder's own role (runner-app-image.tf grants it that one prefix); anything else goes through curl.
+  local tarball="$TMPDIR/dolphin-ci-agent.tar.gz"
+  case $DOLPHIN_CI_AGENT_URL in
+    s3://*)
+      python3 - "$DOLPHIN_CI_AGENT_URL" "$tarball" <<'PY'
+import sys
+
+import boto3
+
+bucket, _, key = sys.argv[1][len("s3://"):].partition("/")
+boto3.client("s3").download_file(bucket, key, sys.argv[2])
+PY
+      ;;
+    *) get -o "$tarball" "$DOLPHIN_CI_AGENT_URL" ;;
+  esac
+  echo "$DOLPHIN_CI_AGENT_SHA256  $tarball" | sha256sum -c -
+  rm -rf "$DOLPHIN_CI_AGENT_DIR"
+  mkdir -p "$DOLPHIN_CI_AGENT_DIR"
+  tar -xzf "$tarball" -C "$DOLPHIN_CI_AGENT_DIR" --strip-components=1 --no-same-owner
+  rm -f "$tarball"
+  # It runs here: the binary is for this machine. With no command it prints its usage and exits 1.
+  if ! { "$DOLPHIN_CI_AGENT_DIR/bin/dolphin-ci-agent" 2>&1 || true; } | grep -q '^dolphin-ci-agent: usage: '; then
+    echo "dolphin-ci-agent does not run on this machine" >&2
+    return 1
+  fi
+  mkdir -p "$(dirname "$RUNNER_ENV_FILE")"
+  printf '%s\n' "ACTIONS_RUNNER_HOOK_JOB_STARTED=$DOLPHIN_CI_AGENT_DIR/hooks/job-started.sh" \
+    "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=$DOLPHIN_CI_AGENT_DIR/hooks/job-completed.sh" >> "$RUNNER_ENV_FILE"
+}
+
 main() {
   : "${NODE_MAJOR:?}"
   if [ -n "${PLAYWRIGHT_VERSION:-}" ] || [ -n "${PLAYWRIGHT_BROWSERS:-}" ]; then
@@ -153,6 +191,9 @@ main() {
   if [ -n "${SWIFT_VERSION:-}" ] || [ -n "${SWIFT_SHA256:-}" ]; then
     : "${SWIFT_VERSION:?set with SWIFT_SHA256}" "${SWIFT_SHA256:?set with SWIFT_VERSION}"
   fi
+  if [ -n "${DOLPHIN_CI_AGENT_URL:-}" ] || [ -n "${DOLPHIN_CI_AGENT_SHA256:-}" ]; then
+    : "${DOLPHIN_CI_AGENT_URL:?set with DOLPHIN_CI_AGENT_SHA256}" "${DOLPHIN_CI_AGENT_SHA256:?set with DOLPHIN_CI_AGENT_URL}"
+  fi
   TMPDIR=${TMPDIR:-/tmp}
   [ -z "${APT_PACKAGES:-}" ] || install_apt_packages
   install_node
@@ -160,6 +201,7 @@ main() {
   [ -z "${PLAYWRIGHT_VERSION:-}" ] || install_playwright
   [ -z "${RUST_TOOLCHAIN:-}" ] || install_rust
   [ -z "${SWIFT_VERSION:-}" ] || install_swift
+  [ -z "${DOLPHIN_CI_AGENT_URL:-}" ] || install_dolphin_ci_agent
   chown -R runner:runner "$TOOL_CACHE"
 }
 

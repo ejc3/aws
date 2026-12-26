@@ -1596,13 +1596,19 @@ builds images of everything a repo's jobs install, and a repo opts in by naming 
   the runner's home with that toolchain, its components and targets, and `wasm-bindgen-cli` where it pins `WASM_BINDGEN_VERSION`,
   with `~/.cargo/bin` first on every job's `PATH` (as in `imagine-runner`); and, where an image pins `SWIFT_VERSION`
   with `SWIFT_SHA256` (dolphin-maps), swift.org's x86_64 Ubuntu toolchain of that release, checked against the hash, in
-  `/opt/swift-<version>` with its `usr/bin` on every job's `PATH`. Nothing else goes on `PATH`: the setup steps put the
+  `/opt/swift-<version>` with its `usr/bin` on every job's `PATH`; and, where an image pins `DOLPHIN_CI_AGENT_URL` with
+  `DOLPHIN_CI_AGENT_SHA256` (dolphin-labs), that repository's per-job profiler (its `dolphin-ci/agent`): the tarball its
+  `package.sh` builds, read from the private `ejc3-github-app-runner-artifacts` bucket under `dolphin-ci-agent/<commit>/`
+  (the builder's role may read that prefix and no other object), checked against the hash and run once, in
+  `/opt/dolphin-ci-agent`. Its two hooks are named in `/etc/github-app-runner/env` as `ACTIONS_RUNNER_HOOK_JOB_STARTED`
+  and `ACTIONS_RUNNER_HOOK_JOB_COMPLETED`, which bootstrap appends to the runner's `.env`; a hook never fails a job.
+  A new build is uploaded under its own commit and pinned by key and hash. Nothing else goes on `PATH`: the setup steps put the
   tool-cache copies there. Each repo boots its image (`image = "<name>"` in its entry); the first builds
   were on 2026-10-17.
 - **The pipeline.** Lambda `github-app-runner-image` (`runner-app/image_builder.py`), the shape of fcvm's builder
   (Pattern A) without a GitHub identity: weekly (Monday 09:00 UTC, `{"build": true}`) and on demand it launches one
   on-demand `github-app-runner-image-builder` host from Canonical's image into the runner subnets with
-  `github-app-runner-sg`; the host provisions itself, tags itself `BuildStatus=complete` (its role's only permission) and
+  `github-app-runner-sg`; the host provisions itself, tags itself `BuildStatus=complete` (its role's only permission besides reading the pinned artifacts) and
   powers off. Every 5 minutes the function images a stopped, complete builder, terminates it once the image is
   available, keeps the newest 3 images of each name and deregisters the rest with their snapshots. A builder that stops
   without completing, runs past 60 minutes, or whose image fails is terminated after its console (the end of its build
@@ -1853,8 +1859,9 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
   gp3 root of at most 30 GB, into the runner subnets with `github-app-runner-sg`; `CreateImage`, `TerminateInstances`
   and `GetConsoleOutput` only on those hosts; images and snapshots created only tagged `Purpose=github-app-runner-image`,
   and only those deregistered and deleted; tags only at creation; `iam:PassRole` only on the builder role.
-- **`github-app-runner-image-builder-role`** (the builder host): tag a builder `BuildStatus=complete`, nothing else; an
-  explicit deny on IAM, STS, Secrets Manager, SSM parameters and S3 reads.
+- **`github-app-runner-image-builder-role`** (the builder host): tag a builder `BuildStatus=complete`, read the pinned build artifacts, nothing else; an
+  explicit deny on IAM, STS, Secrets Manager, SSM parameters and every S3 read outside
+  `dolphin-ci-agent/` of `ejc3-github-app-runner-artifacts`.
 - **`github-app-runner-instance-role`** (Pattern C's hosts): read and delete only its own
   instance-bound bootstrap credential; everything else is implicit or explicit deny. The
   per-repo token secrets' resource policies admit only the administrators and the two

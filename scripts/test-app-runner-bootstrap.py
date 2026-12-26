@@ -73,6 +73,9 @@ elif command in ("run.sh", "Runner.Listener"):
     assert "PATH=/opt/dev-tools/bin:/usr/bin:/bin" in configured
     assert "AGENT_TOOLSDIRECTORY=" + os.environ["TOOL_CACHE_PATH"] in configured
     assert "RUNNER_TOOL_CACHE=" + os.environ["TOOL_CACHE_PATH"] in configured
+    # The image's job-wide variables (the profiler's hooks), after what bootstrap writes itself.
+    assert configured.endswith("ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/dolphin-ci-agent/hooks/job-started.sh\\n"
+                               "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/dolphin-ci-agent/hooks/job-completed.sh\\n"), configured
     assert Path(os.environ["WORKSPACE"]).is_dir()
 else:
     raise AssertionError(f"unexpected system command {{command}}")
@@ -116,6 +119,9 @@ class BootstrapTests(unittest.TestCase):
                 directory.mkdir(parents=True)
             (runner / ".runner-version").write_text("2.338.2\n")
             (etc / "github-app-runner" / "path").write_text("/opt/dev-tools/bin\n")
+            (etc / "github-app-runner" / "env").write_text(
+                "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/dolphin-ci-agent/hooks/job-started.sh\n"
+                "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/dolphin-ci-agent/hooks/job-completed.sh\n")
             (modules / "boto3.py").write_text(SSM)
             (modules / "botocore").mkdir()
             (modules / "botocore" / "exceptions.py").touch()
