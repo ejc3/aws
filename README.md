@@ -172,8 +172,8 @@ Family's identity instance, a second one that people are found by (the instance 
 never the address), the federation provider and the one role allowed to use the keys, and two service control
 policies (the account guards) that keep the key, the role and the alarm safe from the account's own administrators
 (the administering role, which this repository applies with, is trusted fully).
-Production adds a replica in the recovery Region and an alarm in both Regions. Staging is on; production is
-a second call of the same module, added after A1 (the file's header shows it).
+Production adds a replica in the recovery Region and an alarm in both Regions, by email on a topic of its own.
+Staging is on; production is wired and off until its issuer is set.
 
 An environment is off until `local.family_key_broker_federation` first names its federation issuer. After that it
 cannot be switched off by Terraform: the keys, the role and the guards refuse deletion. Before switching one on:
@@ -181,11 +181,20 @@ cannot be switched off by Terraform: the keys, the role and the guards refuse de
 1. The owner confirms the identity instance's hostname.
 2. K1 serves the issuer's OIDC discovery document and public signing keys where AWS can retrieve them: not behind a
    Cloudflare Access sign-in, and not challenged by Cloudflare's browser or bot checks.
-3. For production:
-   - A1 is applied, and its recovery Region allows `local.family_key_broker_recovery_actions`;
-   - A6's topic exists (an encrypted one needs a key that lets CloudWatch and the module's publish role use it; never
-     `alias/aws/sns`), and its policy carries the module's `alarm_topic_statement`;
-   - the production call is added;
+3. For production, which is wired and off:
+   - A1 is applied, and steps 1 and 3 of "Family production: switching it on, in order";
+   - set `local.family_key_broker_federation.prod` to production's own issuer and subject;
+   - `scripts/family-announce.sh` first, and again before the second apply if two hours have passed, or each change is
+     reported as unannounced;
+   - apply first `-target=module.family_prod_account.aws_organizations_policy_attachment.recovery` and
+     `-target=module.family_prod_account.aws_organizations_policy_attachment.recovery_ledger`, and wait until they hold:
+     as production's administering role (not the jumpbox's own), `aws dynamodb describe-table --region us-west-2
+     --table-name family-prod-key-locks` must answer `ResourceNotFoundException` several times in a row. A table made
+     too early is kept as tainted, which `prevent_destroy` refuses in every later plan; check it and `terraform
+     untaint` it, as in "Family key locks";
+   - apply the rest. **Do not click the link in the key alarm's confirmation email**: confirm with its token, as the
+     administering role, `aws sns confirm-subscription --topic-arn <arn> --token <token>
+     --authenticate-on-unsubscribe true`, or the link in any later message can end the subscription;
    - the question of the database's recovery-point key on dolphin-labs#3585 is answered.
 
 Switch staging on first, and production in a later change. Run `terraform plan` from a fresh worktree and check that
@@ -2273,6 +2282,7 @@ us-west-2. With them come the role that uses them and the two tables with the lo
 - **The change** is #1539, after #1500 and #1514. It is off until `local.family_key_broker_federation.prod` names the issuer.
 - **First:** production's identity service (dolphin-labs `services/identity`, which has only staging today) serves its federation issuer's
   two public documents at its own address. AWS reads them when the role is made.
+- **With it comes** the role that the service mails with (`family-identity-prod.tf`), once step 3 is on.
 - **Two applies,** as "Family key broker (A7)" has it in #1539. First only the account's rules for us-west-2. Then, once
   `aws dynamodb describe-table` there answers `ResourceNotFoundException` several times in a row and not `AccessDeniedException`, the rest.
   In one apply, a table could be made too early and be saved as broken, and every later plan would fail. ("Family key locks" says how

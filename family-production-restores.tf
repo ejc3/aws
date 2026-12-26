@@ -27,8 +27,8 @@ locals {
     armed           = false # F. once a copy was opened, and S3's first list is there
   }
   # C. The identity service's sign-in to the backup account: { issuer_url, audience, subject }, the subject the copier's own. AWS reads the issuer's two documents when it
-  # makes the provider. Not decided yet, and never staging's.
-  family_production_copier = null
+  # makes the provider. Never staging's.
+  family_production_copier = { issuer_url = "https://family-identity.dolphin-labs.dev/aws-federation", audience = "sts.amazonaws.com", subject = "family-identity:copier" }
 }
 
 resource "aws_iam_openid_connect_provider" "family_prod_copier" {

@@ -54,7 +54,8 @@ UTC = datetime.timezone.utc
 RULES = {
     "-guardrails": "about the basic limits (which Regions may be used, and no machine users)",
     "-recovery": "about what may be done in the second Region",
-    "-recovery-ledger": "about the second copy of the deletion list",
+    "-recovery-ledger": "about which table the second Region may hold (the deletion list, or a lock table)",
+    "-key-alarm-guard": "about who may silence the key alarm",
     "family-backup-erasure-ledger": "that the backup account copies no table but the list of deletions",
     "-key-broker-identity-guard": "about who may change the key service",
     "-key-broker-key-guard": "that nobody can delete or switch off the encryption keys",
