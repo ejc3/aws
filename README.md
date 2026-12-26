@@ -2054,7 +2054,7 @@ production backup and recovery" and "Family key broker (A7)".
 | 12 | The erasure ledger (A5) | 6 | $0.10 | $91.20 | #1585; its replay is dolphin-labs' and not built yet |
 | 11a | The copies of the keys, and who may open one | 1, 2, and all of it seen on staging. Its last part: 11 | $12, not in the sums here | $91.20 | written |
 | 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40.50 | $131.70 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880, its image #1580 |
-| 13a | The weekly test restore | 13 with a first dump | $1.50 | $133.20 | #1581, its program is dolphin-labs-hq/dolphin-labs#9402 |
+| 13a | The weekly test restore | 13 with a first dump | $1.50 | $133.20 | #1581, its program is dolphin-labs-hq/dolphin-labs#10546 |
 | 14 | The public address (A3, W7) | 13, and the launch list | $7.80 | $141 | #1545, its watcher is #1547 |
 | 15, later | The sync server at twice the size | 14, and a reason (below) | $19.60 | about $161 | dolphin-labs-hq/dolphin-labs#9156 has the threshold |
 
@@ -2198,12 +2198,12 @@ soon as step 3 is checked.
 
 - **Switch:** `family_backup_storage_enabled`, with `family_backup_ledger_enabled` and `family_regional_rds_backup_enabled` still
   off. It needs step 2.
-- **The plan:** 42 to add: two buckets with a 21-day lock, a key with its replica, the copying between them, the purge, the watcher and
-  five alarms in the backup account, and in production one role for the job that writes.
+- **The plan:** 43 to add: two buckets with a 21-day lock, a key with its replica, the copying between them, the purge, the watcher and
+  six alarms in the backup account, and in production one role for the job that writes.
 - **It works when** the applying role sees both buckets with their lock, the key and the copying as declared, and the first messages have ended.
   Whether the job's role can write, and is refused the rest, shows only from its task: that is in step 13. Don't widen the role's trust
   to try it sooner.
-- **What it starts:** nothing writes there yet. The job is dolphin-labs-hq/dolphin-labs#8880, on in step 13. The alarm for a night without a dump
+- **What it starts:** nothing writes there yet. The job is dolphin-labs-hq/dolphin-labs#10546, on in step 13. The alarm for a night without a dump
   (#1538) comes on with the job's schedule: `family_backup_dumps_expected`, in that same step.
 - **Expect** up to three messages that nothing has looked yet. They end with the first runs, within 6 hours.
 - **Only the owner:** the yes.
@@ -2416,8 +2416,8 @@ Nobody can reach production yet. This is where the checks happen that need a run
 
 Every Sunday the newest dump is restored in the backup account, checked and thrown away. It has to have passed before anybody's household is there.
 
-- **Switch:** `family_weekly_restore_enabled` (#1581). The five steps are in "Family production's weekly test restore".
-- **Needs:** step 13's six steps for the dump's image, a dump younger than 30 hours, and the program (dolphin-labs-hq/dolphin-labs#9402).
+- **Switch:** `family_weekly_restore_enabled` (#1581). The four steps are in "Family production's weekly test restore".
+- **Needs:** a dump younger than 30 hours with a household in it, and the image that made it, by its digest (dolphin-labs-hq/dolphin-labs#10546).
 - **Only the owner:** the yes.
 - **It works when** a run started by hand ends with exit code 0, and `family-backup-weekly-restore-overdue` is off within 6 hours after that. **Expect** that alarm
   from the apply until then.
@@ -2651,11 +2651,17 @@ excludes delete markers.
 
 **How a dump ends.** S3 gives lifecycle rules no deadline, so they are the second line. `family-backup-dump-purge` runs
 every 6 hours and deletes each version, in both Regions, by its id once its 21 days are over. No other role may delete one.
-`family-backup-dump-watch` can only list. `family-backup-dump-overdue-<region>` fires when either of them finds a dump 22 days
+`family-backup-dump-watch` can only list, and read the manifests, which have counts and nobody's row. `family-backup-dump-overdue-<region>` fires when either of them finds a dump 22 days
 old, `family-backup-dump-unwatched-<region>` when nothing has looked for a day, and `family-backup-dump-purge-failed`
 when no run of the purge was clean for a day. A deleted row can be in a dump made up to 7 days after someone asked, so the
 dump is gone about 29 days after they asked, and an alarm leaves about a week. An upload that never finished is no version, and
 only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days old too.
+
+**A whole copy of nothing.** `family-backup-dump-hollow` compares the newest dump with every one that is still kept. It fires when the newest has less than 70 percent
+of the rows of any of them, a household or a table fewer, no row left in a table that no household is without, or another erasure ledger, when the
+ledger's number went back, or when they can't be compared. Which it was stands in the log of `family-backup-dump-watch`. The good dumps are kept for 21
+days from their upload, so there is that long to find out. It goes on through every further night. If the smaller database is right, such as after a restore,
+`family_backup_dumps_accepted_from` names the upload time from which dumps count.
 
 **Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
 then `scripts/family-alerts-secret.sh backup`. Dump storage cannot be switched on without them. The same switch gives
@@ -2857,8 +2863,9 @@ itself is dolphin-labs' and the backup account's.
 
 `modules/family-weekly-restore`: every Sunday at 06:30 in Los Angeles a task in the backup account restores the newest finished nightly copy into a
 database on its own disk, checks it, and is gone with it. Switch: `family_weekly_restore_enabled`, off. The program is dolphin-labs'
-(`apps/family/server/src/weekly.ts`), in the nightly copy's own image: `family-dump-release.yml` puts the image that production's
-schedule was given at `family-backup/dump:current` here.
+(`apps/family/server/src/weekly.ts`), in the nightly copy's own image. **Until `family_prod_dump_image_enabled` is on, that is production's own image,**
+pulled from `family-prod/dump` there by its digest (`family_weekly_restore_image_digest`). After that `family-dump-release.yml` puts the image that
+production's schedule was given at `family-backup/dump:current` here.
 
 - **What it may do:** read the copies in `us-west-1`, with their key. It writes to nothing but its log, and its network lets nothing in and only
   https out. The first container fetches the copy, the second tests it. ECS gives a role to the whole task, so the second has the same one.
@@ -2868,15 +2875,16 @@ schedule was given at `family-backup/dump:current` here.
 - **The alarm** `family-backup-weekly-restore-programs` fires if, twice running, the copy was made by another release's program than the one that tested it.
   Once is a release in between; twice means that one of the two has stopped following the releases.
 - **What it doesn't show:** it replays no erasure ledger and doesn't touch the copy in `us-west-2` or RDS's own backups. The restore drill does
-  (dolphin-labs `docs/family/RESTORE.md`).
+  (dolphin-labs `docs/family/PRODUCTION.md`, section 3).
+- **What it does show:** the copy goes back whole into an empty database, with a household in it, the two scripts that have to run after a restore
+  close every encrypted household, and Family's database program opens on it.
 
-**Turning it on**, after the six steps above:
+**Turning it on**, after the store for the copies, and once production's stack has `dump`:
 
 1. Set `family_weekly_restore_disk_gib` to twice the production database's cap (`max_allocated_storage`).
-2. Before the first household exists, set `family_weekly_restore_empty_until` to a day at most 90 days ahead, as an empty copy fails otherwise.
+2. Set `family_weekly_restore_image_digest` to production's `dump.image_digest`. Whenever that one changes, this one does in the same step.
 3. Set `family_weekly_restore_enabled = true` and apply. The alarm fires until the first pass.
-4. Run `family-dump-release.yml` for the newest release, which brings the image here. It also looks at production's database again, and may start a copy.
-5. Start the task once by hand in the backup account, on a day with a copy younger than 30 hours, and watch it pass. **Start it as the schedule
+4. Start the task once by hand in the backup account, on a day with a copy younger than 30 hours, and watch it pass. **Start it as the schedule
    does,** without another command, setting or revision, or it doesn't count:
    ```bash
    aws scheduler get-schedule --region us-west-1 --group-name family-weekly-restore --name family-weekly-restore --query Target.EcsParameters |

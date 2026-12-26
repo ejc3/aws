@@ -1,6 +1,7 @@
 locals {
   family_backup_storage_enabled      = true
   family_backup_dumps_expected       = false # the alarm for a night without a copy: on in the same step as dolphin-labs' schedule
+  family_backup_dumps_accepted_from  = null  # "2027-01-31T12:00:00Z": only after family-backup-dump-hollow, once the smaller database was found to be right
   family_backup_ledger_enabled       = false
   family_erasure_ledger_name         = "family-backup-erasure"
   family_regional_rds_backup_enabled = true
@@ -70,6 +71,7 @@ module "family_backup" {
   alarm_topic_arn        = one(module.family_backup_alerts[*].ingress_topic_arn)
   ledger_name            = local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
   dumps_expected         = local.family_backup_dumps_expected
+  dumps_accepted_from    = local.family_backup_dumps_accepted_from
   restorers = {
     role_arn      = local.family_production_appliers.pinned_role_arn
     instance_arns = concat([local.family_production_appliers.applier_instance_arn], local.family_production_appliers.break_glass_instance_arns)

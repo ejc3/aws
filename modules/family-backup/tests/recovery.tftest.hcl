@@ -320,8 +320,16 @@ run "the_dumps_end_on_time_by_a_role_of_their_own" {
   assert {
     condition = [
       for s in jsondecode(aws_iam_role_policy.dump_expiry["watch"].policy).Statement : s.Action
-    ] == [["s3:ListBucketMultipartUploads", "s3:ListBucketVersions"], ["logs:CreateLogStream", "logs:PutLogEvents"]]
-    error_message = "The watcher only lists."
+    ] == [["s3:ListBucketMultipartUploads", "s3:ListBucketVersions"], "s3:GetObject", "kms:Decrypt", ["logs:CreateLogStream", "logs:PutLogEvents"]]
+    error_message = "The watcher lists, and reads the manifests."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.dump_expiry["watch"].policy).Statement[1].Resource == "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*.json" &&
+      jsondecode(aws_iam_role_policy.dump_expiry["watch"].policy).Statement[2].Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] == "arn:aws:s3:::family-backup-dumps-444455556666-us-west-1/dumps/*.json"
+    )
+    error_message = "No dump, not even with the key."
   }
 
   assert {
@@ -364,10 +372,11 @@ run "the_dumps_end_on_time_by_a_role_of_their_own" {
     condition = (
       aws_lambda_function.dump_expiry["purge"].handler == "dumps.purge_handler" &&
       aws_lambda_function.dump_expiry["watch"].handler == "dumps.watch_handler" &&
-      jsondecode(aws_lambda_function.dump_expiry["watch"].environment[0].variables.BUCKETS) == {
-        "us-west-1" = "family-backup-dumps-444455556666-us-west-1"
-        "us-west-2" = "family-backup-dumps-444455556666-us-west-2"
-      } &&
+      jsondecode(aws_lambda_function.dump_expiry["watch"].environment[0].variables.BUCKETS) == [
+        ["us-west-1", "family-backup-dumps-444455556666-us-west-1"],
+        ["us-west-2", "family-backup-dumps-444455556666-us-west-2"],
+      ] &&
+      !contains(keys(aws_lambda_function.dump_expiry["watch"].environment[0].variables), "ACCEPTED_FROM") &&
       aws_lambda_function.dump_expiry["purge"].environment[0].variables.BUCKETS == aws_lambda_function.dump_expiry["watch"].environment[0].variables.BUCKETS &&
       toset([for a in values(aws_cloudwatch_metric_alarm.dump_overdue) : a.dimensions.Bucket]) == toset([
         "family-backup-dumps-444455556666-us-west-1", "family-backup-dumps-444455556666-us-west-2",
@@ -375,7 +384,7 @@ run "the_dumps_end_on_time_by_a_role_of_their_own" {
       toset(flatten([for a in values(aws_cloudwatch_metric_alarm.dump_unwatched) : [for q in a.metric_query : q.metric[0].dimensions.Bucket if q.id == "looked"]])) == toset([
         "family-backup-dumps-444455556666-us-west-1", "family-backup-dumps-444455556666-us-west-2",
       ]) &&
-      alltrue([for a in concat(values(aws_cloudwatch_metric_alarm.dump_overdue), values(aws_cloudwatch_metric_alarm.dump_unwatched), [aws_cloudwatch_metric_alarm.dump_purge_failed]) :
+      alltrue([for a in concat(values(aws_cloudwatch_metric_alarm.dump_overdue), values(aws_cloudwatch_metric_alarm.dump_unwatched), [aws_cloudwatch_metric_alarm.dump_purge_failed, aws_cloudwatch_metric_alarm.dump_hollow]) :
       a.alarm_actions == toset(["arn:aws:sns:us-west-1:444455556666:example-alerts"])]) &&
       alltrue([for a in values(aws_cloudwatch_metric_alarm.dump_unwatched) : a.treat_missing_data == "breaching"]) &&
       aws_cloudwatch_metric_alarm.dump_purge_failed.treat_missing_data == "breaching"

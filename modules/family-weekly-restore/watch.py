@@ -46,6 +46,11 @@ def hours_since(cloudwatch, now, family):
     return None if last is None else round((now - last).total_seconds() / 3600, 1)
 
 
+def differ(line):
+    """Whether the copy was made by another commit's program than the one that tested it, by the program's own line (weekly.ts)."""
+    return bool(line.get("by") and line.get("dumpBy") and line["by"] != line["dumpBy"])
+
+
 def differ_twice(logs, now, group):
     """The last run of each day counts, so that one started again by hand is not a second one."""
     days, asked = {}, {"logGroupName": group, "filterPattern": '{ $.family = "weekly-restore" }', "startTime": int((now - 2 * BACK).timestamp() * 1000)}
@@ -53,7 +58,7 @@ def differ_twice(logs, now, group):
         page = logs.filter_log_events(**asked)
         for event in page.get("events", []):
             day = datetime.fromtimestamp(event["timestamp"] / 1000, timezone.utc).date()
-            days[day] = max(days.get(day, (0, False)), (event["timestamp"], json.loads(event["message"]).get("programs") == "differ"))
+            days[day] = max(days.get(day, (0, False)), (event["timestamp"], differ(json.loads(event["message"]))))
         if not page.get("nextToken"):
             break
         asked["nextToken"] = page["nextToken"]

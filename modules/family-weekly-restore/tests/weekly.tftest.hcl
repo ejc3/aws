@@ -93,7 +93,6 @@ run "the_program_starts_only_once_the_copy_is_there" {
       jsondecode(aws_ecs_task_definition.this.container_definitions)[1].user == "999:999" &&
       jsondecode(aws_ecs_task_definition.this.container_definitions)[1].image == "444455556666.dkr.ecr.us-west-1.amazonaws.com/family-backup/dump:current" &&
       can(regex("@sha256:[0-9a-f]{64}$", jsondecode(aws_ecs_task_definition.this.container_definitions)[0].image)) &&
-      jsondecode(aws_ecs_task_definition.this.container_definitions)[1].environment == [] &&
       one(aws_ecs_task_definition.this.ephemeral_storage).size_in_gib == 80
     )
     error_message = "The program's newest image as its own user, a pinned one to fetch with, and room for both."
@@ -122,7 +121,7 @@ run "nothing_comes_in" {
 run "the_program_is_brought_by_one_workflow" {
   command = apply
   assert {
-    condition = one(jsondecode(aws_iam_role.push.assume_role_policy).Statement).Condition.StringEquals == {
+    condition = one(jsondecode(aws_iam_role.push[0].assume_role_policy).Statement).Condition.StringEquals == {
       "token.actions.githubusercontent.com:aud"              = "sts.amazonaws.com"
       "token.actions.githubusercontent.com:sub"              = "repo:dolphin-labs-hq@316189183/dolphin-labs@1330391842:environment:family-prod-dump"
       "token.actions.githubusercontent.com:ref"              = "refs/heads/main"
@@ -131,7 +130,7 @@ run "the_program_is_brought_by_one_workflow" {
     error_message = "The nightly copy's release workflow, on main, in its environment."
   }
   assert {
-    condition     = jsonencode([for s in jsondecode(aws_iam_role_policy.push.policy).Statement : s.Resource]) == jsonencode(["*", "arn:aws:ecr:us-west-1:444455556666:repository/family-backup/dump"])
+    condition     = jsonencode([for s in jsondecode(aws_iam_role_policy.push[0].policy).Statement : s.Resource]) == jsonencode(["*", "arn:aws:ecr:us-west-1:444455556666:repository/family-backup/dump"])
     error_message = "It publishes to the one repository."
   }
 }
@@ -176,21 +175,6 @@ run "the_schedule_starts_this_task_and_the_alarm_waits_eight_days" {
   }
 }
 
-run "an_empty_copy_passes_only_until_a_day" {
-  command = apply
-  variables { empty_until = "2027-02-15" }
-  assert {
-    condition     = jsonencode(jsondecode(aws_ecs_task_definition.this.container_definitions)[1].environment) == jsonencode([{ name = "FAMILY_WEEKLY_EMPTY_UNTIL", value = "2027-02-15" }])
-    error_message = "The program is told the day."
-  }
-}
-
-run "a_day_has_to_be_one" {
-  command = plan
-  variables { empty_until = "2027-02-31" }
-  expect_failures = [var.empty_until]
-}
-
 run "not_before_the_store" {
   command = plan
   variables { copies = null }
@@ -200,5 +184,40 @@ run "not_before_the_store" {
 run "not_before_the_program_has_a_way_here" {
   command = plan
   variables { release_environment = null }
-  expect_failures = [var.release_environment]
+  expect_failures = [var.program]
+}
+
+run "by_hand_it_is_productions_own_image_and_nobody_can_push_one_here" {
+  command = apply
+  variables {
+    release_environment = null
+    program = {
+      repository_arn = "arn:aws:ecr:us-west-1:111122223333:repository/family-prod/dump"
+      repository_url = "111122223333.dkr.ecr.us-west-1.amazonaws.com/family-prod/dump"
+      digest         = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    }
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[1].image == "111122223333.dkr.ecr.us-west-1.amazonaws.com/family-prod/dump@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" &&
+      jsondecode(aws_iam_role_policy.execution.policy).Statement[1].Resource == "arn:aws:ecr:us-west-1:111122223333:repository/family-prod/dump"
+    )
+    error_message = "Pinned, and pulled from the one repository."
+  }
+  assert {
+    condition     = length(aws_iam_role.push) == 0 && length(aws_ecr_repository.program) == 0 && length(github_actions_environment_variable.release) == 0
+    error_message = "No role from outside, and no repository."
+  }
+}
+
+run "never_by_a_tag_and_never_both_ways" {
+  command = plan
+  variables {
+    program = {
+      repository_arn = "arn:aws:ecr:us-west-1:111122223333:repository/family-prod/dump"
+      repository_url = "111122223333.dkr.ecr.us-west-1.amazonaws.com/family-prod/dump"
+      digest         = "current"
+    }
+  }
+  expect_failures = [var.program]
 }
