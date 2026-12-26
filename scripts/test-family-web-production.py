@@ -29,6 +29,14 @@ class WebTests(unittest.TestCase):
         for switch in ("trial", "named", "open", "visitor_keys"):
             self.assertRegex(WEB, r"family_web_production_%s\s+= false\n" % switch)
 
+    def test_the_trials_name_alone_takes_the_agents_pass_and_only_until_the_real_name(self):
+        app = re.search(r'^resource "cloudflare_zero_trust_access_application" "family_web_trial" \{\n(.*?)^\}', WEB, re.M | re.S)[1]
+        self.assertIn("local.family_web_production_trial && !local.family_web_production_named ? 1 : 0", app)
+        self.assertEqual(set(re.findall(r'"([a-z.-]+\.dev)"', app)), {"family-try.dolphin-labs.dev"})
+        self.assertEqual(re.findall(r"cloudflare_zero_trust_access_policy\.(\w+)", app), ["dolphin_allowed", "workers_stage_agents"])
+        # No policy and no pass of its own, so nothing here lets everybody by.
+        self.assertNotRegex(WEB, r'resource "cloudflare_zero_trust_access_(policy|service_token)"')
+
     def test_the_name_is_taken_by_a_route_so_the_custom_domain_is_never_replaced(self):
         route = re.search(r'^resource "cloudflare_workers_route" "family_web" \{\n(.*?)^\}', WEB, re.M | re.S)[1]
         self.assertIn("local.family_web_production_named ? 1 : 0", route)

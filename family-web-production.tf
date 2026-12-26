@@ -2,7 +2,8 @@
 # jumpbox puts up by hand (web/scripts/production-release.sh there), and its two names. Everything is off.
 #
 # In this order, each a change of one switch, after the Worker has been put up once:
-#   1. trial    https://family-try.dolphin-labs.dev reaches it.
+#   1. trial    https://family-try.dolphin-labs.dev reaches it, behind the previews' login. Beside the people whom that login lets by,
+#               our agents' pass opens this one name, until step 2.
 #   2. named    a route sends https://family.dolphin-labs.dev to it, in front of the public-pages Worker's custom domain
 #               (family-stage-public.tf), which stays as it is. Needs /about among the public pages there.
 #   3. open     the whole name is open (family-stage-public.tf). The owner's step, with the server's addresses
@@ -27,6 +28,26 @@ resource "cloudflare_workers_custom_domain" "family_web_trial" {
   zone_id    = var.dolphin_zone_id
   hostname   = "family-try.dolphin-labs.dev"
   service    = local.family_web_production_worker
+}
+
+# The previews' login admits GitHub members and no pass, and our agents walk through the trial with made-up people. So the trial's
+# name, and no other, gets the previews' own policy and beside it the pass with which agents open the staging sites. No new pass.
+# It ends by itself with `named`: the name falls back to the previews' login, and nobody passes with a token there.
+resource "cloudflare_zero_trust_access_application" "family_web_trial" {
+  count                     = local.dolphin_enabled && local.family_web_production_trial && !local.family_web_production_named ? 1 : 0
+  account_id                = var.cloudflare_account_id
+  name                      = "Family production's website, trial name (protected)"
+  type                      = "self_hosted"
+  domain                    = "family-try.dolphin-labs.dev"
+  destinations              = [{ type = "public", uri = "family-try.dolphin-labs.dev" }]
+  session_duration          = "24h"
+  allowed_idps              = [cloudflare_zero_trust_access_identity_provider.github[0].id]
+  auto_redirect_to_identity = true
+
+  policies = [
+    { id = cloudflare_zero_trust_access_policy.dolphin_allowed[0].id, precedence = 1 },
+    { id = cloudflare_zero_trust_access_policy.workers_stage_agents.id, precedence = 2 },
+  ]
 }
 
 resource "cloudflare_workers_route" "family_web" {
