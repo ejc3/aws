@@ -38,7 +38,7 @@ locals {
       rules_on               = false
       rules_with_a_rehearsal = false
       lifted                 = null
-      by_hand                = null
+      by_hand                = { until = "2026-12-26T12:00:00Z", in = "#1734" }
     }
   }
 }
