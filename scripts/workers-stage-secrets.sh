@@ -228,10 +228,13 @@ if sys.argv[1] == "family-mcp":
 if sys.argv[1] == "lights-mcp":
     # Every name is written by Terraform (lights-mcp-stage.tf). Without LIGHTS_SITE the Worker answers 503.
     required = {"ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL", "ACCESS_TOKEN_URL",
-                "ACCESS_JWKS_URL", "ACCESS_ISSUER", "LIGHTS_SITE", "LIGHTS_SERVICE_SECRET"}
+                "ACCESS_JWKS_URL", "ACCESS_ISSUER", "LIGHTS_SITE", "LIGHTS_SERVICE_SECRET", "APPLE_SERVICES_ID"}
     missing = required.difference(merged)
     if missing:
         sys.exit("workers-stage/lights-mcp is missing required names: " + ", ".join(sorted(missing)))
+    # Only for tests of the Worker: it stands somebody else in for Apple.
+    if "APPLE_TEST_ISSUER" in merged:
+        sys.exit("workers-stage/lights-mcp must not hold APPLE_TEST_ISSUER")
 if sys.argv[1] == "family":
     token = {"FAMILY_DIRECTORY_ACCESS_ID", "FAMILY_DIRECTORY_ACCESS_SECRET"}
     if set(json.loads(os.environ["MANAGED"] or "{}")) != token:

@@ -33,6 +33,11 @@
 # Once the Worker is deployed bound to the KV namespace, switch 1 stays on (prevent_destroy).
 
 locals {
+  # The Services ID (Apple developer portal) under which the agent server offers Sign in with Apple: public, no secret.
+  # Its primary App ID is the Lights app's, so Apple names a person the same way in both. It admits any Apple Account,
+  # each to an account of its own, as the app does; the allowlist below covers only the email way in.
+  lights_apple_services_id = "dev.dolphinlabs.lights.web"
+
   lights_mcp_stage_enabled = true
   lights_mcp_stage_routed  = true
 
@@ -132,6 +137,7 @@ resource "aws_secretsmanager_secret_version" "lights_mcp_stage" {
     ACCESS_ISSUER            = local.lights_mcp_oidc_base
     LIGHTS_SITE              = "https://${local.lights_stage_hostname}"
     LIGHTS_SERVICE_SECRET    = random_password.constellation_lights_service.result
+    APPLE_SERVICES_ID        = local.lights_apple_services_id
   })
 }
 
