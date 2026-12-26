@@ -21,6 +21,7 @@ COLTON = (ROOT / "colton-mac-ssh.tf").read_text()
 COLIN_PC = (ROOT / "colin-pc-ssh.tf").read_text()
 COLIN_MAC = (ROOT / "colin-mac-ssh.tf").read_text()
 AIR = (ROOT / "air-ssh.tf").read_text()
+MACRUN = (ROOT / "macrun-ssh.tf").read_text()
 AIR_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH6WPhY+fY3rXS9ax+hrdB6VUDEOzjEhG4GYT15FCtS2"
 COLIN_MAC_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDGWKTmLcLRso4diFUNj+TKt/bMaEyRKCm1UWNCSDEmX"
 COLIN_PC_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILoueLCDZs2ZUj+FBJcE++RvLicN7v0rY9Nxvr9lEmp4"
@@ -275,7 +276,8 @@ class MacSshClient(unittest.TestCase):
 class Wiring(unittest.TestCase):
     def test_the_map_pins_the_macs_the_mini_its_vms_and_colins_pc(self):
         macs = mac_map()
-        self.assertEqual(sorted(macs), ["air", "ci-mac", "colin-mac", "colin-pc", "colton-mac", "mac", "mini", "skevh-mac"])
+        self.assertEqual(sorted(macs), ["air", "ci-mac", "colin-mac", "colin-pc", "colton-mac", "mac", "macrun-06",
+                                        "macrun-17", "mini", "skevh-mac"])
         self.assertEqual(macs["colin-mac"], {"hostname": "colin-mac-ssh.cc-games.dev", "user": "colincampbell",
                                              "host_key_alias": "colin-mac", "host_key": COLIN_MAC_HOST_KEY, "make_key": True})
         self.assertIn('colin_mac_ssh_hostname = "colin-mac-ssh.cc-games.dev"', COLIN_MAC)
@@ -313,17 +315,27 @@ class Wiring(unittest.TestCase):
         self.assertNotIn("mac_ssh_client", x86)
         snippet = re.search(r"fcvm_mac_ssh_clients = <<-FCVMMACS\n(.*?)\nFCVMMACS", SOURCE, re.S).group(1)
         self.assertEqual(snippet, "${local.pc_bootstrap_account}\nMAC_USER=ubuntu\n${local.mac_cloudflared_install}\n"
-                                  "MAC_ALIAS=mac\nMAC_SECRET=macbook-ssh-access\n${local.mac_ssh_client_setup}\n"
-                                  "MAC_ALIAS=colton-mac\nMAC_SECRET=colton-mac-ssh-access-fcvm\n${local.mac_ssh_client_setup}\n"
-                                  "MAC_ALIAS=colin-pc\nMAC_SECRET=colin-pc-ssh-access-fcvm\n${local.mac_ssh_client_setup}\n"
+                                  "install_mac_ssh_client() {\nMAC_ALIAS=\"$1\"\nMAC_SECRET=\"$2\"\n${local.mac_ssh_client_setup}\n}\n"
+                                  "install_mac_ssh_client mac macbook-ssh-access\n"
+                                  "install_mac_ssh_client colton-mac colton-mac-ssh-access-fcvm\n"
+                                  "install_mac_ssh_client colin-pc colin-pc-ssh-access-fcvm\n"
                                   '%{if contains(local.mac_ssh_pinned, "colin-mac")~}\n'
-                                  "MAC_ALIAS=colin-mac\nMAC_SECRET=colin-mac-ssh-access-fcvm\n${local.mac_ssh_client_setup}\n"
+                                  "install_mac_ssh_client colin-mac colin-mac-ssh-access-fcvm\n"
                                   "%{endif~}\n"
                                   '%{if contains(local.mac_ssh_pinned, "air")~}\n'
-                                  "MAC_ALIAS=air\nMAC_SECRET=air-ssh-access-fcvm\n${local.mac_ssh_client_setup}\n"
+                                  "install_mac_ssh_client air air-ssh-access-fcvm\n"
                                   "%{endif~}\n"
-                                  "MAC_ALIAS=mini\nMAC_SECRET=mini-ssh-access-fcvm\n${local.mac_ssh_client_setup}\n"
-                                  "MAC_ALIAS=ci-mac\nMAC_SECRET=mac-vm-ci-ssh-access-fcvm\n${local.mac_ssh_client_setup}")
+                                  "%{for n in keys(local.macrun_ssh_units)~}\n"
+                                  '%{if contains(local.mac_ssh_pinned, "macrun-${n}")~}\n'
+                                  "install_mac_ssh_client macrun-${n} macrun-${n}-ssh-access-fcvm\n"
+                                  "%{endif~}\n%{endfor~}\n"
+                                  "install_mac_ssh_client mini mini-ssh-access-fcvm\n"
+                                  "install_mac_ssh_client ci-mac mac-vm-ci-ssh-access-fcvm")
+        # Rendered SSM association parameter must stay well below AWS SSM's 65,536-byte limit.
+        rendered = (snippet.replace("${local.mac_ssh_client_setup}", SETUP)
+                    .replace("${local.pc_bootstrap_account}", re.search(r"pc_bootstrap_account = <<-PCBOOT\n(.*?)\nPCBOOT", SOURCE, re.S).group(1))
+                    .replace("${local.mac_cloudflared_install}", re.search(r"mac_cloudflared_install = <<-MACCFD\n(.*?)\nMACCFD", SOURCE, re.S).group(1)))
+        self.assertLess(len(rendered.encode()), 25000, "fcvm_mac_ssh_clients must define the installer once to stay under SSM 64 KB")
 
     def test_a_daily_association_converges_the_running_fcvm_arm(self):
         assoc = SOURCE[SOURCE.index('resource "aws_ssm_association" "fcvm_mac_ssh_clients"'):]
@@ -350,8 +362,10 @@ class Wiring(unittest.TestCase):
         # The containers' homes are on nextjs-ct, found by a tag it keeps through the cutover (its Name changes then).
         self.assertIn('Box = "nextjs-ct"', (ROOT / "nextjs-ct.tf").read_text())
         text = CONNECTOR.read_text()
-        self.assertIn('--filters "Name=tag:$1,Values=$2" Name=instance-state-name,Values=running', text)
-        self.assertIn("running_instance Box nextjs-ct", text)
+        self.assertIn('--filters "Name=tag:$tag,Values=$val" Name=instance-state-name,Values=running', text)
+        self.assertIn('running_instance "$REGION" Box nextjs-ct', text)
+        self.assertIn('running_instance "$FCVM_REGION" Name fcvm-metal-arm', text)
+        self.assertIn("FCVM_REGION=${FCVM_REGION:-us-east-2}", text)
         self.assertNotIn("tag:Name,Values=nextjs-dev", CONNECTOR.read_text())
 
     def test_the_containers_snippet_sets_user_alias_and_secret_per_call(self):
@@ -568,6 +582,63 @@ class AirCloudflare(unittest.TestCase):
         self.assertIn('CLIENTS="fcvm:ubuntu nextjs:ejc3"', block)
 
 
+class MacrunCloudflare(unittest.TestCase):
+    """The leased MacRun Macs (macrun-ssh.tf): the Air's shape, once per Mac, with the owner's two clients only."""
+
+    def resource(self, kind, name="macrun_ssh"):
+        return re.search(rf'resource "{kind}" "{name}" \{{(.*?)\n\}}', MACRUN, re.S).group(1)
+
+    def test_each_mac_has_its_own_route_and_the_client_map_names_it(self):
+        units = dict(re.findall(r'"(\d+)" = "(macrun-unit-\d+)"', MACRUN.split("macrun_ssh_units = {", 1)[1].split("}", 1)[0]))
+        self.assertEqual(units, {"06": "macrun-unit-06", "17": "macrun-unit-17"})
+        macs = mac_map()
+        for n in units:
+            mac = macs[f"macrun-{n}"]
+            self.assertEqual((mac["hostname"], mac["user"], mac["host_key_alias"], mac["make_key"]),
+                             (f"macrun-{n}-ssh.cc-games.dev", "runner", f"macrun-{n}", True))
+            self.assertRegex(mac["host_key"], r"^(ssh-ed25519 [A-Za-z0-9+/]{68})?$")
+        self.assertIn('"macrun-${n}-ssh.cc-games.dev"', MACRUN)
+
+    def test_the_route_ends_at_remote_login_and_access_admits_only_that_macs_tokens_and_the_owner(self):
+        config = self.resource("cloudflare_zero_trust_tunnel_cloudflared_config")
+        self.assertEqual(re.findall(r'service\s*=\s*"([^"]+)"', config), ["ssh://127.0.0.1:22", "http_status:404"])
+        self.assertIn("required  = true", config)
+        self.assertIn("aud_tag   = [cloudflare_zero_trust_access_application.macrun_ssh[each.key].aud]", config)
+        policy = self.resource("cloudflare_zero_trust_access_policy", "macrun_ssh_clients")
+        self.assertIn('decision         = "non_identity"', policy)
+        self.assertIn("if local.macrun_ssh_clients[k].unit == each.key", policy)
+        self.assertNotRegex(policy, r"email|group|everyone|ip\s*=")
+        app = self.resource("cloudflare_zero_trust_access_application")
+        self.assertEqual(re.findall(r"id\s+= cloudflare_zero_trust_access_policy\.([\w.\[\]]+)\.id\n\s+precedence = (\d)", app),
+                         [("browser_manager_owner", "1"), ("macrun_ssh_clients[each.key]", "2")])
+
+    def test_the_tokens_reach_only_administration_and_each_client(self):
+        readers = MACRUN.split("macrun_ssh_readers = {", 1)[1].split("\n  }\n", 1)[0]
+        self.assertEqual(re.findall(r"([\w-]+)\s*= \{ reader = ([\w.]+)", readers),
+                         [("fcvm", "aws_iam_role.dev_server.arn"), ("nextjs-ejc3", "aws_iam_role.nextjs_dev.arn")])
+        # The owner's container token is denied to every member by the owner's one name pattern.
+        self.assertIn("secret:*-ssh-access-nextjs-ejc3-*", (ROOT / "nextjs-ct-user-data.tf").read_text())
+        self.assertIn('secret = "macrun-${n}-ssh-access-${box}"', MACRUN)
+        admins = re.search(r"macrun_ssh_admins = \[(.*?)\n  \]", MACRUN, re.S).group(1)
+        self.assertNotIn("dev_server", admins)
+        self.assertNotIn("nextjs_dev", admins)
+        self.assertIn('"aws:PrincipalArn" = local.macrun_ssh_admins', self.resource("aws_secretsmanager_secret_policy", "macrun_ssh_tunnel"))
+        nextjs = self.resource("aws_iam_role_policy", "nextjs_dev_macrun_ssh")
+        self.assertIn('if c.box == "nextjs-ejc3"]', nextjs)
+        self.assertNotIn("macrun_ssh_tunnel", nextjs)
+        self.assertIn("depends_on = [aws_iam_policy.nextjs_ct_member]", nextjs)
+        stmt = (ROOT / "constellation-account.tf").read_text().split('Sid    = "ReadTheMiniSshTokens"', 1)[1].split("}, {", 1)[0]
+        self.assertIn('aws_secretsmanager_secret.macrun_ssh_access[k].arn if c.box == "fcvm"', stmt)
+        self.assertNotIn("macrun_ssh_tunnel", stmt)
+
+    def test_the_connector_setup_knows_both_and_their_two_clients(self):
+        text = CONNECTOR.read_text()
+        block = text[text.index("  macrun-06 | macrun-17)\n"):text.index("    ;;", text.index("  macrun-06 | macrun-17)\n"))]
+        self.assertIn("TUNNEL_SECRET=$ALIAS-ssh-tunnel-token", block)
+        self.assertIn('CLIENTS="fcvm:ubuntu nextjs:ejc3"', block)
+        self.assertIn('"macrun-${each.key}-ssh-tunnel-token"', MACRUN)
+
+
 class ColinMacConnector(unittest.TestCase):
     def test_the_connector_setup_knows_colins_mac_and_its_three_clients(self):
         text = CONNECTOR.read_text()
@@ -779,6 +850,15 @@ esac
         self.assertNotIn(self.TOKEN, result.stdout + result.stderr)
         self.assertIn("'-o', 'ProxyCommand=none', '-o', 'HostName=127.0.0.1', '-o', 'Port=2224', 'colton-mac'",
                       self.argv_log.read_text())
+        self.assertIn("'-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'ClearAllForwardings=yes'",
+                      self.argv_log.read_text())
+        # fcvm-metal-arm is discovered and SSM-queried in us-east-2 (Ohio), while nextjs-ct and Secrets Manager stay in us-west-1.
+        aws_lines = self.argv_log.read_text().splitlines()
+        self.assertTrue(any("ec2 describe-instances --region us-east-2" in l and "Values=fcvm-metal-arm" in l for l in aws_lines))
+        self.assertTrue(any("ssm send-command --region us-east-2 --instance-ids i-0fcfcfcfcfcfcfcf0" in l for l in aws_lines))
+        self.assertTrue(any("ec2 describe-instances --region us-west-1" in l and "Values=nextjs-ct" in l for l in aws_lines))
+        self.assertTrue(any("ssm send-command --region us-west-1 --instance-ids i-0123456789abcdef0" in l for l in aws_lines))
+        self.assertTrue(any("secretsmanager get-secret-value --region us-west-1 --secret-id colton-mac-ssh-tunnel-token" in l for l in aws_lines))
         plist = plistlib.loads((self.home / "Library/LaunchAgents/com.ccgames.colton-mac-ssh.cloudflared.plist").read_bytes())
         self.assertEqual(plist["ProgramArguments"], [f"{self.home}/.local/bin/cloudflared", "tunnel", "--no-autoupdate",
                                                      "--protocol", "http2",

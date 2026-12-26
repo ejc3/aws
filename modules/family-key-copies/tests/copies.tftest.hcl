@@ -57,8 +57,8 @@ run "the_policies_are_the_tested_ones" {
   command = plan
   assert {
     condition = (
-      aws_s3_bucket_policy.copies.policy == local.bucket_policy && aws_iam_role.copier.assume_role_policy == local.copier_trust &&
-      aws_iam_role_policy.copier.policy == local.copier_policy && aws_organizations_policy.guard.content == local.guard_policy &&
+      aws_s3_bucket_policy.copies.policy == local.bucket_policy && aws_iam_role.copier[0].assume_role_policy == local.copier_trust &&
+      aws_iam_role_policy.copier[0].policy == local.copier_policy && aws_organizations_policy.guard.content == local.guard_policy &&
       aws_organizations_policy_attachment.guard.target_id == "111122223333"
     )
     error_message = "What is created carries the policies that the offline test decides."
@@ -178,4 +178,25 @@ run "no_topic_no_copies" {
   command = plan
   variables { alarm_topic_arn = null }
   expect_failures = [var.alarm_topic_arn]
+}
+
+run "the_store_and_its_watch_stand_before_the_service_can_sign_in" {
+  command = plan
+  variables { federation = null }
+  assert {
+    condition = (
+      length(aws_iam_role.copier) == 0 && length(aws_iam_role_policy.copier) == 0 && output.copies.role_arn == null &&
+      aws_s3_bucket.copies.object_lock_enabled && aws_organizations_policy.guard.content == local.guard_policy && strcontains(local.guard_policy, "role/family-stage-key-copies-copier")
+    )
+    error_message = "Nobody can write a copy, and the rules already name the one role that will."
+  }
+}
+
+run "no_alarm_about_a_missing_copy_before_one_can_come" {
+  command = plan
+  variables {
+    federation = null
+    armed      = true
+  }
+  expect_failures = [var.armed]
 }

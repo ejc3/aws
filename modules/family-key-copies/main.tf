@@ -174,7 +174,9 @@ resource "aws_cloudwatch_log_stream" "directory" {
   log_group_name = aws_cloudwatch_log_group.minutes.name
 }
 
+# With the service's sign-in. The rules above name this role already, so nobody else can make one of that name meanwhile.
 resource "aws_iam_role" "copier" {
+  count                = var.federation == null ? 0 : 1
   provider             = aws.copies
   name                 = "${local.prefix}-copier"
   description          = "${var.name}: the identity service writes the copies of its keys, and can read, list or delete none (ejc3/aws modules/family-key-copies)."
@@ -185,8 +187,9 @@ resource "aws_iam_role" "copier" {
 }
 
 resource "aws_iam_role_policy" "copier" {
+  count    = var.federation == null ? 0 : 1
   provider = aws.copies
   name     = "write-new-copies"
-  role     = aws_iam_role.copier.id
+  role     = aws_iam_role.copier[0].id
   policy   = local.copier_policy
 }

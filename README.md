@@ -172,8 +172,8 @@ Family's identity instance, a second one that people are found by (the instance 
 never the address), the federation provider and the one role allowed to use the keys, and two service control
 policies (the account guards) that keep the key, the role and the alarm safe from the account's own administrators
 (the administering role, which this repository applies with, is trusted fully).
-Production adds a replica in the recovery Region and an alarm in both Regions. Staging is on; production is
-a second call of the same module, added after A1 (the file's header shows it).
+Production adds a replica in the recovery Region and an alarm in both Regions, by email on a topic of its own.
+Staging is on; production is wired and off until its issuer is set.
 
 An environment is off until `local.family_key_broker_federation` first names its federation issuer. After that it
 cannot be switched off by Terraform: the keys, the role and the guards refuse deletion. Before switching one on:
@@ -181,11 +181,20 @@ cannot be switched off by Terraform: the keys, the role and the guards refuse de
 1. The owner confirms the identity instance's hostname.
 2. K1 serves the issuer's OIDC discovery document and public signing keys where AWS can retrieve them: not behind a
    Cloudflare Access sign-in, and not challenged by Cloudflare's browser or bot checks.
-3. For production:
-   - A1 is applied, and its recovery Region allows `local.family_key_broker_recovery_actions`;
-   - A6's topic exists (an encrypted one needs a key that lets CloudWatch and the module's publish role use it; never
-     `alias/aws/sns`), and its policy carries the module's `alarm_topic_statement`;
-   - the production call is added;
+3. For production, which is wired and off:
+   - A1 is applied, and steps 1 and 3 of "Family production: switching it on, in order";
+   - set `local.family_key_broker_federation.prod` to production's own issuer and subject;
+   - `scripts/family-announce.sh` first, and again before the second apply if two hours have passed, or each change is
+     reported as unannounced;
+   - apply first `-target=module.family_prod_account.aws_organizations_policy_attachment.recovery` and
+     `-target=module.family_prod_account.aws_organizations_policy_attachment.recovery_ledger`, and wait until they hold:
+     as production's administering role (not the jumpbox's own), `aws dynamodb describe-table --region us-west-2
+     --table-name family-prod-key-locks` must answer `ResourceNotFoundException` several times in a row. A table made
+     too early is kept as tainted, which `prevent_destroy` refuses in every later plan; check it and `terraform
+     untaint` it, as in "Family key locks";
+   - apply the rest. **Do not click the link in the key alarm's confirmation email**: confirm with its token, as the
+     administering role, `aws sns confirm-subscription --topic-arn <arn> --token <token>
+     --authenticate-on-unsubscribe true`, or the link in any later message can end the subscription;
    - the question of the database's recovery-point key on dolphin-labs#3585 is answered.
 
 Switch staging on first, and production in a later change. Run `terraform plan` from a fresh worktree and check that
@@ -243,7 +252,7 @@ there is no replica, no backup and no legal hold, and nobody lengthens a copy's 
 everyone, the administering role included. That role can still change the bucket's own rules, the length of the lock on
 new copies among them, by a reviewed apply.
 
-It is off: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again.
+It is off for staging: `family_key_copies_stage_enabled` is false. Once on, it is not switched off again. It comes in one apply with the recovery key and the place for a restore, below.
 
 Two functions end the copies on time. The purge, four times a day, deletes each version older than 11 days. Two sets it keeps longer, up to 20 days: the last
 whole one when no new one arrives, and the last one that was opened, until a newer one was ("Family recovery key", step 7). If it can't read which that is, it ends
@@ -263,6 +272,8 @@ whether that happens, and compares its own listing with S3's inventory. Their al
    OK**, set `family_key_copies_stage_armed`. Not before: an alarm that is already on when it is armed tells nobody, since CloudWatch acts
    only when one changes.
 5. Set each alarm off once by a real fault, and see it arrive on the owner's phone.
+   **Until they are armed, and right before anybody new is let in, look by hand:** `python3 scripts/family-copies-look.py family-prod --role <admin_role of the output family_recovery_key>`. It prints the age of the
+   newest whole set and the number of the last change in the copies. Change something in a made-up household, and some minutes later run it again with `--after <that number>`. It has to end with `GOOD.`
 6. On the 12th day, see that the first copies are gone. Until then nothing shows that S3 lets the purge delete a version: each one is
    still locked. If it doesn't, the alarm "Old copies of the encryption keys are not being deleted" comes within a day.
 
@@ -288,7 +299,7 @@ way round: it spends the approval first.)
 **Practice** has a role, a key and a bucket of its own (`family-<env>-recovery-practice`), with made-up copies. It has no right to anything real, so it
 is handed out while the rules are off as well.
 
-It is off: in `family-recovery-key.tf`, `enabled` and `rules_on` are false. Once on, it stays: without this key the copies can't be opened.
+It is off for staging: `enabled` and `rules_on` in `family-recovery-key.tf` are false. Once on, it stays: without this key the copies can't be opened.
 
 **What an administrator can't do any more, once the rules are on.** "Administrator" is anybody in the account that holds the copies: its
 root user, its apply role, and the role this repository applies with.
@@ -351,10 +362,9 @@ nothing real is handed out. An alarm tells every hour of a missing or wrong stat
 on purpose: it would otherwise make a new key and leave the one that the copies are sealed to without its rules. Call the end off
 (`aws kms cancel-key-deletion`, then `aws kms enable-key`), put the key back into the state (`terraform import`), and plan again.
 
-**It can't be switched on yet.** The plan refuses `enabled` until there is a place where a restore runs (`modules/family-restore-tasks`), named in
+**What holds a step too early.** The plan refuses `enabled` without a place where a restore runs (`modules/family-restore-tasks`), named in
 `family_recovery_key_restores`. `scripts/test-family-recovery-key.py` holds the rest: with `enabled` it fails if one refusal isn't proved, in the functions'
-tests and on the rules, or if the owner isn't told of each use. Switching it on also needs the owner's own yes. The plan's own look at the functions' code only catches an old one; that test is the hold.
-The switches are locals, so no value can be given by hand past either.
+tests and on the rules, or if the owner isn't told of each use. The switches are locals, so no value can be given by hand past either.
 
 **Before switching it on, after that:** "Family key copies" is applied, with its purge and watcher, and `family-watch-accounts.tf` is,
 which reads staging's records from the moment this is on and tells the owner of every use of this key and every change to it.
@@ -375,15 +385,15 @@ which reads staging's records from the moment this is on and tells the owner of 
    says that it was the service's copy. Stop the restore's task first: the check above runs again here. The script goes by what the run wrote down itself, once and locked,
    and by AWS's own record of that one approved session. **It counts only if the newest set was opened whole:** not if an older one was taken, a key was missing or nothing
    opened. Until that is said, the identity service's release lets nobody but listed accounts sign in.
-7. **From then on, open a copy every week,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days.
+7. **From then on, open a copy every two weeks,** in the same way, and say it each time. A copy that can't be opened shows only then, and the last good one is deleted after 11 days.
    - **Each opening needs a restore's id of its own.** What a run wrote down can't be written over, so one that broke off needs a new id as well.
-   - **After 8 days without an opening that was said,** the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. The 8 days begin anew when the
+   - **After 15 days without an opening that was said,** the hourly look tells the owner, through its alarm `family-<env>-recovery-check-found`, and then daily. The 15 days begin anew when the
      rules go on again, so after a lift open a copy soon.
-   - **The set that was opened is kept** until a newer one was opened, for 20 days, and nothing of it past 22. So when an opening fails, there are more than 10 days to repair it, not about 3. When the rules
+   - **The set that was opened is kept** until a newer one was opened, for 20 days, and nothing of it past 22. **A copy could not be opened: at most 5 days are left to repair it,** and about 4 after the first reminder, since those 20 days count from the set's own date. When the rules
      go on again, the script looks at that record anew, since others could write it meanwhile: a set stays named only if the run and AWS say that it was opened, and if it's there.
    - If saying it fails, say it again soon: until it's said, the release's statement is gone too.
 
-An approval's message with its code goes two ways that share nothing but the topic: by mail, which is the topic's own subscription, and to Telegram, through
+An approval's message goes two ways that share nothing but the topic, with its code unless the approving window shows that (`clean_device`, family-owner-sign-in.tf): by mail, which is the topic's own subscription, and to Telegram, through
 `family-<env>-recovery-phone`. A code that comes after its 15 minutes isn't shown there. Try both ways, and how long each takes, in step 2. **The code counts, and
 never the look of a message:** the bot is the one of Family's other alarms, so whoever has its token can write as it. The chat has to be the owner's alone.
 
@@ -394,12 +404,12 @@ accept it. Take the digest from the build's own signed record on GitHub, not fro
 
 ```bash
 call() { aws lambda invoke --function-name family-stage-recovery-approver --cli-binary-format raw-in-base64-out --payload "$1" /dev/fd/3 3>&1 >/dev/null; }
-call '{"op": "accept", "program": "runner", "definition": "<the task definition's ARN with its revision>", "digest": "sha256:<digest>", "why": "<in a few words>"}'
+call '{"op": "accept", "program": "runner", "definition": "<the task definition's ARN with its revision>", "digest": "sha256:<digest>", "commit": "<the commit of dolphin-labs that the build names, whole>", "why": "<in a few words>"}'
 ```
 
 Each acceptance stays as a record, with its time and reason, and the same program can be accepted again. For a `trial` one counts after a day, so that a
-strange one can still be taken back. `practice` doesn't wait, and neither does a real restore, which can't lose a day: the message about its approval then
-says first that the program was accepted today.
+strange one can still be taken back (at once in the test phase, `family-test-phase.tf`). `practice` doesn't wait, and neither does a real restore, which can't lose a day: the message about its approval then
+says first that the program was accepted today. **The commit is only what whoever accepts has said.** The message calls it that ("said to be from"), with the checksum beside it: both stand in the build's own summary.
 
 Then start the restore. When it asks for an approval, it shows the task, the restore's id and the new pair. Approve exactly that:
 
@@ -407,8 +417,26 @@ Then start the restore. When it asks for an approval, it shows the task, the res
 call '{"op": "approve", "task": "<the task's ARN>", "purpose": "trial", "restore": "<the restore's id>", "environment": "stage", "pair": 2}'
 ```
 
-The owner gets a message with the same lines and a code. If they match the restore's screen, type the code there within 15 minutes. A wrong
+The owner gets a message with the same lines. The code is in it, or in the window where they approved. If they match the restore's screen, type the code there within 15 minutes. A wrong
 code spends the approval: make another, and only the newest one counts. For practice the purpose is `practice`. `"op": "withdraw"` takes an accepted program back for good.
+
+**Who sees the code** is said for each environment in `family-owner-sign-in.tf`, before the rules go on:
+
+| Setting | The code is shown | When |
+| --- | --- | --- |
+| neither (default) | in the owner's usual mail and in Telegram | staging, where everything is made up |
+| `clean_device = true` | in the window in which it was approved | the owner has a device that no program of ours reaches |
+| `code_mailbox = true` | in one mailbox alone, opened on the owner's own phone and nowhere else | without such a device. Its address is `family_restore_codes` in the people's secret. It gets all messages of the restores in place of the usual mail; Telegram gets them without the code |
+
+A plan with both is refused, and so is a mailbox that is the owner's usual one. **A plan shows that address.** So no plan of these goes into an issue or a pull request, which are public.
+
+**In the owner's own window** (`family-owner-sign-in.tf`) nobody sends them a program to paste. They fetch `scripts/family-approve.sh` from `main` with the line below, whose commit and
+checksum stand on the jumpbox's page. The window compares the checksum and runs nothing if it doesn't fit. Then they type one line for each step, `accept ...` or `approve ...`. It shows in words what would be done, waits for `yes`, and sends that one request. What they compare is the same whoever sent the line, so what
+counts against a wrong one is the message on the phone: the approving function writes it by itself, and it says first whether something real is opened.
+
+```bash
+curl -fsSo approve.sh https://raw.githubusercontent.com/ejc3/aws/<commit>/scripts/family-approve.sh && echo "<checksum>  approve.sh" | sha256sum -c - && . ./approve.sh
+```
 
 **To stop the key for good or for now,** its end is asked for: nobody can only switch it off. As the role `family-stage-recovery-key-end`, on an
 administration machine, and with the 30 days written out, since a request without them is refused:
@@ -419,6 +447,22 @@ aws kms schedule-key-deletion --pending-window-in-days 30 --key-id "$(terraform 
 
 From then on no copy can be opened. The same role can call it off for 30 days (`aws kms cancel-key-deletion`, then `aws kms enable-key`), and the
 copies themselves end within 20. A restore that is running is stopped first (`aws ecs stop-task`): its session lives only in that task.
+
+**To open one copy by hand,** without the hand-out: only while the rules are off, and either while everybody in the key service is made up, or in an emergency with the owner's word for it. The restore's
+role can then be taken from an administration machine as well, until a time that stands in the code. Nothing else changes: the key's policy, the bucket's and the rules on the account stay the reviewed ones.
+
+1. A reviewed change sets `by_hand = { until = "<UTC, to the minute>", in = "#<its own number>" }` for the environment in `family-recovery-key.tf`. Apply it at most two hours before that time: earlier or later it opens nothing.
+   **A time that wasn't used is taken out, or set to one that has passed, before anything else is applied.** Set too far ahead it opens nothing at first, and then any other apply within its last two hours would.
+   **The plan shows two changes in place,** both on `family-<env>-key-copies-restore`: who may take it, and what it may do. Anything else stops it. Announce it first (`scripts/family-announce.sh`).
+2. On an administration machine, with the management account's role: `aws sts assume-role --role-arn <that role> --role-session-name by-hand --duration-seconds 3600`, **less than an hour before that time.** Only this name is let in. The session stays in that
+   window's environment and goes to no other machine and into no file. Then the program that reads one copy (dolphin-labs `services/identity/restore/open-once.ts`).
+3. **The owner is told twice,** within minutes: that the role was taken, and that the key was used. If a message doesn't come, that's a fault to mend before anybody real is let in.
+4. **It ends by itself:** from that time on nobody can take the role so, and a session that is still open can do nothing any more. The next apply takes the way in out. **See it once:** right after that time run the program again in the same
+   window. AWS has to refuse it at the listing. Then `unset` the credentials. **To end it sooner,** a reviewed change sets the time to one that has just passed. Never take the setting out before the time: the refusal goes with it, and an open session would go on.
+5. An hour after that time or later, a second change sets `by_hand = null`. Then look, and write down with the date: `scripts/family-recovery-key-check.py` finds both texts to be the reviewed ones and no grant on the key; step 2
+   once more is refused; and the trail of the key's uses since it was made shows the uses of step 2 and no other. **If anything differs:** a new key, before anybody real is let in.
+
+**In an emergency** it's the same change with a new time, if the hand-out can't be used. Taking the rules off first is an apply of its own.
 
 ### Family identity mail
 
@@ -573,6 +617,24 @@ is refused the send (AccessDenied in its log), sandboxed SES wants the recipient
 identity to the policy that sends the codes (dolphin-labs' task policy today, `family-stage-identity-mail` once staging signs
 in through the key service), keeping the `ses:FromAddress` condition, and nothing wider. If no key appears,
 the Email Routing activity log says whether the message reached the Worker.
+
+### Family production's test inbox
+
+For the trial in production before the first household (dolphin-labs-hq/dolphin-labs#10527): our own made-up people get real mailed
+codes there, and our agents have to read them. `family-production-test-inbox.tf`, on for the trial (`family_production_test_inbox_enabled`).
+It goes off again after it, and then nothing of it exists. A second Worker of the same file as staging's inbox, with a store, a hostname and a pass of its own. It keeps
+only the code, for ten minutes, and gives it once.
+
+**Before the first apply:** production's mail sender is applied (`family_production_email_enabled`). And by hand, as for staging's inbox
+above and with the same care for the apex: enable Email Routing for the subdomain `family-smoke`. The plan after that step must show no change to
+`cloudflare_email_routing_dns.dolphin`.
+
+**After the apply:** `https://family-prod-test-inbox.dolphin-labs.dev/` leads to Access's login, and with the pass answers 404. An agent reads a
+code with the two headers of `workers-stage-agents/family-prod-test-inbox` on curl's stdin, as for staging:
+`GET /code?to=check%2Bname%40family-smoke.dolphin-labs.dev` answers `{"codes":[{"id":"<when, in ms>-…","code":"…"}]}`, newest first.
+
+**When the trial is over:** set the switch to false and apply. The pass, its secret, the store and the hostname go with it. Then take the
+subdomain out of Email Routing on the same Settings page. The pass ends by itself after ninety days.
 
 ### Family staging identity
 
@@ -1014,18 +1076,19 @@ unhealthy, as long as the service still wants one task. `promote_previous` never
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)
-and [support](https://family.dolphin-labs.dev/support/). The dedicated
-`family-public-pages` Worker serves these documents with their styles inline.
+and [support](https://family.dolphin-labs.dev/support/). The [about page](https://family.dolphin-labs.dev/about/)
+says what Family is and who sends its mail. The dedicated `family-public-pages` Worker serves these documents with
+their styles inline.
 Family's staging Worker and its API keep their existing Access policy.
 
 To update the published text, run `pnpm run export:public` in the Family web
-package in `dolphin-labs-hq/dolphin-labs` and review its two
+package in `dolphin-labs-hq/dolphin-labs` and review its three
 `apps/family/web/legal-release/*.html` files there. Update the source commit and
-both SHA-256 digests in `family-stage-public.tf`. Terraform verifies each private
-file before publishing. The Worker serves both documents from its own deployment.
+the three SHA-256 digests in `family-stage-public.tf`. Terraform verifies each private
+file before publishing. The Worker serves the documents from its own deployment.
 For the first release, target `cloudflare_workers_custom_domain.family_stage_public`
-first and verify both documents with the staging Access service token. Apply the
-public path application after the authenticated responses match the two digests.
+first and verify the documents with the staging Access service token. Apply the
+public path application after the authenticated responses match the digests.
 
 ### Family's practice trial
 
@@ -1073,7 +1136,7 @@ existing configuration.
 Until they are opened, both production hostnames follow the preview wildcard, behind its sign-in.
 
 **Opening them is the public launch, the owner's alone** (W7, with every line of dolphin-labs-hq/dolphin-labs#8192).
-`family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
+`family-production-public.tf` is on (`local.family_production_public_enabled`). Switched on, the plan adds six
 things and changes nothing: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
 hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
 their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it:
@@ -2007,8 +2070,9 @@ production backup and recovery" and "Family key broker (A7)".
 | 10 | The database's copy in the second Region (A5) | 6, 7, 9 | by size | $87.10 | written |
 | 11 | The key broker's keys (A7) | 1's address, and an issuer for production | $4 | $91.10 | #1539 |
 | 12 | The erasure ledger (A5) | 6 | $0.10 | $91.20 | #1585; its replay is dolphin-labs' and not built yet |
+| 11a | The copies of the keys, and who may open one | 1, 2, and all of it seen on staging. Its last part: 11 | $12, not in the sums here | $91.20 | written |
 | 13 | The first start, still without an address | 1 to 12 (of 4, the request) | $40.50 | $131.70 | the start is written; the dump job is dolphin-labs-hq/dolphin-labs#8880, its image #1580 |
-| 13a | The weekly test restore | 13 with a first dump | $1.50 | $133.20 | #1581, its program is dolphin-labs-hq/dolphin-labs#9402 |
+| 13a | The weekly test restore | 13 with a first dump | $1.50 | $133.20 | #1581, its program is dolphin-labs-hq/dolphin-labs#10546 |
 | 14 | The public address (A3, W7) | 13, and the launch list | $7.80 | $141 | #1545, its watcher is #1547 |
 | 15, later | The sync server at twice the size | 14, and a reason (below) | $19.60 | about $161 | dolphin-labs-hq/dolphin-labs#9156 has the threshold |
 
@@ -2016,7 +2080,7 @@ production backup and recovery" and "Family key broker (A7)".
 
 - each GB in a nightly dump, $1.70 a month, and each GB of the second Region's copy, about $0.10 to keep and $0.02 to send;
 - mails, $0.10 to $0.16 for a thousand;
-- the copies of the encryption keys (#1525, #1526, #1528, #1532), about $6.50, once they come to production;
+- step 11a, about $12: the copies of the encryption keys $6.50, the recovery key $3.80, the place where a restore runs $1.50, the daily look $0.20;
 - the yearly new material of three keys, each with its replica, up to $12 after two years (steps 6, 7 and 11);
 - cents that grow: each release's images ($0.10 for each GB) and the audit trail's record of the lock tables ($0.10 for 100,000 entries, in the
   management account).
@@ -2152,12 +2216,12 @@ soon as step 3 is checked.
 
 - **Switch:** `family_backup_storage_enabled`, with `family_backup_ledger_enabled` and `family_regional_rds_backup_enabled` still
   off. It needs step 2.
-- **The plan:** 42 to add: two buckets with a 21-day lock, a key with its replica, the copying between them, the purge, the watcher and
-  five alarms in the backup account, and in production one role for the job that writes.
+- **The plan:** 43 to add: two buckets with a 21-day lock, a key with its replica, the copying between them, the purge, the watcher and
+  six alarms in the backup account, and in production one role for the job that writes.
 - **It works when** the applying role sees both buckets with their lock, the key and the copying as declared, and the first messages have ended.
   Whether the job's role can write, and is refused the rest, shows only from its task: that is in step 13. Don't widen the role's trust
   to try it sooner.
-- **What it starts:** nothing writes there yet. The job is dolphin-labs-hq/dolphin-labs#8880, on in step 13. The alarm for a night without a dump
+- **What it starts:** nothing writes there yet. The job is dolphin-labs-hq/dolphin-labs#10546, on in step 13. The alarm for a night without a dump
   (#1538) comes on with the job's schedule: `family_backup_dumps_expected`, in that same step.
 - **Expect** up to three messages that nothing has looked yet. They end with the first runs, within 6 hours.
 - **Only the owner:** the yes.
@@ -2205,8 +2269,12 @@ two runs: without the `production` block, which makes only the secrets' containe
 
 - **It takes** the settings of steps 3 and 8 from `/infra/family-prod` (of step 8 the names of both secrets, `tunnel_secret_name` and `sync_tunnel_secret_name`), step 7's key (`terraform output family_prod_database_key`), and the digests of the images that staging proved.
   `family-prod.tfvars.example` lists them all.
-- **Only the owner:** the yes, the Sign in with Apple key (W3), the token key and its offline copy (W4), and the most that the database's
-  storage may grow to.
+- **Between the two runs,** announced, on the primary jumpbox: `node scripts/family-prod-keys.mjs note` and `node scripts/family-prod-keys.mjs token`.
+  Each makes one of the two keys that the API signs with, once, in the container that the first run made, and shows neither. The first
+  prints a public half, which goes to production's key service as `FAMILY_NOTE_KEYS`.
+- **Only the owner:** the yes, and the most that the database's storage may grow to. No key of his is needed for the first start: people sign in at
+  the key service, so Sign in with Apple's key (W3) isn't, and the script makes the token key (W4). A copy of it for him can come later; if
+  it's lost, nobody's data is.
 - **It works when** the follow-up plan is empty, the service wants no task, and the database is in two zones with step 7's key.
 - **Its alarms** come with dolphin-labs-hq/dolphin-labs#8877 and send to step 1's topic.
 - **Cost:** about $71.60, though nothing runs: nearly all of it is the database.
@@ -2232,6 +2300,7 @@ us-west-2. With them come the role that uses them and the two tables with the lo
 - **The change** is #1539, after #1500 and #1514. It is off until `local.family_key_broker_federation.prod` names the issuer.
 - **First:** production's identity service (dolphin-labs `services/identity`, which has only staging today) serves its federation issuer's
   two public documents at its own address. AWS reads them when the role is made.
+- **With it comes** the role that the service mails with (`family-identity-prod.tf`), once step 3 is on.
 - **Two applies,** as "Family key broker (A7)" has it in #1539. First only the account's rules for us-west-2. Then, once
   `aws dynamodb describe-table` there answers `ResourceNotFoundException` several times in a row and not `AccessDeniedException`, the rest.
   In one apply, a table could be made too early and be saved as broken, and every later plan would fail. ("Family key locks" says how
@@ -2246,6 +2315,71 @@ us-west-2. With them come the role that uses them and the two tables with the lo
   have been proved, for about $6.50 more.
 - **Back:** none. **It is never switched off again:** the keys, the role and the tables refuse it, because without them no household can be
   read.
+
+### 11a. The copies of the keys, and who may open one
+
+The key service writes a copy of its directory of keys every hour into the backup account. Only a restore can open one, and only after the owner approved that one run. **It has to be
+there, and one copy opened, before anybody's household is.** The parts are staging's ("Family recovery key", "Family restores: where one runs", "Family: the owner's own sign-in for
+restores"). `family-production-restores.tf` has the settings and the order.
+
+| Part | Switch | Who does what |
+| --- | --- | --- |
+| **A. What everything stands on** | in one change: `copies` and `place` in `family_production_restores`, `prod.enabled` in `family_owner_sign_in` and in `family_recovery_key` | the owner passes on the mail's link within two days, and the jumpbox confirms with it |
+| **B. The owner's sign-in** | `keys` (step 4 there) | the owner sets the password and registers two keys, and tries the three roles |
+| **C. The key service writes** | `family_production_copier`, once production's issuer answers | nothing for the owner. **Only our made-up people are in it until a whole restore was tried here** |
+| **D. The practice** | `image`, and `endpoints_until` before each run | the owner accepts the program and practises on made-up copies |
+| **E. The rules** | three changes: `family_restores` with `family_restore_records`, then `practised` with `rules_on`, then `rule_on` | the owner tries with each role what has to be refused (below) |
+| **F. The first real opening** | `image`, the one that knows the real key. Afterwards `armed` | the owner accepts that image after the rules, and a day later opens a copy that the service locked after them |
+
+**The test phase** (the owner, 2026-12-25). While the owner's own household is the only one in production, `family-test-phase.tf` is looser than what follows here, and the order is shorter:
+
+| | What | Before it |
+| --- | --- | --- |
+| 1 | **The store, the key and the place:** `copies`, `place` and `prod.enabled` in `family_recovery_key`, in one change. Not the owner's sign-in. An administration machine approves and starts | step 1's alarms have arrived |
+| 2 | **The key service signs in and writes:** `family_production_copier`, with the keys that lock the data (step 11) | its issuer answers |
+| 3 | **One copy that the service wrote, opened by hand** ("Family recovery key"), and closed again. That's the one trial | everybody in the key service is made up |
+| 4 | **The owner's household** | one copy was opened and read, the message about the key's use has arrived, and `scripts/family-copies-look.py` says `GOOD.` |
+| 5 | **Within ten days of 4: the way with the code.** A practice of the hand-out, then the rules, then one copy that the service wrote, with a code from the owner's phone. That comes before the first copies end | the image; the mailbox for the codes, in the people's secret (`family_restore_codes`) with `code_mailbox` |
+
+**The plan of 1:** 153 to add. Four changes: the backup account's budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in Family's accounts learn of the new parts. **Of 2:** 3 to add, beside step 11's.
+
+**Before anybody else's household:** everything below, with `family-test-phase.tf` back to the design. `scripts/family-recovery-key-say.py` writes what is still loose into the statement that production's release reads.
+
+- **Each part has the owner's own yes.** A and B don't need the key service, so they can come before step 11.
+- **C comes before the rules** because the daily look reads the line that the service writes only together with its copies (`family-outside-waiting.tf`): without it nobody hears that its mails don't go out. That's allowed on these terms:
+  1. **Until F is done and the whole restore was tried in production (dolphin-labs PRODUCTION.md, section 3), only our made-up people are in it,** and the whole address stays behind the Cloudflare login. That's a setting, which the release's own look checks.
+  2. **Before the rules nobody approves `trial` or `restore`.** Practice only.
+  3. **When the rules go on, one look back:** the key's policy is the reviewed one, the key has no grants, and the trail since its creation shows no other change of its policy, no grant, and no use by the restore's role. If anything
+     is there, or a try in E is accepted: a new key.
+  4. **What counts in F** is a whole daily set that was begun after the rules, with a household in it that was made after them.
+  5. **The alarms on each use of the key** come with A, so they're on from the first copy.
+
+  The copies from before the rules end by themselves on day 11.
+- **The plan of A,** all of it at once: some 170 to add. Five changes: the account's rules admit the owner's sign-in, its budget goes up by $20, the security trail records the uses, and the two functions that tell of changes in
+  Family's accounts learn of the new parts. **Of C:** 3 to add, the service's sign-in and its one role with its policy.
+- **After A's apply look once who may take `family-prod-recovery-operator`:** the owner's user and nobody else. The plan can't show it, since that user isn't there yet. The check before the rules compares it again.
+- **Until C no role that is there can write a copy,** the one that applies included. That one could make the role that writes, as it can make any here, and the owner is told of it.
+- **Only the owner approves here,** once the test phase is over. Staging may be practised with a machine's role, production not: the plan refuses it then. The code goes by mail and to Telegram, and neither may be open on a machine
+  that a program drives. Whether the owner has a device of their own for it, and the window shows the code instead (`clean_device`), is decided in B.
+- **The organization's rules on the backup account:** 8 of the 10 that AWS allows once E is through, the ones that stand before A included. So there's room for two more, and one of them is planned.
+- **E, once the rules are on, needs no image.** These four are tried with the role this repository applies with, and with each of the owner's three. **Each has to be refused, and each told to the owner.** The result
+  stands beside `rules on`, with its date:
+
+  | Try | If it's accepted all the same |
+  | --- | --- |
+  | Take the restore's role | leave it at once |
+  | `aws kms decrypt --dry-run` on a made-up piece, sealed to the real key's public half | nothing was opened |
+  | `aws kms put-key-policy` with exactly the text that `get-key-policy` has just given. It has no dry run | nothing has changed |
+  | `aws kms schedule-key-deletion` with 29 days. It has no dry run | `cancel-key-deletion` and `enable-key` at once |
+
+  **One that is accepted stops E.** Write down for each which policy AWS's message names. Only a service control policy or a resource control policy shows that the organization's rule refused. The key's own policy refuses
+  some of these as well, and its roles' policies too. Where the message names one of those, or none, that try shows only that; then the organization's rule goes by staging's proof with the same text, and by the check
+  that compares what is attached. Staging opens a copy locked by hand here; production doesn't, since that needs an image for one opening. If a module changes after staging proved it, staging comes first again.
+- **Production's release reads for itself whether a copy was opened** (`family-recovery-key-ready.tf`): one workflow, in the environment `family-identity-prod-look`, which has no deploy token. It opens the address to nobody without it.
+- **Nobody real signs in before that,** the owner's own household neither. In F the newest set has to be opened whole.
+- **If that first opening fails:** nobody is affected. The service stops writing, its copies end by themselves after 11 days, and it's mended, or gets a new key, in a reviewed change. Nobody is let in before one was opened, however small it looks.
+- **Cost:** $12 from A on.
+- **Back:** the place and the owner's sign-in can go. The store and the recovery key stay: a locked copy can't be deleted before its day, and without the key nobody could open one.
 
 ### 12. The erasure ledger
 
@@ -2300,8 +2434,8 @@ Nobody can reach production yet. This is where the checks happen that need a run
 
 Every Sunday the newest dump is restored in the backup account, checked and thrown away. It has to have passed before anybody's household is there.
 
-- **Switch:** `family_weekly_restore_enabled` (#1581). The five steps are in "Family production's weekly test restore".
-- **Needs:** step 13's six steps for the dump's image, a dump younger than 30 hours, and the program (dolphin-labs-hq/dolphin-labs#9402).
+- **Switch:** `family_weekly_restore_enabled` (#1581). The four steps are in "Family production's weekly test restore".
+- **Needs:** a dump younger than 30 hours with a household in it, and the image that made it, by its digest (dolphin-labs-hq/dolphin-labs#10546).
 - **Only the owner:** the yes.
 - **It works when** a run started by hand ends with exit code 0, and `family-backup-weekly-restore-overdue` is off within 6 hours after that. **Expect** that alarm
   from the apply until then.
@@ -2398,8 +2532,8 @@ sent to an agent or written in a message.
 | 1, 2 | say that the test message arrived, by mail and on Telegram | 1 minute each |
 | 4 | read and approve the request to Amazon, and name the contact address | 10 minutes |
 | 4 | answer Amazon, if it asks | 10 minutes, within days |
-| 9 | make the Sign in with Apple key in Apple's developer account, and put it into production's secret on a jumpbox (PRODUCTION.md, section 5) | 15 minutes |
-| 9 | make the key that signs people's sessions, put it into production's secret on a jumpbox, and keep a copy in the password manager | 15 minutes |
+| later | make the Sign in with Apple key in Apple's developer account, for the key service, before anybody may sign in with Apple there | 15 minutes |
+| later | keep a copy of the token key in the password manager, if he still wants one. The script of step 9 makes the key | 5 minutes |
 | 9 | say how large the database's storage may grow at most | 2 minutes |
 | 11 | confirm the address of production's identity service | 1 minute |
 | before 14 | start the restore drill and sign its result (W6) | 30 minutes, with 8 days between its two halves |
@@ -2558,11 +2692,17 @@ excludes delete markers.
 
 **How a dump ends.** S3 gives lifecycle rules no deadline, so they are the second line. `family-backup-dump-purge` runs
 every 6 hours and deletes each version, in both Regions, by its id once its 21 days are over. No other role may delete one.
-`family-backup-dump-watch` can only list. `family-backup-dump-overdue-<region>` fires when either of them finds a dump 22 days
+`family-backup-dump-watch` can only list, and read the manifests, which have counts and nobody's row. `family-backup-dump-overdue-<region>` fires when either of them finds a dump 22 days
 old, `family-backup-dump-unwatched-<region>` when nothing has looked for a day, and `family-backup-dump-purge-failed`
 when no run of the purge was clean for a day. A deleted row can be in a dump made up to 7 days after someone asked, so the
 dump is gone about 29 days after they asked, and an alarm leaves about a week. An upload that never finished is no version, and
 only lifecycle ends it: `family-backup-dump-overdue-<region>` counts one 3 days old too.
+
+**A whole copy of nothing.** `family-backup-dump-hollow` compares the newest dump with every one that is still kept. It fires when the newest has less than 70 percent
+of the rows of any of them, a household or a table fewer, no row left in a table that no household is without, or another erasure ledger, when the
+ledger's number went back, or when they can't be compared. Which it was stands in the log of `family-backup-dump-watch`. The good dumps are kept for 21
+days from their upload, so there is that long to find out. It goes on through every further night. If the smaller database is right, such as after a restore,
+`family_backup_dumps_accepted_from` names the upload time from which dumps count.
 
 **Somebody has to be told.** The backup account has alerts of its own, on production's channels: `family_backup_alerts_enabled`,
 then `scripts/family-alerts-secret.sh backup`. Dump storage cannot be switched on without them. The same switch gives
@@ -2764,8 +2904,9 @@ itself is dolphin-labs' and the backup account's.
 
 `modules/family-weekly-restore`: every Sunday at 06:30 in Los Angeles a task in the backup account restores the newest finished nightly copy into a
 database on its own disk, checks it, and is gone with it. Switch: `family_weekly_restore_enabled`, off. The program is dolphin-labs'
-(`apps/family/server/src/weekly.ts`), in the nightly copy's own image: `family-dump-release.yml` puts the image that production's
-schedule was given at `family-backup/dump:current` here.
+(`apps/family/server/src/weekly.ts`), in the nightly copy's own image. **Until `family_prod_dump_image_enabled` is on, that is production's own image,**
+pulled from `family-prod/dump` there by its digest (`family_weekly_restore_image_digest`). After that `family-dump-release.yml` puts the image that
+production's schedule was given at `family-backup/dump:current` here.
 
 - **What it may do:** read the copies in `us-west-1`, with their key. It writes to nothing but its log, and its network lets nothing in and only
   https out. The first container fetches the copy, the second tests it. ECS gives a role to the whole task, so the second has the same one.
@@ -2775,15 +2916,16 @@ schedule was given at `family-backup/dump:current` here.
 - **The alarm** `family-backup-weekly-restore-programs` fires if, twice running, the copy was made by another release's program than the one that tested it.
   Once is a release in between; twice means that one of the two has stopped following the releases.
 - **What it doesn't show:** it replays no erasure ledger and doesn't touch the copy in `us-west-2` or RDS's own backups. The restore drill does
-  (dolphin-labs `docs/family/RESTORE.md`).
+  (dolphin-labs `docs/family/PRODUCTION.md`, section 3).
+- **What it does show:** the copy goes back whole into an empty database, with a household in it, the two scripts that have to run after a restore
+  close every encrypted household, and Family's database program opens on it.
 
-**Turning it on**, after the six steps above:
+**Turning it on**, after the store for the copies, and once production's stack has `dump`:
 
 1. Set `family_weekly_restore_disk_gib` to twice the production database's cap (`max_allocated_storage`).
-2. Before the first household exists, set `family_weekly_restore_empty_until` to a day at most 90 days ahead, as an empty copy fails otherwise.
+2. Set `family_weekly_restore_image_digest` to production's `dump.image_digest`. Whenever that one changes, this one does in the same step.
 3. Set `family_weekly_restore_enabled = true` and apply. The alarm fires until the first pass.
-4. Run `family-dump-release.yml` for the newest release, which brings the image here. It also looks at production's database again, and may start a copy.
-5. Start the task once by hand in the backup account, on a day with a copy younger than 30 hours, and watch it pass. **Start it as the schedule
+4. Start the task once by hand in the backup account, on a day with a copy younger than 30 hours, and watch it pass. **Start it as the schedule
    does,** without another command, setting or revision, or it doesn't count:
    ```bash
    aws scheduler get-schedule --region us-west-1 --group-name family-weekly-restore --name family-weekly-restore --query Target.EcsParameters |
@@ -3004,7 +3146,7 @@ benchmark. There is no credential copy or per-run jumpbox apply.
 
 Only one worker fits its fixed network interface. Bootstrap checks `/dev/kvm`
 and prepares disposable instance storage under `/mnt/nvme`. The worker bids up
-to $1.50/hour for Spot. If capacity is unavailable at that price, `up` fails
+to $2.50/hour for Spot. If capacity is unavailable at that price, `up` fails
 without starting an on-demand instance. Use `scripts/benchmark-worker.sh ssh
 'command'` to prepare and run from the worker. Copy results out before
 `scripts/benchmark-worker.sh down <instance-id>`; the worker's disk and temporary
@@ -3600,6 +3742,19 @@ owner's only: fcvm-arm `ubuntu` (`air-ssh-access-fcvm`) and the owner's containe
 to every member's by the owner's one pattern). Bring-up is Colin's steps 1 to 7 with `air` for `colin-mac` and the port
 from `ports claim air`; step 7 installs `scripts/mac/air-AGENTS.md`, the owner's laptop instructions (builds go to the
 mini; no scratch drive and no attached phone, unlike `mac`).
+
+### SSH to the leased MacRun Macs: `ssh macrun-06`, `ssh macrun-17`
+
+The two rented CI Macs (`macrun-unit-06`, `macrun-unit-17`; `GITHUB-RUNNERS.md`), built like the Air's above (owner,
+2026-12-26): Cloudflare Access in front of each one's Remote Login at `macrun-NN-ssh.cc-games.dev` (`macrun-ssh.tf`), a
+connector LaunchAgent on the Mac, and the `mac-ssh-client.tf` installer with alias `macrun-NN` (user `runner`). Clients,
+each with its own token, are the owner's only: fcvm-arm `ubuntu` and the owner's container.
+
+Bring-up, per Mac: read its host key on the Mac (`/etc/ssh/ssh_host_ed25519_key.pub`) into `local.mac_ssh_macs`, apply
+from a jumpbox, then run `scripts/mac-ssh-connector-setup.sh macrun-NN --lan <tailscale-ssh-alias-or-dest>` from either
+a Mac on the owner's tailnet (with an admin AWS session) or a jumpbox using a `ProxyJump` SSH alias in `~/.ssh/config`
+(the jumpbox itself does not run Tailscale). They are CI runners first: look, and clean up what a finished job left, but
+nothing heavy while a job runs.
 
 ### SSH to Colin's PC, and its screen: `ssh colin-pc`, Windows-MCP
 
@@ -5444,6 +5599,12 @@ switch-over in a fixed order so the loops never run in both places:
    id of the account whose drives it reads, as JSON `DRIVES_DB_URL`, `DRIVES_DB_TOKEN`, `DRIVES_OWNER_ID`, from stdin.
    The box's role can put it and cannot read it back. Invoke `{"mode": "signals"}` once by hand and read
    `journal/signals/` (counts only), then set `dolphin_maps_signals_enabled = true` and apply.
+5. **The trivia pass** (`dolphin-maps-loop-trivia`, daily 03:30, `dolphin-maps-trivia.tf`), on its own switch: after the
+   apply, on a jumpbox add `TRIVIA_QUEUE_TOKEN` to `dolphin-maps/trivia`: production's value from
+   `workers-prod/dolphin-maps`, merged into the JSON Terraform seeded (keep the four `R2_` keys), from stdin or a 0600
+   file, never on a command line. Add `dolphin-maps-loop-trivia` to `LOOP_LAMBDA_FUNCTIONS`, run `deploy-loop.yml`,
+   invoke `{"mode": "trivia"}` once by hand and read `journal/trivia/`, then set `dolphin_maps_trivia_enabled = true`
+   and apply.
 
 Every setup script also gives an account that has no user-level agent instructions a
 starting file (`user-agents.tf`): `~/.codex/AGENTS.md`, which Codex reads, with
@@ -6579,9 +6740,44 @@ Remove `~/src/aws-browser-manager.before-public` once the Mac URL works.
 persistent-Spot recovery procedure, and live-system safety notes that an automation agent
 must read before changing the repository.
 
+## Family rehearsal: a whole restore, tried on made-up households
+
+`family-rehearsal.tf` holds the AWS side of a key directory of its own beside staging's (dolphin-labs-hq/dolphin-labs
+`docs/family/KEY-RESTORE.md`): a sign-in, three keys, two lock tables, a store for copies with its log, and three roles. It is off, it
+stands for 28 days at most, and nothing in it lasts. The order for on and off is at the top of the file.
+
+- **After the apply that switches it on,** before the directory's next deploy, on the jumpbox:
+  `python3 scripts/family-rehearsal-check.py "$(terraform output -raw family_rehearsal_admin_role)"`. AWS's own simulator has to say that
+  the three roles reach nothing else in the account. It changes nothing.
+- **Before that deploy too,** on the owner's own machine: the same script with the ARN of `family-stage-read`. Both tables have to refuse that role
+  a whole row and the lock. If one doesn't, `reader_role_arn` goes out again before the deploy.
+- **While it is there,** the role `family-stage-read` may read its minute's lines (log group `/family/family-stage-rehearsal-copies`) and ask
+  both lock tables whether a row is there and when it was wiped. Each such request names what it wants
+  (`--projection-expression 'id, wipedAt'`): one that names nothing, or the lock itself, is refused by the tables.
+- **The try itself** needs the place for restores and the recovery key. `tried = true` adds a task of its own, `family-stage-restore-rehearsal`,
+  its records, and what its sessions may: open this directory's copies, and write its locks and wrapped keys. That task gets no session for
+  anything else, and no other task gets one for this. An approval says `purpose: rehearsal` and `environment: rehearsal`.
+  Its container is called `rehearsal`, so an attach says `--container rehearsal`. Its image goes into `rehearsal_image` (`family-restore-tasks.tf`). **First thing after `endpoints_until`:** one read of the us-west-2 table
+  from inside the task. Nobody has seen yet that the session's rule on the network holds for an endpoint to another Region.
+- **From its last day on** the owner gets a message daily that names what is still there. It deletes nothing.
+- **Cost:** about $3 for four weeks. A budget tells at $5 and at $10, some hours late, and stops nothing.
+
+## Family: the owner's own sign-in for restores
+
+`family-owner-sign-in.tf` holds a sign-in that is the owner's alone: a plain user in the account that runs the restores, with hardware keys, which
+can choose the three roles for a person and do nothing else. **Off.** The order for on, and for mending it, is at the top of the file.
+
+- **Nobody but the owner** sets its password or registers a key, on AWS's website, on a device that no program drives. Terraform makes neither.
+- **Before the rule goes on:** `scripts/family-owner-sign-in-look.py before …` refuses while a key is missing or anything else is there. The same after a mend.
+- **How a step goes:** sign in with a key, choose the role ("Switch Role") within the hour, then open the command window (CloudShell). First line:
+  `aws sts get-caller-identity` shows the role. Approving and starting never in the same window. Delete the window's environment before a run and
+  after it, and sign out.
+- **Once a day** a look from the management account tells the owner what isn't as it was made. A program with administrator rights there could silence that look.
+- **Not seen yet:** that the command window works as the chosen role, that a role can't be chosen after 61 minutes, and that the terminal to a restore opens from it.
+
 ## Family restores: where one runs
 
-`family-restore-tasks.tf`, from `modules/family-restore-tasks`. **Off.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
+`family-restore-tasks.tf`, from `modules/family-restore-tasks`. **Off for staging.** The design is dolphin-labs `docs/family/RESTORE-RUNNER.md`.
 Staging's first; production's will be the same in the backup account under `family-prod`.
 
 In order, each a reviewed change of the locals in that file, applied by the jumpbox:
@@ -6593,7 +6789,10 @@ In order, each a reviewed change of the locals in that file, applied by the jump
 2. After the recovery key is applied: `practice_key = true`, which gives the build the practice key's ARN. Then run the workflow `family-restore-image` in dolphin-labs on `main` (its own page says what it needs), and put the digest it
    reports in `image`. A task definition then exists, and the recovery key's `family_recovery_key_restores` can take this
    module's output `restores`.
-3. `endpoints_on = true` before a run and `false` after: four private endpoints in one zone.
+3. `endpoints_until` before a run: a time in UTC, at most 24 hours away. Four private endpoints in one zone stand until then, and five with a
+   rehearsal. **AWS's scheduler deletes them itself at that time,** whatever became of the run, and the next apply finds them gone.
+   Before the first run see it happen once: a time half an hour away, and after it
+   `aws ec2 describe-vpc-endpoints --filters Name=vpc-endpoint-type,Values=Interface` names none. The task itself is stopped by hand, or by its own end.
 
 A practice run, from the administration machine in the person's role (made-up copies only; the image can do nothing else):
 
@@ -6601,16 +6800,45 @@ A practice run, from the administration machine in the person's role (made-up co
 # once: made-up copies under the practice key (dolphin-labs services/identity/test/restore-practice-copies.mjs), synced to its bucket
 aws ecs run-task --cluster family-stage-restores --task-definition family-stage-restore-keys:<revision> --launch-type FARGATE \
   --enable-execute-command --network-configuration 'awsvpcConfiguration={subnets=[<subnet>],securityGroups=[<group>],assignPublicIp=ENABLED}'
-aws ecs execute-command --cluster family-stage-restores --task <task> --interactive \
+aws ecs execute-command --cluster family-stage-restores --task <task> --container restore --interactive \
   --command '/nodejs/bin/node /app/restore/runner/main.ts attach'
 aws ecs stop-task --cluster family-stage-restores --task <task>
 ```
 
+**The first line of the first practice run: does a terminal attach?** The task runs without any Linux capability, and AWS puts the terminal's own
+program into it. If none attaches, stop there: nothing else is accepted before that.
+
+**No image that opens something real is built without the evidence's bucket in its settings:** without it the restore's program puts the evidence beside the records, where it would be locked for a year.
+
+**A restore's evidence** goes into a bucket of its own, `<name>-restore-evidence-<account>`, under `restore-evidence/<restore id>/`. It is confidential, so
+nothing in it is locked, no older version is kept, and AWS deletes each file about 14 days after it was made. The records of the runs are locked for a year in theirs, and
+AWS deletes them after 400 days. The organization's rule keeps both buckets' own rules as they were made. **To mend one,** that rule comes off first: `rules_on = false` in `family_restores`, a reviewed change, or by hand
+in the main account. `family-watch` tells the owner each time it comes off or goes on. It can't shorten the lock of a record that is there.
+
+| File | Who writes it |
+| --- | --- |
+| `for-gathering.json`, `evidence.json` | the key restore's task |
+| `family-list.json` | the task `<name>-restore-list` in Family's own account, which isn't built yet. Nobody reaches the database with `psql` |
+| `family-removed.json`, a second evidence file of Family's | the task `<name>-restore-removed` there, not built yet either |
+| `stated.json` | the person who restores, in the role `<name>-restore-person` |
+| `for-the-owner/<restore id>/to-tell.txt`, `replay.txt` and `hand-over.txt` | the tasks `<name>-restore-to-tell`, `-replay` and `-hand-over` there, not built yet |
+
+Only the key restore's task reads the evidence, not even the person; what lies under `for-the-owner/` only the person reads. The bucket refuses every other writer, the role this repository applies with included, and nobody deletes a file by hand. Each is written once, so every upload says `--if-none-match '*'`. One that was wrong, or a run that broke off, is written
+again as `family-list-2.json`, `evidence-2.json` and so on.
+
 The program asks for a restore id and a new pair (any made-up ones), shows what to approve, and takes the code from the approval's
 message. An exact revision is named: whoever names none gets the newest.
 
+**When a newer program is needed,** its image goes into `image`, and the apply registers a new revision. The one before stays, startable and accepted, so the owner can accept the new one while the old one still serves. Each start names its revision.
+Once the new one has opened a copy, the old one is taken back with `"op": "withdraw"`, for good.
+
 Cost, list prices: nothing while off. Enabled: the bucket and repositories, cents; a run, a few cents of compute. With the
-endpoints on, about $0.04 an hour (about $29 if left on for a month).
+endpoints there, about $0.04 an hour, $0.06 with a rehearsal, for a day at most.
 
 Until the owner has a sign-in of their own, the person's role in staging is taken from the administration machine.
+
+**Once the owner has it,** a machine starts nothing there any more. For the days of a rehearsal `machine_starts_a_rehearsal` (`family-restore-tasks.tf`) lets the administration
+machine start and attach to the rehearsal's task alone, in the role `family-stage-restore-starter`. Each attach names the container: `--container rehearsal`. With the restores' rule on,
+its `starter` in `family_restores` comes and goes in the same change. The approvals stay the owner's. That role can't stop a
+task: if one hangs, the person stops it, with `aws ecs stop-task` as above.
 

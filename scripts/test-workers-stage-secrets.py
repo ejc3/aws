@@ -129,8 +129,8 @@ elif "--secret-id browserbase/credentials " in a:
     if p is None:
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
     print(p)
-elif "dolphin-maps/musickit" in a:
-    p = os.environ.get("FAKE_MUSICKIT")
+elif "dolphin-maps/musickit" in a or "dolphin-maps/apple-key" in a:
+    p = os.environ.get("FAKE_MUSICKIT" if "musickit" in a else "FAKE_APPLE")
     if p is None:
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
     if p == "DENIED":
@@ -567,6 +567,21 @@ class LoaderTests(unittest.TestCase):
         r, out = self.run_loader("dolphin-maps", stage_json=json.dumps(payload), FAKE_MUSICKIT="DENIED")
         self.assertEqual(r.returncode, 1, out)
         self.assertIn("AccessDeniedException", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    APPLE = {"APPLE_KEY_ID": "ABCDE12345", "APPLE_TEAM_ID": "TEAM123456",
+             "APPLE_PRIVATE_KEY": "-----BEGIN PRIVATE KEY-----\nZmFrZS1hcHBsZS1rZXktMDEyMw==\n-----END PRIVATE KEY-----\n"}
+
+    def test_the_apple_key_becomes_the_four_apns_names_or_refuses_the_load(self):
+        payload = {"AUTH_SECRET": "dolphin-value-0123456789"}
+        r, out = self.run_loader("dolphin-maps", stage_json=json.dumps(payload), FAKE_APPLE=json.dumps(self.APPLE))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), {**payload, **self.MANAGED,
+                         "APNS_KEY": self.APPLE["APPLE_PRIVATE_KEY"], "APNS_KEY_ID": "ABCDE12345", "APNS_TEAM_ID": "TEAM123456", "APNS_TOPIC": "dev.dolphinlabs.maps"})
+        self.assertNotIn("ZmFrZS1hcHBsZS1rZXk", out + self.log.read_text())
+        self.log.unlink()
+        r, out = self.run_loader("dolphin-maps", stage_json=json.dumps(payload), FAKE_APPLE="DENIED")
+        self.assertNotEqual(r.returncode, 0, out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
     def test_lights_gets_the_tracking_key_from_this_account_and_no_other_site_reads_it(self):

@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""The Worker's four APNS_ settings from Lights' Apple key (lights-apple-key.tf), for both of its loaders.
+"""A Worker's four APNS_ settings from its site's Apple key, for both loaders: Lights' (lights-apple-key.tf) and
+dolphin-maps' (dolphin-maps-apple-key.tf), named by the one argument.
 
-Reads the container's JSON from the environment (APPLE_KEY_JSON) and Terraform's container from MANAGED, for the app's
-bundle id, and writes {"APNS_KEY": ..., ...} to stdout. Refuses anything that is not the key, naming no value.
+Reads the container's JSON from the environment (APPLE_KEY_JSON) and, for Lights' bundle id, Terraform's container from
+MANAGED, and writes {"APNS_KEY": ..., ...} to stdout. Refuses anything that is not the key, naming no value.
 """
 import json
 import os
 import re
 import sys
 
-WHERE = "lights/apple-key"
+SITE = sys.argv[1]
+WHERE = SITE + "/apple-key"
+TOPICS = {"dolphin-maps": "dev.dolphinlabs.maps"}  # Lights' is in Terraform's container
 NAMES = {"APPLE_KEY_ID", "APPLE_TEAM_ID", "APPLE_PRIVATE_KEY"}
 
 
@@ -27,7 +30,7 @@ def main():
     if not re.fullmatch(pem, d["APPLE_PRIVATE_KEY"]):
         sys.exit("%s: APPLE_PRIVATE_KEY is not the PEM text of the .p8" % WHERE)
     try:
-        topic = json.loads(os.environ["MANAGED"])["APPLE_BUNDLE_ID"]
+        topic = TOPICS.get(SITE) or json.loads(os.environ["MANAGED"])["APPLE_BUNDLE_ID"]
     except (ValueError, KeyError, TypeError):
         sys.exit("%s: Terraform's container has no APPLE_BUNDLE_ID to send messages for" % WHERE)
     json.dump({"APNS_KEY": d["APPLE_PRIVATE_KEY"], "APNS_KEY_ID": d["APPLE_KEY_ID"],
