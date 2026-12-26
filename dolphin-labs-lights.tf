@@ -14,7 +14,8 @@
 #                        already STAGE_ACCESS_CLIENT_ID there and must not reach Lights, nor Lights' reach dolphin-labs.
 #   lights-hub-release   the hub's signing key and the release bucket's token.
 #   lights-songs         the song bucket's token.
-#   lights-receipts      the receipt parser's deploy role (a role of its own, trusting only that workflow on main).
+#   lights-receipts      the receipt parsers' deploy role (a role of its own, trusting only that workflow on main):
+#                        staging's function and, while local.lights_prod_receipts_enabled, production's.
 #   testflight-lights    the App Store Connect key's read role, as testflight-family and testflight-costume.
 #
 # Every environment admits main alone. GitHub stores can_admins_bypass = true for a private repository whatever is sent
@@ -182,7 +183,7 @@ resource "aws_iam_role_policy" "dolphin_labs_lights_receipts" {
       # GetFunction and GetFunctionConfiguration to wait for the update and check the handler. No
       # UpdateFunctionConfiguration: it cannot be narrowed to the handler.
       Action   = ["lambda:UpdateFunctionCode", "lambda:GetFunction", "lambda:GetFunctionConfiguration"]
-      Resource = aws_lambda_function.lights_receipts.arn
+      Resource = concat([aws_lambda_function.lights_receipts.arn], aws_lambda_function.lights_receipts_prod[*].arn)
     }]
   })
 }
@@ -198,6 +199,20 @@ resource "github_actions_environment_variable" "dolphin_labs_lights_receipts" {
   environment   = github_repository_environment.dolphin_labs_lights["lights-receipts"].environment
   variable_name = each.key
   value         = each.value
+}
+
+# Production's parser (lights-receipts-prod.tf), updated by the same workflow and role. A name of its own, so a workflow
+# that does not know it goes on updating staging's alone.
+resource "github_actions_environment_variable" "dolphin_labs_lights_receipts_prod" {
+  count         = local.lights_prod_receipts_enabled ? 1 : 0
+  provider      = github.dolphin_labs_ci
+  repository    = local.dolphin_labs_ci_repository
+  environment   = github_repository_environment.dolphin_labs_lights["lights-receipts"].environment
+  variable_name = "LIGHTS_RECEIPTS_FUNCTION_PROD"
+  value         = aws_lambda_function.lights_receipts_prod[0].function_name
+
+  # Published once the role may update it.
+  depends_on = [aws_iam_role_policy.dolphin_labs_lights_receipts]
 }
 
 # ------------------------------------------------------------------------------------------------------- TestFlight

@@ -69,7 +69,7 @@ class DevCredentialBoundaryTests(unittest.TestCase):
         config = source('dev-instance-common.tf')
         policy = block('dev-instance-common.tf', 'resource', 'dev_server', 'aws_iam_role_policy')
         self.assertRegex(config, r'dev_server_ipv6_network_interface_arns\s*=\s*concat\(\s*'
-                         r'aws_network_interface\.firecracker_dev\[\*\]\.arn,\s*'
+                         r'var\.enable_firecracker_ohio_instance \? aws_network_interface\.firecracker_dev_ohio\[\*\]\.arn : aws_network_interface\.firecracker_dev\[\*\]\.arn,\s*'
                          r'aws_network_interface\.x86_dev\[\*\]\.arn,\s*\)')
         self.assertIn('length(local.dev_server_ipv6_network_interface_arns) > 0 ? [{', policy)
         self.assertRegex(policy, r'Resource\s*=\s*local.dev_server_ipv6_network_interface_arns')

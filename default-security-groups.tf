@@ -111,3 +111,23 @@ resource "aws_default_security_group" "dolphin_build" {
   provider = aws.dolphin
   vpc_id   = each.value
 }
+
+# The weekly test restore's own network in Family's backup account (family-production-weekly-restore.tf), once that is on.
+resource "aws_default_security_group" "family_weekly_restore" {
+  count    = local.family_weekly_restore_enabled ? 1 : 0
+  provider = aws.family_backup
+  vpc_id   = module.family_weekly_restore[0].vpc_id
+}
+
+# The networks of Family's restores (family-restore-tasks.tf and family-production-restores.tf), once those are on.
+resource "aws_default_security_group" "family_restore_stage" {
+  for_each = module.family_restore_stage
+  provider = aws.family
+  vpc_id   = each.value.restores.vpc
+}
+
+resource "aws_default_security_group" "family_restore_prod" {
+  for_each = module.family_restore_prod
+  provider = aws.family_backup
+  vpc_id   = each.value.restores.vpc
+}

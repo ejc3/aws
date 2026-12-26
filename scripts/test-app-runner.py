@@ -982,6 +982,17 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(app.queued_jobs(DOLPHIN, cfg, "PAT"),
                          [("3", "lp"), ("2", "sq"), ("4", "lq"), ("5", "sq"), ("1", "s"), ("6", "l")])
         self.assertEqual(app.size_vcpus(cfg, "sq"), 8, "counted against the caps as an `s` host")
+        # `sp`, `s` with `lp`'s rank (the merge queue's tick): oldest first with `lp`, ahead of an older `lq` or `sq`.
+        self.assertEqual(repos[DOLPHIN]["sizes"]["sp"], ["c7a.2xlarge", "c7i.2xlarge"])
+        self.assertEqual(app.job_size(cfg, ["self-hosted", "dolphin", "sp"]), "sp")
+        self.assertEqual(app.size_vcpus(cfg, "sp"), 8)
+        self.assertIn("sp", app.PRIORITY_SIZES)
+        sizes.clear()
+        sizes.update({1: "lq", 2: "sq", 3: "lp", 4: "sp", 5: "lp", 6: "s"})
+        self.assertEqual(app.queued_jobs(DOLPHIN, cfg, "PAT"),
+                         [("3", "lp"), ("4", "sp"), ("5", "lp"), ("1", "lq"), ("2", "sq"), ("6", "s")])
+        jobs = [(DOLPHIN, str(run), size, run) for run, size in sizes.items()]
+        self.assertEqual([item[2] for item in sorted(jobs, key=app.tick_order)], ["lp", "sp", "lp", "lq", "sq", "s"])
 
     def test_a_single_job_whose_host_died_is_relaunched_without_waiting_out_its_claim(self):
         app, ec2, *_ = load_app()
@@ -1869,27 +1880,28 @@ class Issue991Tests(unittest.TestCase):
         app, ec2, *_ = load_app()
         self.zone_refuses(ec2, "subnet-c")
         self.assertEqual(self.deliver(app, 7)["outcome"], "launched")
-        self.assertEqual(self.pools(ec2.attempts), [("c7a.16xlarge", "subnet-c"), ("c7i.16xlarge", "subnet-c"),
-                                                    ("c7a.16xlarge", "subnet-a")], "every type in us-west-1c, then us-west-1a")
+        self.assertEqual(self.pools(ec2.attempts), [("c7a.16xlarge", "subnet-c"), ("c7a.16xlarge", "subnet-a")],
+                         "the same type in the other zone before the next type")
         # Remembered across launches (and repos): the next launch tries us-west-1a first and needs one attempt.
         ec2.attempts = []
         self.assertEqual(self.deliver(app, 8)["outcome"], "launched")
         self.assertEqual(self.pools(ec2.attempts), [("c7a.16xlarge", "subnet-a")])
         stored = json.loads(app.fake_dynamo.state["pools/refused"]["pools"]["S"])
-        self.assertEqual(set(stored), {"c7a.16xlarge@us-west-1c", "c7i.16xlarge@us-west-1c"})
+        self.assertEqual(set(stored), {"c7a.16xlarge@us-west-1c"})
         # Refused pools go last, not away: once us-west-1a refuses too, us-west-1c is still tried.
         ec2.refuse = {"c7a.16xlarge", "c7i.16xlarge"}
         ec2.attempts = []
         self.assertEqual(self.deliver(app, 9)["outcome"], "failed")
-        self.assertEqual(self.pools(ec2.attempts), [("c7a.16xlarge", "subnet-a"), ("c7i.16xlarge", "subnet-a"),
-                                                    ("c7a.16xlarge", "subnet-c"), ("c7i.16xlarge", "subnet-c")])
+        self.assertEqual(self.pools(ec2.attempts), [("c7a.16xlarge", "subnet-a"), ("c7i.16xlarge", "subnet-c"),
+                                                    ("c7i.16xlarge", "subnet-a"), ("c7a.16xlarge", "subnet-c")])
 
     def test_a_refused_type_moves_to_the_next_type_and_is_forgotten_after_ten_minutes(self):
         app, ec2, *_ = load_app()
         ec2.refuse = {"c7a.8xlarge"}
         labels = ("self-hosted", "cc-games", "l")
         self.assertEqual(self.deliver(app, 7, labels)["outcome"], "launched")
-        self.assertEqual(self.pools(ec2.attempts), [("c7a.8xlarge", "subnet-c"), ("c7i.8xlarge", "subnet-c")])
+        self.assertEqual(self.pools(ec2.attempts), [("c7a.8xlarge", "subnet-c"), ("c7a.8xlarge", "subnet-a"),
+                                                    ("c7i.8xlarge", "subnet-c")])
         ec2.attempts = []
         self.assertEqual(self.deliver(app, 8, labels)["outcome"], "launched")
         self.assertEqual(self.pools(ec2.attempts), [("c7i.8xlarge", "subnet-c")], "the refused type is not tried first again")
@@ -3962,8 +3974,10 @@ class WiringTests(unittest.TestCase):
             repos, _ = app.config()
         for repo in REPOS:
             # Plus `sq`, which config() derives from `s` (test_the_small_landing_lane_is_s_hosts_launched_in_lqs_turn).
-            self.assertEqual(repos[repo]["sizes"], {**shared["sizes"], "sq": shared["sizes"]["s"]}, repo)
-            self.assertEqual(repos[repo]["vcpus"], {**shared["vcpus"], "sq": shared["vcpus"]["s"]}, repo)
+            self.assertEqual(repos[repo]["sizes"], {**shared["sizes"], "sq": shared["sizes"]["s"],
+                                                    "sp": shared["sizes"]["s"]}, repo)
+            self.assertEqual(repos[repo]["vcpus"], {**shared["vcpus"], "sq": shared["vcpus"]["s"],
+                                                    "sp": shared["vcpus"]["s"]}, repo)
 
     def test_repos_that_share_a_label_still_get_their_own_alarm(self):
         # CloudWatch alarm names are unique per region: two repos named after one label would be
@@ -4260,15 +4274,17 @@ class VcpuCapTerraformTests(unittest.TestCase):
         self.assertIn('metric_name         = "LiveRunners"', combined)
 
     def test_imagines_spend_alarm_counts_vcpus_past_its_buckets_daily_most(self):
-        # $50 a day with two days banked lets out at most $150 in a day: 232 vCPUs all day at $0.027 per vCPU-hour; the
-        # hosts running when it throttles add 3 h of 512 vCPUs, 64 averaged over the day. 296.
+        # $50 a day with two days banked lets out at most $150 in a day: 285 vCPUs all day at the cheapest region's price,
+        # Ohio's $0.022 per vCPU-hour (at a dearer one the alarm would fire on hours the bucket allows); the hosts running
+        # when it throttles add 3 h of 512 vCPUs, 64 averaged over the day. 349.
         alarm = re.search(r'resource "aws_cloudwatch_metric_alarm" "imagine_runner_hours_daily" \{.*?\n\}', APP_TF, re.S).group()
         self.assertIn('metric_name         = "LiveVcpus"', alarm)
         local = re.search(r"imagine_runner_alarm_vcpus = \((.*?)\n  \)", APP_TF, re.S).group(1)
-        self.assertIn("ceil(local.runner_budget.imagine.daily_usd * (1 + local.runner_budget.imagine.capacity_days) / 24 / local.runner_cost.vcpu_hour_usd)", local)
+        self.assertIn("ceil(local.runner_budget.imagine.daily_usd * (1 + local.runner_budget.imagine.capacity_days) / 24 / min(local.runner_cost.vcpu_hour_usd, "
+                      "[for c in values(local.runner_cost.regions) : c[0]]...))", local)
         self.assertIn("+ ceil(local.runner_budget.imagine.burst_max_vcpus * 3 / 24)", local)
         import math
-        self.assertEqual(math.ceil(50 * (1 + 2) / 24 / 0.027) + math.ceil(512 * 3 / 24), 296)
+        self.assertEqual(math.ceil(50 * (1 + 2) / 24 / 0.022) + math.ceil(512 * 3 / 24), 349)
         self.assertIn('dimensions          = { Repo = "ejc3/imagine" }', alarm)
         self.assertIn('statistic           = "Average"', alarm)
 
@@ -4769,6 +4785,36 @@ class BudgetArithmeticTests(unittest.TestCase):
         state = self.step(app, item(40, t - 3600), aged(IMAGINE, ["l"], 20, state="terminated"))
         self.assertAlmostEqual(state["drained"], RATE["l"] * 20 / 60, places=9)
         self.assertAlmostEqual(state["rate_usd_h"], 0.0, places=9, msg="a terminated host burns nothing from now on")
+
+    def test_a_host_costs_its_own_regions_price_and_the_dearest_regions_where_none_is_known(self):
+        with mock.patch.dict(os.environ, {"REGION_COST": '{"us-east-2": [0.022, 0.014]}'}):
+            app, _ = load_budget_app()
+        start = NOW - timedelta(hours=1)
+        stored = {"level_usd": 50.0, "updated_at": start.timestamp(), "rate_usd_h": 0.0, "throttled": False, "spend": {}, "version": 1}
+        ohio, west = 32 * 0.022 + 0.014, RATE["l"]
+        for place, rate in (({"AvailabilityZone": "us-east-2a"}, ohio), ({"AvailabilityZone": "us-east-2c"}, ohio),
+                            ({"AvailabilityZone": "us-west-1c"}, west), ({}, west), (None, west)):
+            with self.subTest(place=place):
+                host = dict(aged(IMAGINE, ["l"], 60)[0], **({} if place is None else {"Placement": place}))
+                state = self.step(app, stored, [host])
+                self.assertAlmostEqual(state["drained"], rate, places=6)
+                self.assertAlmostEqual(state["level_usd"], 50 + REFILL_H - rate, places=6)
+                self.assertAlmostEqual(state["rate_usd_h"], rate, places=6)
+        # A launch not listed yet has no region: the mode decision counts it at the dearest price.
+        self.assertAlmostEqual(app.size_rate(BUDGET_REPOS[IMAGINE], "l"), west, places=6)
+
+    def test_the_level_is_kept_when_a_regions_price_changes(self):
+        # Applying a new price leaves the stored item alone. The interval in flight was opened at the old rate and is
+        # charged at it; the next one is charged at the new.
+        with mock.patch.dict(os.environ, {"REGION_COST": '{"us-east-2": [0.022, 0.014]}'}):
+            app, _ = load_budget_app()
+        stored = {"level_usd": 40.0, "updated_at": (NOW - timedelta(minutes=2)).timestamp(), "rate_usd_h": RATE["l"],
+                  "throttled": True, "spend": {}, "version": 1}
+        host = dict(aged(IMAGINE, ["l"], 60)[0], Placement={"AvailabilityZone": "us-east-2a"})
+        first = self.step(app, stored, [host])
+        self.assertAlmostEqual(first["level_usd"], 40 + (REFILL_H - RATE["l"]) / 30, places=6)
+        second = self.step(app, first, [host], NOW + timedelta(minutes=2))
+        self.assertAlmostEqual(second["level_usd"], first["level_usd"] + (REFILL_H - 32 * 0.022 - 0.014) / 30, places=6)
 
     def test_the_level_is_capped_at_two_days_budget_and_never_goes_below_zero(self):
         app, _ = load_budget_app()
@@ -5277,11 +5323,19 @@ class BudgetTerraformTests(unittest.TestCase):
         cost = re.search(r"runner_cost = \{(.*?)\n  \}", APP_TF, re.S).group(1)
         self.assertIn("vcpu_hour_usd = 0.027", cost)
         self.assertIn("host_hour_usd = 0.016", cost)
-        for source in ("describe-spot-price-history", "$0.005/h", "$0.096/GB-month"):
+        # Ohio's own prices, below the two above: those are the dearest region's, which throttled_vcpus and a host in an
+        # unknown region rest on. Every key is a region the pools launch in: a misspelt one would silently price nothing.
+        regions = {r: (float(v), float(h)) for r, v, h in re.findall(r'^\s+"([^"]+)" = \[([\d.]+), ([\d.]+)\]', cost, re.M)}
+        self.assertEqual(regions, {"us-east-2": (0.022, 0.014)})
+        self.assertTrue(all(v <= 0.027 and h <= 0.016 for v, h in regions.values()))
+        launched = re.search(r"runner_app_regions = \[(.*?)\]", APP_TF).group(1)
+        self.assertLessEqual(regions.keys(), set(re.findall(r'"([^"]+)"', launched)))
+        for source in ("describe-spot-price-history", "$0.005/h", "$0.096/GB-month", "$0.08/GB-month"):
             self.assertIn(source, cost)
         env = re.search(r"runner_app_env = var\.enable_github_runner \? \{(.*?)\n  \} : \{\}", APP_TF, re.S).group(1)
         self.assertIn("VCPU_HOUR_USD = tostring(local.runner_cost.vcpu_hour_usd)", env)
         self.assertIn("HOST_HOUR_USD = tostring(local.runner_cost.host_hour_usd)", env)
+        self.assertIn("REGION_COST   = jsonencode(local.runner_cost.regions)", env)
         self.assertIn("BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name", env)
         for name in ("runner_app", "runner_app_reconcile"):
             fn = re.search(rf'resource "aws_lambda_function" "{name}" \{{.*?\n\}}', APP_TF, re.S).group()

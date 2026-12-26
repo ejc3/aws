@@ -24,7 +24,7 @@ variable "family_staging_alerts_enabled" {
 
 variable "family_staging_sign_in_events_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Make the staging sending identity use the configuration set. Only after the API's task may send on it."
   validation {
     condition     = !var.family_staging_sign_in_events_enabled || var.family_staging_alerts_enabled
@@ -64,6 +64,7 @@ resource "aws_secretsmanager_secret_policy" "family_staging_alert_telegram" {
         Principal = "*"
         Action = [
           "secretsmanager:DeleteResourcePolicy",
+          "secretsmanager:DeleteSecret",
           "secretsmanager:PutResourcePolicy",
           "secretsmanager:PutSecretValue",
           "secretsmanager:UpdateSecret",
@@ -94,6 +95,13 @@ resource "aws_sesv2_configuration_set" "family_staging" {
   count                  = var.family_staging_alerts_enabled ? 1 : 0
   provider               = aws.family
   configuration_set_name = "family-staging-sign-in"
+
+  # Amazon answers with delivery options nobody set, `max_delivery_seconds = 0` among them, and the provider takes no 0
+  # (300 or more). Without this every plan wants to clear them, with three resources behind it, and no apply does (#1676).
+  # So a plan doesn't show it either if somebody sets one by hand.
+  lifecycle {
+    ignore_changes = [delivery_options]
+  }
 }
 
 resource "aws_sesv2_configuration_set_event_destination" "family_staging" {
@@ -274,6 +282,13 @@ data "aws_iam_principal_policy_simulation" "family_staging_task_email" {
     key    = "ses:FromAddress"
     type   = "string"
     values = ["${local.family_email_sender.from_local_part}@${local.family_email_sender.domain}"]
+  }
+
+  # The simulator has no Region of its own, and without one the account's rule on Regions refuses everything.
+  context {
+    key    = "aws:RequestedRegion"
+    type   = "string"
+    values = [local.family_primary_region]
   }
 
   lifecycle {

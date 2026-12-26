@@ -120,6 +120,13 @@ resource "aws_route_table" "public" {
     vpc_peering_connection_id = aws_vpc_peering_connection.io_box.id
   }
 
+  # Private path to the Ohio dev/pbox VPC (fcvm-metal-arm in us-east-2c reaches claw-master-server
+  # and the jumpboxes over this peer). References the accepter so acceptance completes first.
+  route {
+    cidr_block                = aws_vpc.ohio_pbox.cidr_block
+    vpc_peering_connection_id = aws_vpc_peering_connection_accepter.ohio_pbox_main.id
+  }
+
   tags = {
     Name = "${var.project_name}-public-rt"
   }

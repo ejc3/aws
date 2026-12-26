@@ -95,13 +95,12 @@ locals {
   # and the running server picks it up within about two minutes, with no restart.
   # first_days = D holds the reserve only for the first D days after each weekly reset; in the rest of the week the
   # pool may use what is left (ejc3/CLIProxyAPI#54). owner = NAME lets requests from the Claude account labelled NAME
-  # (the account-label file) use the subscription first, through its reserve. Connor has his main subscription to
-  # himself for the first five days of each week. Move its entry when a renewal changes the profile name.
+  # (the account-label file) use the subscription first, through its reserve. Move an entry when a renewal changes its
+  # profile name.
   # No entry is needed for limit resets: while a subscription has a weekly one banked, claw-master lifts its reserve
   # (ejc3/CLIProxyAPI#57) and uses it up before the others, moving conversations onto it (#58).
   claw_master_profile_reserve = {
     "claude-colton-renewed-20261213" = { reserve = 30, last_resort = true }
-    "claude-connor-renewed-20261211" = { reserve = 100, first_days = 5, owner = "connor" }
   }
   claw_master_profile_reserve_file = join("", concat(
     ["# PROFILE=N[ last-resort][ first-days D][ owner NAME], written by Terraform from local.claw_master_profile_reserve (claw-master-server.tf)\n"],
@@ -136,7 +135,10 @@ resource "aws_security_group" "claw_master_server" {
     from_port   = local.claw_master_server_port
     to_port     = local.claw_master_server_port
     protocol    = "tcp"
-    cidr_blocks = [for s in local.dev_fleet_subnets : s.cidr_block]
+    cidr_blocks = concat(
+      [for s in local.dev_fleet_subnets : s.cidr_block],
+      [for ni in aws_network_interface.firecracker_dev_ohio : "${ni.private_ip}/32"],
+    )
   }
 
   ingress {

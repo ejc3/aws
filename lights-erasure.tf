@@ -55,7 +55,7 @@ locals {
       own     = aws_s3_bucket.lights_own_shows_archive
       user    = aws_iam_user.lights_gear_photos_worker["stage"].name
       health  = "https://${local.lights_stage_hostname}/api/health"
-      dry_run = true
+      dry_run = false
     }
     prod = {
       site    = "production"

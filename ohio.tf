@@ -99,11 +99,13 @@ resource "aws_security_group" "ohio_runner" {
     to_port   = 22
     protocol  = "tcp"
     self      = true
-    cidr_blocks = [
-      "${aws_eip.jumpbox[0].public_ip}/32",
-      "${aws_eip.firecracker_dev_next[0].public_ip}/32",
-      "${aws_eip.x86_dev[0].public_ip}/32",
-    ]
+    cidr_blocks = concat(
+      [
+        "${aws_eip.jumpbox[0].public_ip}/32",
+        "${aws_eip.x86_dev[0].public_ip}/32",
+      ],
+      [for ip in local.fcvm_arm_active_public_ips : "${ip}/32"],
+    )
     description = "SSH from fcvm runners (self) + operator EIPs (jumpbox, dev servers); SSM elsewhere"
   }
 

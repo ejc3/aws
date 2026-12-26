@@ -23,7 +23,7 @@ class ArmAddress(unittest.TestCase):
         assoc = re.search(r'resource "aws_eip_association" "firecracker_dev_next" \{.*?\n\}', tf, re.S).group()
         self.assertIn('private_ip_address   = aws_network_interface.firecracker_dev[0].private_ip\n', assoc)
         self.assertIn('allow_reassociation = true', assoc)
-        self.assertIn('firecracker_dev_public_ips = [for e in aws_eip.firecracker_dev_next : e.public_ip]', tf)
+        self.assertIn('firecracker_dev_public_ips = local.fcvm_arm_active_public_ips', tf)
 
 
 IPV4 = re.compile(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b')

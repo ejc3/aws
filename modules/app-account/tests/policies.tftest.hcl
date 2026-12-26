@@ -16,6 +16,21 @@ variables {
   }
 }
 
+run "a_persons_own_user_is_the_one_exception_and_gets_no_access_key" {
+  command = plan
+  variables {
+    appliers     = merge(var.appliers, { nextjs_dev_role_arn = "arn:aws:iam::111122223333:role/example-staging-dev" })
+    person_users = ["example-owner"]
+  }
+  assert {
+    condition = [for s in jsondecode(aws_organizations_policy.guardrails.content).Statement : [s.Sid, s.Action, try(s.NotResource, s.Resource)] if contains(["DenyAccessKeys", "DenyIamUsersButThese", "DenyIamUsersAndKeys"], s.Sid)] == [
+      ["DenyAccessKeys", "iam:CreateAccessKey", "*"],
+      ["DenyIamUsersButThese", ["iam:CreateUser", "iam:CreateLoginProfile", "iam:UpdateLoginProfile"], ["arn:aws:iam::*:user/example-owner"]],
+    ]
+    error_message = "By its full name, and never with an access key."
+  }
+}
+
 run "the_existing_single_region_policy_is_exact" {
   command = plan
 
@@ -166,6 +181,32 @@ run "recovery_adds_a_narrow_regional_ceiling_and_pins_both_roles" {
       if statement.Sid == "DenyNonReplicaKeysInRecoveryRegion"
     ]) == "REPLICA"
     error_message = "Only replica keys can be created in the recovery region."
+  }
+}
+
+run "the_nightly_copys_parts_are_nobodys_business_but_the_apply_roles" {
+  command = plan
+  variables {
+    recovery = {
+      peer_vpc_arn = "arn:aws:ec2:us-west-1:111122223333:vpc/vpc-0123456789abcdef0"
+      region       = "us-west-2"
+      actions      = ["kms:DescribeKey"]
+    }
+  }
+  assert {
+    # What dolphin-labs' stack makes for it in the app's own Region (apps/family/infra/modules/app/dump.tf). The apply role is an administrator.
+    # A rule with NotAction is about other Regions, or about one table.
+    condition = alltrue(flatten([
+      for policy in [aws_organizations_policy.guardrails.content, aws_organizations_policy.recovery[0].content] : [
+        for s in jsondecode(policy).Statement : [
+          for call in ["scheduler:CreateSchedule", "scheduler:CreateScheduleGroup", "scheduler:UpdateSchedule", "iam:PassRole", "iam:CreateRole", "ecr:CreateRepository",
+            "ecs:RegisterTaskDefinition", "ecs:RunTask"] : !anytrue([
+              for denied in flatten([try(s.Action, [])]) : can(regex("^${replace(denied, "*", ".*")}$", call))
+          ])
+        ]
+      ]
+    ]))
+    error_message = "A rule on the account refuses something that the nightly copy's schedule is made of."
   }
 }
 

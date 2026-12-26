@@ -15,8 +15,8 @@ TOKEN = "123:synthetic-token"
 
 
 class Switches(unittest.TestCase):
-    def test_the_alarms_are_on_and_the_sending_address_is_not_moved_yet(self):
-        for name, value in (("family_staging_alerts_enabled", "true"), ("family_staging_sign_in_events_enabled", "false")):
+    def test_the_alarms_are_on_and_the_sending_address_uses_the_set(self):
+        for name, value in (("family_staging_alerts_enabled", "true"), ("family_staging_sign_in_events_enabled", "true")):
             self.assertRegex(TF, r'variable "%s" \{\n  type\s+= bool\n  default\s+= %s\b' % (name, value))
 
     def test_no_plan_needs_a_private_value(self):
@@ -80,6 +80,18 @@ class Secret(unittest.TestCase):
                 with self.subTest(shell=shell, bot=bool(bot), alerts=alerts, **more):
                     said, put, _ = self.run_it(shell, bot, alerts, **more)
                     self.assertEqual((said, put), ("", ""))
+
+
+
+class Simulations(unittest.TestCase):
+    def test_each_policy_simulation_says_which_region_it_is_about(self):
+        """AWS's simulator has none of its own, and the accounts' rules on Regions then refuse everything: the plan would fail on main."""
+        root = Path(__file__).resolve().parents[1]
+        found = [(path.name, body) for path in [*root.glob("*.tf"), *root.glob("modules/**/*.tf")] if ".terraform" not in path.parts
+                 for body in re.findall(r'^data "aws_iam_principal_policy_simulation" "\w+" \{\n(.*?)^\}', path.read_text(), re.M | re.S)]
+        self.assertGreaterEqual(len(found), 1)
+        for name, body in found:
+            self.assertRegex(body, r'context \{\n\s+key\s+= "aws:RequestedRegion"\n\s+type\s+= "string"\n\s+values\s+= \[(local\.family_primary_region|var\.\w*region)\]\n', name)
 
 
 if __name__ == "__main__":

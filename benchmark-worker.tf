@@ -22,7 +22,7 @@ resource "aws_security_group" "benchmark_worker" {
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["${aws_eip.firecracker_dev_next[0].public_ip}/32"]
+    cidr_blocks = ["${local.fcvm_arm_active_public_ip}/32"]
   }
 
   egress {
@@ -113,7 +113,7 @@ resource "aws_launch_template" "benchmark_worker" {
   instance_market_options {
     market_type = "spot"
     spot_options {
-      max_price                      = "1.50"
+      max_price                      = "2.50"
       spot_instance_type             = "one-time"
       instance_interruption_behavior = "terminate"
     }
@@ -311,7 +311,7 @@ resource "aws_iam_role" "benchmark_worker_operator" {
       Effect    = "Allow"
       Principal = { AWS = aws_iam_role.dev_server.arn }
       Action    = "sts:AssumeRole"
-      Condition = { ArnEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } }
+      Condition = { ArnEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn } }
     }]
   })
   tags = local.benchmark_worker_tags

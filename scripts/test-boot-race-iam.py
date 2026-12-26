@@ -125,7 +125,7 @@ class StandingDriver(unittest.TestCase):
 
     def test_driver_reaper_and_cap_are_on_by_default(self):
         self.assertIn("default = true", block('variable "boot_race_enabled"'))
-        self.assertRegex(TF, r"boot_race_driver_enabled\s*= var\.boot_race_enabled && var\.enable_firecracker_instance")
+        self.assertRegex(TF, r"boot_race_driver_enabled\s*= var\.boot_race_enabled && local\.fcvm_arm_enabled")
         self.assertIn("value = local.boot_race_driver_enabled ?", block('output "boot_race"'))
         for header in ('resource "aws_iam_role" "boot_race_driver"',
                        'resource "aws_iam_role_policy" "boot_race_driver"',
@@ -142,7 +142,7 @@ class StandingDriver(unittest.TestCase):
     def test_only_primary_arm_instance_credentials_are_trusted_with_no_inline_grant(self):
         trust = block('resource "aws_iam_role" "boot_race_driver"')
         self.assertIn("Principal = { AWS = aws_iam_role.dev_server.arn }", trust)
-        self.assertIn('Condition = { ArnEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } }', trust)
+        self.assertIn('Condition = { ArnEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn } }', trust)
         # The trust policy alone admits the role within the account; dev-server-role's inline policies are full.
         self.assertNotRegex(TF, r"role\s*=\s*aws_iam_role\.dev_server\.")
         policy = block('resource "aws_iam_role_policy" "boot_race_driver"')

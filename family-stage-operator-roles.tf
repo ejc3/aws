@@ -3,7 +3,8 @@
 # Two roles in the Family account for work on its staging service (ECS cluster and service `family`), so that nobody takes
 # `family-terraform` (AdministratorAccess, for reviewed Terraform applies) to look at a rollout or to test a release:
 #
-#   family-stage-read     looks: the service, its tasks and rollouts, the image digests, two log groups. It changes nothing.
+#   family-stage-read     looks: the service, its tasks and rollouts, the image digests, two log groups, and CloudWatch's numbers
+#                         (memory, CPU, the database's load) and alarms. It changes nothing.
 #   family-stage-release  registers and deregisters task definitions of the family `family`, points that one service at
 #                         one of them, and passes only that task's two roles. It reads what it needs for that, no logs.
 #
@@ -94,6 +95,19 @@ locals {
         "${local.family_stage_logs}:log-group:/family/nonprod:*",
         "${local.family_stage_logs}:log-group:/aws/lambda/family-stage-api-release:*",
       ]
+      }, {
+      # Takes no resource: every metric of this account in this Region. Numbers only, no row, log line or name of a person.
+      Sid       = "ReadItsNumbers"
+      Effect    = "Allow"
+      Action    = "cloudwatch:GetMetricData"
+      Resource  = "*"
+      Condition = { StringEquals = { "aws:RequestedRegion" = local.family_stage_operator.region } }
+      }, {
+      # Which alarms there are, and whether one is on. Asked by the start of a name, it is decided for all of them at once.
+      Sid      = "ReadTheAlarms"
+      Effect   = "Allow"
+      Action   = "cloudwatch:DescribeAlarms"
+      Resource = "arn:aws:cloudwatch:${local.family_stage_operator.region}:${local.family_stage_operator.account_id}:alarm:*"
     }])
   })
 

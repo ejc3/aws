@@ -7,10 +7,10 @@
 # production's:
 #   - dolphin-labs-prod, loaded by `scripts/workers-prod-secrets.sh dolphin-labs` (as the scorebook keys are);
 #   - the Dolphin functions, which read this container by name (dolphin-labs-hq/dolphin-aws, `sync_touch_enabled`).
-# Staging's value is its own (workers-stage/dolphin-labs) and is never this one.
+# Staging's value is its own (workers-stage/dolphin-labs) and is never this one. The sync's switches have another key, which no
+# function holds (dolphin-sync-config.tf).
 #
-# Nothing reads it until the site's PROD_SYNC switch is on: with the sync off every sync route is not found, the touch route
-# included. Rotating: `terraform apply -replace=random_password.dolphin_sync_touch_prod`, then run the loader, then let the
+# Rotating: `terraform apply -replace=random_password.dolphin_sync_touch_prod`, then run the loader, then let the
 # functions' next cold start read it (until then their touches are refused with 401 and the reconciler's cadence covers
 # their logs).
 

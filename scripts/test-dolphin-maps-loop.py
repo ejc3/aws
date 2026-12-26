@@ -27,7 +27,7 @@ class ScheduleTests(unittest.TestCase):
         schedule = block("aws_scheduler_schedule", "dolphin_maps_loop")
         # The PeMS feed collector has its own switch too, off.
         self.assertRegex(block("", "dolphin_maps_pems_feed_enabled"), r"default\s+= false")
-        self.assertIn('state      = (each.key == "signals" ? var.dolphin_maps_signals_enabled : each.key == "pems" ? var.dolphin_maps_pems_feed_enabled : var.dolphin_maps_loop_enabled) ? "ENABLED" : "DISABLED"', schedule)
+        self.assertIn('state      = (each.key == "signals" ? var.dolphin_maps_signals_enabled : each.key == "pems" ? var.dolphin_maps_pems_feed_enabled : each.key == "trivia" ? var.dolphin_maps_trivia_enabled : var.dolphin_maps_loop_enabled) ? "ENABLED" : "DISABLED"', schedule)
         self.assertIn('state      = var.dolphin_maps_loop_enabled ? "ENABLED" : "DISABLED"', block("aws_scheduler_schedule", "dolphin_maps_loop_extra"))
 
     def test_the_schedules_are_in_los_angeles_time_and_name_their_mode(self):
@@ -140,6 +140,8 @@ class PemsTests(unittest.TestCase):
             "ReadTheTilesUpload": ({"secretsmanager:GetSecretValue"}, "aws_secretsmanager_secret.dolphin_maps_tiles_upload.arn"),
             "PutTheMusicKitKey": ({"secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret"},
                                  "aws_secretsmanager_secret.dolphin_maps_musickit.arn"),
+            "PutTheAppleKey": ({"secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret"},
+                               "aws_secretsmanager_secret.dolphin_maps_apple_key.arn"),
         }
         actual = {}
         for statement in re.findall(r"  statement \{(.*?)\n  \}", doc, re.S):
@@ -165,6 +167,31 @@ class PemsTests(unittest.TestCase):
         policy = block("aws_secretsmanager_secret_policy", "dolphin_maps_pems")
         self.assertIn('Effect    = "Deny"', policy)
         self.assertIn("concat(local.games_mp_admin_principals, [aws_iam_role.dev_server.arn, aws_iam_role.nextjs_dev.arn, aws_iam_role.dolphin_maps_loop.arn])", policy)
+
+
+class TriviaTests(unittest.TestCase):
+    """dolphin-maps-trivia.tf: the trivia pass is off, and shares no secret with the other loops in either direction."""
+
+    TRIVIA = (ROOT / "dolphin-maps-trivia.tf").read_text()
+
+    def test_it_is_off_behind_its_own_switch(self):
+        self.assertRegex(self.TRIVIA, r'variable "dolphin_maps_trivia_enabled" \{[^}]*default\s+= false')
+        self.assertIn('trivia = { schedule = "cron(30 3 * * ? *)", timeout = 900, memory = 1024 }', TF)
+
+    def test_its_role_reads_its_own_secret_only_and_no_other_role_reads_it(self):
+        fn = block("aws_lambda_function", "dolphin_maps_loop")
+        self.assertIn('role = each.key == "trivia" ? aws_iam_role.dolphin_maps_trivia.arn : aws_iam_role.dolphin_maps_loop.arn', fn)
+        self.assertIn('if each.key != "trivia" || contains(["LOOP_JOURNAL_BUCKET", "LOOP_JOURNAL_PREFIX"], name)', fn)
+        self.assertEqual(re.findall(r"aws_secretsmanager_secret\.(\w+)\.arn", self.TRIVIA.split('resource "aws_iam_role_policy"')[1].split("\nresource ")[0]),
+                         ["dolphin_maps_trivia"])
+        self.assertIn('concat(local.games_mp_admin_principals, [aws_iam_role.dolphin_maps_trivia.arn])', self.TRIVIA)
+        self.assertNotIn("dolphin_maps_trivia", block("aws_iam_role_policy", "dolphin_maps_loop"))
+        self.assertIn('"${aws_s3_bucket.dolphin_maps_loop.arn}/journal/trivia/*"', self.TRIVIA)
+
+    def test_the_r2_token_reaches_the_tiles_bucket_only_and_an_apply_keeps_the_queue_token(self):
+        self.assertIn("_default_${cloudflare_r2_bucket.dolphin_maps_tiles.name}", self.TRIVIA)
+        self.assertEqual(self.TRIVIA.count("com.cloudflare.edge.r2.bucket."), 1)
+        self.assertIn("ignore_changes = [secret_string]", self.TRIVIA)
 
 
 class ReplayTests(unittest.TestCase):
@@ -205,7 +232,7 @@ class AlarmTests(unittest.TestCase):
 
     def test_a_loop_that_stops_running_alarms_while_its_schedule_is_on(self):
         idle = block("aws_cloudwatch_metric_alarm", "dolphin_maps_loop_not_running")
-        self.assertIn("merge(var.dolphin_maps_loop_enabled ? { live = 4, sweep = 7, refit = 7, games = 2 } : {}, var.dolphin_maps_signals_enabled ? { signals = 2 } : {}, var.dolphin_maps_pems_feed_enabled ? { pems = 1 } : {})", idle)
+        self.assertIn("merge(var.dolphin_maps_loop_enabled ? { live = 4, sweep = 7, refit = 7, games = 2 } : {}, var.dolphin_maps_signals_enabled ? { signals = 2 } : {}, var.dolphin_maps_pems_feed_enabled ? { pems = 1 } : {}, var.dolphin_maps_trivia_enabled ? { trivia = 2 } : {})", idle)
         self.assertIn('metric_name         = "Invocations"', idle)
         self.assertIn('treat_missing_data  = "breaching"', idle)
         self.assertIn("datapoints_to_alarm = each.value", idle)

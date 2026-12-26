@@ -144,15 +144,16 @@ elif "workers-prod/" in a:
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
     print(p)
 elif any("--secret-id %s " % n in a for n in ("scrapingdog/api-key", "browserbase/credentials", "therundown/api-key",
-                                              "dolphin-labs/sync-touch")):
+                                              "dolphin-labs/sync-touch", "dolphin-labs/sync-config")):
     source = ("FAKE_SCRAPINGDOG" if "--secret-id scrapingdog/api-key " in a else
               "FAKE_THERUNDOWN" if "--secret-id therundown/api-key " in a else
-              "FAKE_SYNCTOUCH" if "--secret-id dolphin-labs/sync-touch " in a else "FAKE_BROWSERBASE")
+              "FAKE_SYNCTOUCH" if "--secret-id dolphin-labs/sync-touch " in a else
+              "FAKE_SYNCCONFIG" if "--secret-id dolphin-labs/sync-config " in a else "FAKE_BROWSERBASE")
     if os.environ.get("AWS_ACCESS_KEY_ID") != "ASIAFAKEDOLPHIN" or source not in os.environ:
         sys.exit(254)
     print(os.environ[source])
-elif "dolphin-maps/musickit" in a:
-    p = os.environ.get("FAKE_MUSICKIT")
+elif "dolphin-maps/musickit" in a or "dolphin-maps/apple-key" in a:
+    p = os.environ.get("FAKE_MUSICKIT" if "musickit" in a else "FAKE_APPLE")
     if p is None:
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
     if p == "DENIED":
@@ -195,23 +196,26 @@ class LoaderTests(unittest.TestCase):
         r = subprocess.run(["bash", str(SCRIPT), site], capture_output=True, text=True, env=env, timeout=60)
         return r, r.stdout + r.stderr
 
-    def test_scorebook_uses_only_its_four_keys_from_the_dolphin_secrets(self):
-        # The two scorebook fetch keys, TheRundown's (dolphin-labs #2205) and the sync's writers' bearer
-        # (dolphin-labs #5536, dolphin-sync-touch.tf), each only its one field.
+    def test_the_site_gets_only_its_five_keys_from_the_dolphin_secrets(self):
+        # The two scorebook fetch keys, TheRundown's (dolphin-labs #2205), the sync's writers' bearer (dolphin-labs #5536,
+        # dolphin-sync-touch.tf) and the key of its switches (#9449, dolphin-sync-config.tf), each only its one field.
         expected = {"SCRAPINGDOG_API_KEY": "fake-dog-key-938", "BROWSERBASE_API_KEY": "fake-browser-key-938",
-                    "THERUNDOWN_API_KEY": "fake-rundown-key-938", "SYNC_TOUCH_SECRET": "fake-touch-938"}
+                    "THERUNDOWN_API_KEY": "fake-rundown-key-938", "SYNC_TOUCH_SECRET": "fake-touch-938",
+                    "SYNC_CONFIG_SECRET": "fake-config-938"}
         private_project = "unused-private-project-938"
         r, out = self.run_loader(None, site="dolphin-labs",
                                  FAKE_SCRAPINGDOG=json.dumps({"SCRAPINGDOG_API_KEY": expected["SCRAPINGDOG_API_KEY"]}),
                                  FAKE_BROWSERBASE=json.dumps({"BROWSERBASE_API_KEY": expected["BROWSERBASE_API_KEY"],
                                                              "BROWSERBASE_PROJECT_ID": private_project}),
                                  FAKE_THERUNDOWN=json.dumps({"THERUNDOWN_API_KEY": expected["THERUNDOWN_API_KEY"]}),
-                                 FAKE_SYNCTOUCH=json.dumps({"SYNC_TOUCH_SECRET": expected["SYNC_TOUCH_SECRET"]}))
+                                 FAKE_SYNCTOUCH=json.dumps({"SYNC_TOUCH_SECRET": expected["SYNC_TOUCH_SECRET"]}),
+                                 FAKE_SYNCCONFIG=json.dumps({"SYNC_CONFIG_SECRET": expected["SYNC_CONFIG_SECRET"]}))
         self.assertEqual(r.returncode, 0, out)
         self.assertEqual(json.loads(self.stdin.read_text()), expected)
         self.assertIn("secret bulk --name dolphin-labs-prod", self.log.read_text())
         calls = self.aws_log.read_text()
-        for name in ("browserbase/credentials", "scrapingdog/api-key", "therundown/api-key", "dolphin-labs/sync-touch"):
+        for name in ("browserbase/credentials", "scrapingdog/api-key", "therundown/api-key", "dolphin-labs/sync-touch",
+                     "dolphin-labs/sync-config"):
             read, = [line for line in calls.splitlines() if "--secret-id " + name + " " in line]
             self.assertIn("KEY=ASIAFAKEDOLPHIN PROFILE=-", read)
         self.assertNotIn("workers-stage/", calls)
@@ -223,7 +227,8 @@ class LoaderTests(unittest.TestCase):
         good = {"FAKE_SCRAPINGDOG": '{"SCRAPINGDOG_API_KEY":"fake-dog-key-938"}',
                 "FAKE_BROWSERBASE": '{"BROWSERBASE_API_KEY":"fake-browser-key-938"}',
                 "FAKE_THERUNDOWN": '{"THERUNDOWN_API_KEY":"fake-rundown-key-938"}',
-                "FAKE_SYNCTOUCH": '{"SYNC_TOUCH_SECRET":"fake-touch-938"}'}
+                "FAKE_SYNCTOUCH": '{"SYNC_TOUCH_SECRET":"fake-touch-938"}',
+                "FAKE_SYNCCONFIG": '{"SYNC_CONFIG_SECRET":"fake-config-938"}'}
         for field in good:
             for invalid in (None, "{broken-json", "{}", "[]", '{"BROWSERBASE_API_KEY":"[SENSITIVE]"}'):
                 with self.subTest(field=field, invalid=invalid):
@@ -365,6 +370,27 @@ class LoaderTests(unittest.TestCase):
         r, out = self.run_loader({**self.VALUES}, managed={**self.MANAGED, "MUSICKIT_KEY_ID": "ABCDE12345"}, FAKE_MUSICKIT=json.dumps(self.MUSICKIT))
         self.assertNotEqual(r.returncode, 0, out)
         self.assertIn("in both containers", out)
+
+    APPLE = {"APPLE_KEY_ID": "ABCDE12345", "APPLE_TEAM_ID": "TEAM123456",
+             "APPLE_PRIVATE_KEY": "-----BEGIN PRIVATE KEY-----\nZmFrZS1hcHBsZS1rZXktMDEyMw==\n-----END PRIVATE KEY-----\n"}
+
+    def test_the_apple_key_becomes_the_four_apns_names_or_refuses_the_load(self):
+        r, out = self.run_loader(self.VALUES, FAKE_APPLE=json.dumps(self.APPLE))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), {**self.VALUES, **self.MANAGED,
+                         "APNS_KEY": self.APPLE["APPLE_PRIVATE_KEY"], "APNS_KEY_ID": "ABCDE12345", "APNS_TEAM_ID": "TEAM123456", "APNS_TOPIC": "dev.dolphinlabs.maps"})
+        self.assertNotIn("ZmFrZS1hcHBsZS1rZXk", out + self.log.read_text())
+        self.log.unlink()
+        for value in ("DENIED", json.dumps({**self.APPLE, "APPLE_KEY_ID": "short"})):
+            r, out = self.run_loader(self.VALUES, FAKE_APPLE=value)
+            self.assertNotEqual(r.returncode, 0, out)
+            self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_only_administration_reads_the_apple_key_and_terraform_holds_no_value(self):
+        tf = (ROOT / "dolphin-maps-apple-key.tf").read_text()
+        self.assertRegex(tf, r'Sid\s+= "OnlyAdministrationCanRead"\s+Effect\s+= "Deny"\s+Principal = "\*"\s+Action\s+= "secretsmanager:GetSecretValue"')
+        self.assertNotIn('Effect    = "Allow"', tf)
+        self.assertNotIn("aws_secretsmanager_secret_version", tf)
 
 class DocsTests(unittest.TestCase):
     def test_agents_md_names_the_host_and_worker(self):

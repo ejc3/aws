@@ -18,7 +18,9 @@
 # one. The same shape as workers-stage/dolphin-maps/terraform (dolphin-maps-moderation.tf): administration only, merged
 # by scripts/workers-stage-secrets.sh, which refuses a name in both containers, so FANTASY_ACCESS_AUD lives only here.
 #
-# It is not a credential (an audience tag only names the application), but it is loaded as a Worker secret: a variable set
+# The container also holds SYNC_CONFIG_SECRET, staging's key for the sync's switches (dolphin-sync-config.tf), which is one.
+#
+# The audience is not a credential (a tag only names the application), but it is loaded as a Worker secret: a variable set
 # in the dashboard would be dropped by the next `wrangler deploy`.
 #
 # Order: apply (from a jumpbox), then scripts/workers-stage-secrets.sh dolphin-labs after the site's own deploy has finished.
@@ -31,7 +33,7 @@ locals {
 resource "aws_secretsmanager_secret" "dolphin_labs_stage_terraform" {
   provider                = aws.dolphin
   name                    = local.dolphin_labs_stage_fantasy_container
-  description             = "Runtime secrets of the ${local.dolphin_labs_stage_fantasy_worker} Worker that Terraform makes (JSON: FANTASY_ACCESS_AUD, the Access audience of its hostname). Written by ejc3/aws dolphin-labs-stage-fantasy.tf; merged by the loader with the out-of-band container."
+  description             = "Runtime secrets of the ${local.dolphin_labs_stage_fantasy_worker} Worker that Terraform makes (JSON: FANTASY_ACCESS_AUD, the Access audience of its hostname; SYNC_CONFIG_SECRET, the key of the sync's switches). Written by ejc3/aws dolphin-labs-stage-fantasy.tf; merged by the loader with the out-of-band container."
   recovery_window_in_days = 7
   tags                    = { Name = local.dolphin_labs_stage_fantasy_container, Project = "dolphin-labs" }
 }
@@ -59,7 +61,11 @@ resource "aws_secretsmanager_secret_version" "dolphin_labs_stage_terraform" {
   secret_id = aws_secretsmanager_secret.dolphin_labs_stage_terraform.id
   secret_string = jsonencode({
     FANTASY_ACCESS_AUD = cloudflare_zero_trust_access_application.dolphin_labs_stage_check.aud
+    SYNC_CONFIG_SECRET = random_password.dolphin_sync_config["staging"].result
   })
+
+  # Never a key in the container before it is closed to everyone but administration.
+  depends_on = [aws_secretsmanager_secret_policy.dolphin_labs_stage_terraform]
 
   lifecycle {
     # The audience is only right while that application is the one on the Worker's own hostname.

@@ -291,7 +291,11 @@ TimeoutStartSec=300
 
 # Every repository uses ubuntu's default tmux server. Keep all boot-launched sessions in
 # one cgroup; separate per-repo units would let one unit kill the shared server.
+# OOMPolicy=continue: if the kernel OOM-kills a runaway build/test child inside one pane,
+# systemd's default OOMPolicy=stop would kill the entire cgroup -- wiping ubuntu's tmux
+# server and every other Claude session (hit 2026-12-24 after a 215-node-worker burst).
 KillMode=control-group
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

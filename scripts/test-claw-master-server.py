@@ -148,9 +148,9 @@ class ServiceTests(unittest.TestCase):
         body = re.search(r"claw_master_profile_reserve = \{(.*?)\n  \}", TF, re.S).group(1)
         self.assertIn('"claude-colton-renewed-20261213" = { reserve = 30, last_resort = true }', body)
         self.assertIn('" last-resort"', TF)
-        # Colin shares from the start of the week. Connor can use his own reserve during the first five days.
+        # Colin and Connor share from the start of the week.
         self.assertNotRegex(body, r'"claude-colin(?:-|")')
-        self.assertRegex(body, r'"claude-connor-renewed-20261211"\s+= \{ reserve = 100, first_days = 5, owner = "connor" \}')
+        self.assertNotRegex(body, r'"claude-connor(?:-|")')
         self.assertIn('" first-days ${local.claw_master_profile_reserve[p].first_days}"', TF)
         self.assertIn('" owner ${local.claw_master_profile_reserve[p].owner}"', TF)
         # The file is replaced by one rename (never read half-written) and readable by the server's group only.
@@ -662,7 +662,7 @@ class TunnelTests(unittest.TestCase):
         self.assertIn("[aws_iam_role.dev_server.arn]", win)
         grant = tblock("aws_iam_role_policy", "dev_server_claw_master_windows_pc")
         self.assertIn("Resource  = aws_secretsmanager_secret.claw_master_windows_pc_access.arn", grant)
-        self.assertIn('"ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn', grant)
+        self.assertIn('"ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn', grant)
         self.assertNotIn("claw_master_mac_access", grant)
         self.assertNotIn("[aws_iam_role.dev_server.arn]", mac)  # the Macs' token stays administrators only
         for p in (conn, mac, win):

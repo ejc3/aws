@@ -776,7 +776,7 @@ variable "boot_race_enabled" {
 
 locals {
   boot_race_fargate_enabled = false
-  boot_race_driver_enabled  = var.boot_race_enabled && var.enable_firecracker_instance
+  boot_race_driver_enabled  = var.boot_race_enabled && local.fcvm_arm_enabled
   boot_race_task_arn        = "${local.boot_race_ecs_arn}:task/boot-race/*"
 }
 
@@ -863,7 +863,7 @@ resource "aws_iam_role" "boot_race_driver" {
         Effect    = "Allow"
         Principal = { AWS = aws_iam_role.dev_server.arn }
         Action    = "sts:AssumeRole"
-        Condition = { ArnEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } }
+        Condition = { ArnEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn } }
       },
       {
         Sid       = "OnlyBenchmarkWorkerEni"

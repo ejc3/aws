@@ -63,6 +63,7 @@ output "recovery" {
     rds_replicated_backup_arn = one(aws_db_instance_automated_backups_replication.production[*].id)
     dumps = {
       writer_role_arn  = aws_iam_role.dump_writer.arn
+      reader_role_arn  = aws_iam_role.restore_reader.arn
       primary_bucket   = local.dump_primary_bucket
       recovery_bucket  = local.dump_recovery_bucket
       primary_key_arn  = aws_kms_key.dump.arn
@@ -70,7 +71,6 @@ output "recovery" {
     }
     ledger = var.ledger_name == null ? null : {
       primary_table_arn = aws_dynamodb_table.ledger[0].arn
-      key_secret_arn    = aws_secretsmanager_secret.ledger_key[0].arn
     }
   }
 }

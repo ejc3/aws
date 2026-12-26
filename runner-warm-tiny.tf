@@ -1,6 +1,8 @@
 # Warm small Linux spot runner pool for dolphin-labs' seconds-long CI jobs (#1292).
 #
-# Keeps var.warm_tiny_hosts (default 2) diversified xlarge spot hosts across local.runner_app_regions
+# Off since December 2026: no job ever asked for its label (#1292). Set warm_tiny_hosts to 2 to bring it back.
+#
+# Keeps var.warm_tiny_hosts (default 0) diversified xlarge spot hosts across local.runner_app_regions
 # (us-east-2 primary, us-west-1 fallback), spread across AZs, each running 2 persistent listeners
 # registered exclusively to dolphin-labs-hq/dolphin-labs with labels
 # [self-hosted, Linux, X64, dolphin, tiny].
@@ -12,7 +14,7 @@
 variable "warm_tiny_hosts" {
   description = "Number of warm xlarge spot hosts for dolphin-labs seconds-long jobs (0 to disable and drain)"
   type        = number
-  default     = 2
+  default     = 0
 }
 
 locals {

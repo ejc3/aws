@@ -4,11 +4,17 @@ locals {
   admin_per_app_destinations = merge(
     var.enable_jumpbox ? { jumpbox = aws_eip.jumpbox[0].public_ip } : {},
     var.enable_jumpbox_2 ? { jumpbox2 = aws_eip.jumpbox_2[0].public_ip } : {},
-    var.enable_firecracker_instance ? { arm = aws_eip.firecracker_dev_next[0].public_ip } : {},
+    (var.enable_firecracker_ohio_instance || var.enable_firecracker_instance) ? { arm = local.fcvm_arm_active_public_ip } : {},
     var.enable_x86_dev_instance ? { x86 = aws_eip.x86_dev[0].public_ip } : {},
     var.enable_nextjs_dev ? { nextjs = aws_eip.nextjs_dev[0].public_ip } : {},
   )
   admin_per_app_traffic = "net.dst.ip in {${join(" ", values(local.admin_per_app_destinations))}}"
+  # Per-container Eternal Terminal ports on nextjs-dev beyond 2022 (e.g. connor 2023, colin 2024, colton 2025).
+  # Allowed ONLY to nextjs-dev's EIP (never the jumpboxes or metal boxes).
+  admin_per_app_nextjs_extra_et_ports = sort([
+    for p in distinct(values(local.nextjs_ct_et_ports)) : tostring(p) if p != 2022
+  ])
+  admin_per_app_allow_traffic = var.enable_nextjs_dev && length(local.admin_per_app_nextjs_extra_et_ports) > 0 ? "(${local.admin_per_app_traffic} and net.protocol == \"tcp\" and net.dst.port in {22 2022}) or (net.dst.ip in {${aws_eip.nextjs_dev[0].public_ip}} and net.protocol == \"tcp\" and net.dst.port in {${join(" ", local.admin_per_app_nextjs_extra_et_ports)}})" : "${local.admin_per_app_traffic} and net.protocol == \"tcp\" and net.dst.port in {22 2022}"
   admin_per_app_ssh_hostnames = {
     for key, ip in local.admin_per_app_destinations : key => "${key}-admin-ssh.cc-games.dev"
   }
@@ -26,12 +32,12 @@ data "cloudflare_zero_trust_gateway_policies" "admin_per_app" {
 resource "cloudflare_zero_trust_gateway_policy" "admin_per_app_allow" {
   account_id  = var.cloudflare_account_id
   name        = "Admin per-app SSH and Eternal Terminal"
-  description = "Only the owner may use TCP 22/2022 to the five administration/development EIPs."
+  description = "Only the owner may use TCP 22/2022 to the five administration/development EIPs, plus nextjs-dev per-container ET ports."
   action      = "allow"
   enabled     = true
   filters     = ["l4"]
   precedence  = 1000
-  traffic     = "${local.admin_per_app_traffic} and net.protocol == \"tcp\" and net.dst.port in {22 2022}"
+  traffic     = local.admin_per_app_allow_traffic
   identity    = "identity.email == ${jsonencode(local.browser_manager_owner)}"
 }
 resource "cloudflare_zero_trust_gateway_policy" "admin_per_app_block" {

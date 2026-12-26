@@ -327,7 +327,7 @@ class Targets(unittest.TestCase):
         ])
         code = "\n".join(l for l in TF.splitlines() if not l.lstrip().startswith("#"))
         self.assertNotIn("jumpbox", code)
-        self.assertEqual(re.findall(r'^resource "([^"]+)"', code, re.M), ["aws_ssm_association"], "no IAM, no bucket object")
+        self.assertEqual(set(re.findall(r'^resource "([^"]+)"', code, re.M)), {"aws_ssm_association"}, "no IAM, no bucket object")
         self.assertIn("for k, v in local.claude_allow_bash_targets : k => v if length(v.instance_ids) > 0", code)
         self.assertIn("values = each.value.instance_ids", code)
         self.assertIn('schedule_expression = "rate(1 day)"', code)

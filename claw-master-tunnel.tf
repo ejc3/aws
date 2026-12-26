@@ -356,7 +356,7 @@ resource "aws_secretsmanager_secret_policy" "claw_master_windows_pc_access" {
 # the PC's token; as for the MacBook's SSH token (macbook-ssh.tf), only credentials of its own instance.
 # The token opens only the pool's tunnel, which fcvm-arm already uses with its own certificate.
 resource "aws_iam_role_policy" "dev_server_claw_master_windows_pc" {
-  count = var.enable_firecracker_instance ? 1 : 0
+  count = local.fcvm_arm_enabled ? 1 : 0
   name  = "read-claw-master-windows-pc-access"
   role  = aws_iam_role.dev_server.id
   policy = jsonencode({
@@ -365,7 +365,7 @@ resource "aws_iam_role_policy" "dev_server_claw_master_windows_pc" {
       Effect    = "Allow"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.claw_master_windows_pc_access.arn
-      Condition = { StringEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } }
+      Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn } }
     }]
   })
 }

@@ -200,7 +200,9 @@ class ProductionAccountTests(unittest.TestCase):
         self.assertIn('family_recovery_region = "us-west-2"', PRODUCTION)
         prod = block('module "family_prod_account"', PRODUCTION)
         backup = block('module "family_backup_account"', PRODUCTION)
-        self.assertIn("concat(local.family_recovery_kms_actions, local.family_recovery_postgres_actions, local.family_recovery_instance_backup_actions)", prod)
+        # The broker's calls join only with production's broker, which is off (test-family-key-broker.py).
+        self.assertRegex(prod, r"concat\(local\.family_recovery_kms_actions, local\.family_recovery_postgres_actions, local\.family_recovery_instance_backup_actions,\s+"
+                               r"local\.family_key_broker_prod_on \? local\.family_key_broker_recovery_actions : \[\]\)")
         self.assertIn('concat(local.family_recovery_kms_actions, local.family_recovery_dump_actions, local.family_recovery_postgres_actions, ["rds:CreateDBInstance", "rds:DeleteDBInstanceAutomatedBackup", "rds:DescribeDBInstanceAutomatedBackups"])', backup)
         self.assertNotIn('"rds:CreateDBInstance"', prod)
         self.assertRegex(backup, r"\ballow_buckets\s*=\s*true\b")
@@ -221,8 +223,8 @@ class ProductionAccountTests(unittest.TestCase):
 
     def test_family_backup_only_uses_the_named_production_and_backup_accounts(self):
         source = (ROOT / "family-production-backup.tf").read_text()
-        for flag in ("family_backup_storage_enabled", "family_backup_ledger_enabled", "family_regional_rds_backup_enabled"):
-            self.assertRegex(source, rf"\b{flag}\s*=\s*false\b")
+        for flag, value in (("family_backup_storage_enabled", "true"), ("family_backup_ledger_enabled", "false"), ("family_regional_rds_backup_enabled", "true")):
+            self.assertRegex(source, rf"\b{flag}\s*=\s*{value}\b")
         for account in ("prod", "backup"):
             provider = block(f'provider "aws" {{\n  alias  = "family_{account}_recovery"', source)
             self.assertRegex(provider, r"\bregion\s*=\s*local\.family_recovery_region\b")
@@ -235,10 +237,19 @@ class ProductionAccountTests(unittest.TestCase):
             self.assertRegex(settings, rf"(?m)^\s*{re.escape(key)}\s*=\s*aws\.{alias}$")
         self.assertIn("depends_on", settings)
         self.assertIn("aws_organizations_policy_attachment.family_backup_ledger", settings)
+        # what an apply does to the ledger's second side, its policy included, is among what the account's rule lets through there
+        allowed = re.search(r"recovery_table_actions = .*? : concat\(\[\n(.*?)\n  \]", (MOD / "account.tf").read_text(), re.S)[1]
+        self.assertIn('resource "aws_dynamodb_resource_policy" "ledger_copy"', (ROOT / "modules/family-backup/ledger.tf").read_text())
+        for action in ("CreateTableReplica", "DescribeTable", "PutResourcePolicy", "GetResourcePolicy", "DeleteResourcePolicy"):
+            self.assertIn(f'"dynamodb:{action}"', allowed)
         guard = block('resource "aws_organizations_policy" "family_backup_ledger"', source)
         self.assertIn('"dynamodb:CreateTableReplica"', guard)
         self.assertIn(':${module.family_backup_account.account_id}:table/${local.family_erasure_ledger_name}', guard)
-        self.assertNotIn("dynamodb_replica_table", block('module "family_prod_account"', PRODUCTION))
+        # Production may have one table there, the identity service's lock, and only with its broker; never the ledger.
+        prod = block('module "family_prod_account"', PRODUCTION)
+        self.assertEqual(re.findall(r"dynamodb_replica_table = (.*)", prod),
+                         ['local.family_key_broker_prod_on ? "family-prod-key-locks" : null'])
+        self.assertNotIn("family_erasure_ledger_name", prod)
         self.assertNotIn("dynamodb_replica_table", FAMILY)
 
     def test_account_bootstrap_follows_guards_and_audit(self):
@@ -258,7 +269,7 @@ class ProductionAccountTests(unittest.TestCase):
         self.assertRegex(block('module "family_prod_account"', PRODUCTION), r'monthly_budget_usd\s+= 150')
         # the backup account's comes with its alerts, and with a recipient
         backup = block('module "family_backup_account"', PRODUCTION)
-        self.assertRegex(backup, r'monthly_budget_usd\s+= var\.family_backup_alerts_enabled \? 10 : null\n')
+        self.assertRegex(backup, r'monthly_budget_usd\s+= var\.family_backup_alerts_enabled \? 10 \+ \(local\.family_production_restores\.copies \? 20 : 0\) : null\n')
         self.assertRegex(backup, r'budget_email\s+= local\.browser_manager_owner\n')
         self.assertIn('to   = aws_budgets_budget.monthly[0]', ACCOUNT)
 
@@ -316,6 +327,7 @@ class StageTests(unittest.TestCase):
         for path in ("/family/v1/native/token", "/family/v1/site/token", "/family/v1/refresh", "/family/v1/sign-out", "/family/native/login", "/healthz",
                      # Family's own sign-in (Sign in with Apple, email codes, adding a way, Apple's notifications).
                      "/family/v1/native/apple", "/family/v1/native/email/start", "/family/v1/native/email/verify",
+                     "/family/v1/site/email/start", "/family/v1/site/email/verify",  # the website's own way
                      "/family/v1/native/methods", "/family/v1/native/methods/email/verify",
                      "/family/v1/native/apple/notifications"):
             self.assertTrue(api.search(path), path)
@@ -373,12 +385,31 @@ class EmailTests(unittest.TestCase):
         self.assertIn("zone_id         = var.dolphin_zone_id", sender)
         self.assertRegex(sender, r'from_local_part = "[a-z0-9.+-]+"')
 
+    def test_production_shares_that_sender_until_a_domain_of_its_own_is_chosen(self):
+        mail = (ROOT / "family-production-email.tf").read_text()
+        self.assertRegex(block('variable "family_production_sender"', mail), r"\n  default\s+= null\n")
+        sender = block("family_production_sender = {", mail)
+        for field in ("domain", "zone_id"):
+            self.assertRegex(sender, rf"{field}\s+= try\(var\.family_production_sender\.{field}, local\.family_email_sender\.{field}\)")
+        # Neither below staging's domain nor above it, and only with its own zone.
+        variable = block('variable "family_production_sender"', mail)
+        self.assertIn('endswith(".${try(var.family_production_sender.domain, "")}", ".${local.family_email_sender.domain}")', variable)
+        self.assertIn('endswith(".${local.family_email_sender.domain}", ".${try(var.family_production_sender.domain, "")}")', variable)
+        self.assertIn('endswith(".${var.family_production_sender.domain}", ".${self.name}")', block('data "cloudflare_zone" "family_production_sender"', mail))
+        # Staging owns the return address's records of the shared domain, and nobody those of another one.
+        self.assertRegex(sender, r"manage_mail_from_dns\s+= var\.family_production_sender != null")
+        # The identity and its DMARC record are of the same domain.
+        self.assertIn("merge(local.family_production_sender, {", block('module "family_prod_account"', PRODUCTION))
+        module = block('module "family_production_email"', mail)
+        self.assertRegex(module, r"sender_domain\s+= local\.family_production_sender\.domain")
+        self.assertRegex(module, r"zone_id\s+= local\.family_production_sender\.zone_id")
+
 
 
 class ProductionIngressTests(unittest.TestCase):
-    def test_family_production_connector_defaults_off_and_uses_the_reviewed_route(self):
+    def test_family_production_connector_is_on_and_uses_the_reviewed_route(self):
         ingress = (ROOT / "family-production-ingress.tf").read_text()
-        self.assertRegex(ingress, r"family_production_tunnel_enabled\s+= false")
+        self.assertRegex(ingress, r"family_production_tunnel_enabled\s+= true")
         self.assertRegex(ingress, r'family_production_api_host\s+= "family-api\.dolphin-labs\.dev"')
         module = block('module "family_prod_account"', PRODUCTION)
         self.assertRegex(module, r"aws\.app\s+= aws\.family_prod")

@@ -49,8 +49,12 @@ module "family_account" {
   organization_root_id = aws_organizations_organization.security.roots[0].id
   region               = var.aws_region
   global_actions       = local.dolphin_region_scp_global_actions
-  # The second copy of the locks on the identity service's keys (family-key-locks.tf), and nothing else there.
-  second_region_tables = { region = local.family_recovery_region, names = ["family-stage-key-locks"] }
+  # The second copy of the locks on the identity service's keys (family-key-locks.tf), and nothing else there but, while there is a
+  # rehearsal, its own second table (family-rehearsal.tf).
+  second_region_tables = { region = local.family_recovery_region, names = concat(["family-stage-key-locks"], local.family_rehearsal_tables) }
+  # The owner's own sign-in for a restore (family-owner-sign-in.tf), while it's enabled.
+  person_users                   = local.family_owner_sign_in.stage.enabled ? [for who in keys(local.family_owner_sign_in.stage.keys) : who == "everyday" ? "family-stage-owner" : "family-stage-owner-${who}"] : []
+  person_keys_of_any_level_until = local.family_owner_sign_in.stage.any_level_until
   appliers = {
     pinned_role_arn      = aws_iam_role.dev_server.arn
     applier_instance_arn = local.constellation_applier_instance_arn

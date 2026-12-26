@@ -33,8 +33,9 @@
 #
 # Photos of your gear and a house's own sequences have their archives and key in lights-prod-archives.tf.
 #
-# Off in production until their own production keys exist (each its own pull request, as on staging): receipts by email (a
-# parser and an address) and parcel tracking. The Worker says each is off on /api/health.
+# Off in production until its own production key exists (its own pull request, as on staging): parcel tracking, whose key
+# goes to one site at a time (scripts/lights-tracking-site.txt). The Worker says so on /api/health. Receipts by email
+# waits on lights-receipts-prod.tf's second switch.
 #
 # ORDER. The custom domain needs the Worker, and nothing may skip Access before the Worker can verify Access's own token
 # (lights-signin.tf's ORDER, for the same reason):
@@ -103,6 +104,10 @@ locals {
     local.lights_erasure_secrets["prod"],
     # The audience of the host's application, which exists from step 2.
     local.lights_prod_domain ? { ACCESS_AUD = cloudflare_zero_trust_access_application.lights_prod[0].aud } : {},
+    # Receipts by email: production's own parser and address (lights-receipts-prod.tf).
+    local.lights_prod_receipts_env,
+    # The agent server: the secret it shares with the site, and its address once it has one (lights-mcp-prod.tf).
+    local.lights_mcp_prod_site_secrets,
   )
 }
 
@@ -178,6 +183,10 @@ resource "aws_secretsmanager_secret_version" "lights_prod" {
     aws_s3_bucket_server_side_encryption_configuration.lights_prod_archives,
     aws_s3_bucket_versioning.lights_erasure,
     aws_scheduler_schedule.lights_erasure,
+    # Receipts by email: its settings change nothing this version depends on by reference when they are routed, so it
+    # waits for the key's grant and the mail rule by name.
+    aws_iam_user_policy.lights_vision_worker_prod_receipts,
+    cloudflare_email_routing_rule.lights_receipts_prod,
   ]
 
   lifecycle {

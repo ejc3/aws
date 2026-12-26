@@ -31,3 +31,8 @@ output "production_tunnels" {
     sync = one(cloudflare_zero_trust_tunnel_cloudflared.production_sync[*].id)
   }
 }
+
+# The limits themselves, and the unit they hang on, for a look that compares them with what is there (scripts/family-owner-sign-in-look.py).
+output "guardrails" {
+  value = { target = aws_organizations_organizational_unit.this.id, name = aws_organizations_policy.guardrails.name, content = aws_organizations_policy.guardrails.content }
+}

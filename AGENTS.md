@@ -448,6 +448,41 @@ keeps its `/etc/exports.d/io-box.exports` equal to the security group's client l
 pins to lift when each move is wired up:
 `runner-bootstrap.tf` (RequestedRegion us-west-1) and `dev-ebs.tf` (west-1/west-2 only).
 
+### Moving a persistent Spot dev box across regions (lessons from 2026-12-24 `fcvm-metal-arm` -> Ohio)
+
+`fcvm-metal-arm` moved from `us-west-1` to `us-east-2` (`ohio-dev.tf`, `#1612`, `#1618`, `#1623`). Follow this
+checklist for any future persistent-Spot cross-region move so the source and destination never split-brain:
+
+1. **Never assume an interrupted persistent Spot box stayed stopped.** AWS automatically restarts a persistent Spot
+   instance (`instance_interruption_behavior = "stop"`) as soon as capacity returns, and `aws_ami_from_instance` reboots
+   a running source. Check live EC2 state before snapshotting and again before cutting over.
+2. **Keep agent services stopped on the destination until the final quiesced sync.** A cloned root disk carries
+   enabled boot units (`fcvm-claude-rc.service`, `codex-rc@ubuntu.service`, `agent-session-sync@ubuntu.service`,
+   `remote-claw-claude-browser.service`, `cron.service`, plus user units `browser-manager*`, `antigravity-cli-daemon`,
+   `vex-watch-crawl.timer`, `dm2504-validation.timer`). If the destination boots while the source is still running,
+   both boxes run duplicate Remote Control sessions, tunnels, and crons and diverge immediately. Stop those units on the
+   new box immediately on first boot (or mask them in `cloud-config` until cutover).
+3. **Quiesced cutover order (zero lost work):**
+   - Stop all agent, `tmux`, tunnel, timer, and `cron` units on **both** boxes (use bracketed `pkill -f '[c]laude-...'`
+     so an SSH command does not kill itself).
+   - Run a quiesced `rsync -a --delete` of `/home/ubuntu/` from source -> destination over private VPC peering using
+     `~/.ssh/dev_hop`, excluding `/.ssh/`, `/.cache/`, `/.config/claude-master/`, and `*.sock`.
+   - Issue an explicit `aws ec2 stop-instances` on the source box and `wait instance-stopped` (an explicit user stop on
+     a persistent Spot instance does **not** auto-restart, unlike a Spot interruption).
+   - Only after the source is `stopped`, start the canonical systemd/user units on the destination and verify `tmux ls`,
+     STS `AssumeRole`, Secrets Manager (`cloudflare-browser-run`), and `claude-master-cert-renew` dry-run.
+4. **Watch IAM inline policy headroom and cross-region wiring:**
+   - `aws_iam_role_policy.dev_server` sits near AWS's 10,240-byte inline cap: switch
+     `dev_server_ipv6_network_interface_arns` to select the active ARM ENI instead of concatenating both regions.
+   - Any new regional CloudWatch alarm (`dev_server_status_ohio`) must be added to **both** the regional EventBridge
+     relay rule AND the `us-west-1` receiving `watchdog_alarms` rule (`watchdog-alarms.tf`).
+   - Use `[for ip in local.fcvm_arm_active_public_ips : "${ip}/32"]` in SG allowlists (`runner-vpc.tf`, `ohio.tf`) so
+     disabling either region never indexes an empty `[0]` list.
+   - Verify cross-region `claw-master-cert-renew` deploys only the three client SSM documents to the new region (never
+     `claude-master-cert-sign`, which stays on the `us-west-1` server).
+   - Complete and verify at least one on-demand AWS Backup in the destination vault before retiring the source instance
+     or deleting the temporary move AMIs.
+
 ### File Structure
 
 ```
@@ -1633,11 +1668,11 @@ Available if a task needs them; neither needs a key on disk.
   and `dolphin-labs-news-x`, their journal bucket `dolphin-labs-news-<Dolphin account id>`, their secrets
   (`dolphin-labs/news`, `dolphin-labs/monid`, the provider keys), the deploy role for `deploy-news.yml` and the alarms on
   `dolphin-alerts` are dolphin-aws `news.tf`. A `lambda`, `logs` or `s3` call with this account's credentials finds no news
-  function at all: an agent on nextjs-dev reaches them as `dolphin-terraform` (the owner's container only), from a jumpbox
+  function at all: an agent on nextjs-dev reads their logs as `dolphin-read` (the owner's container only), from a jumpbox
   through `OrganizationAccountAccessRole` in the Dolphin account. Changes are dolphin-aws pull requests, applied from
   nextjs-dev.
 - **dolphin-maps' loops** (`dolphin-maps-loop.tf`). Lambdas `dolphin-maps-loop-live`,
-  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games`, `dolphin-maps-loop-signals` and `dolphin-maps-loop-pems` (one bundle) on EventBridge
+  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games`, `dolphin-maps-loop-signals`, `dolphin-maps-loop-pems` and `dolphin-maps-loop-trivia` (one bundle) on EventBridge
   schedules in America/Los_Angeles time (live samples every 5 minutes on weekday mornings, the sweep on Sunday night,
   the refit an hour later, the games at 05:15 daily with `balldontlie/api-key`; all off until
   `dolphin_maps_loop_enabled`; one failed sweep, refit or games pass alarms; the sweep function also runs the week passes
@@ -1647,7 +1682,10 @@ Available if a task needs them; neither needs a key on disk.
   `dolphin_maps_pems_feed_enabled`, keeping each snapshot of Caltrans PeMS's real-time feed under `pems-feed/` in the
   bucket, never replaced, which only administration deletes and dev-server-role reads), reading `browserbase/credentials`
   and committing to the repository through its own GitHub App (`github-app/dolphin-maps-loop`, contents
-  write on dolphin-maps only; the function and the jumpbox role read it). Every pass journals each page's
+  write on dolphin-maps only; the function and the jumpbox role read it). `dolphin-maps-loop-trivia`
+  (`dolphin-maps-trivia.tf`) runs daily at 03:30 on its own switch, `dolphin_maps_trivia_enabled`, with its own role,
+  which reads only `dolphin-maps/trivia` (the queue token and an R2 token for `dolphin-maps-tiles`); it commits
+  nothing. Every pass journals each page's
   text to `journal/` in the `dolphin-maps-loop-<account>` bucket; dev-server-role reads it for replays.
   The code ships from dolphin-maps `deploy-loop.yml` through `dolphin-maps-loop-deploy` (GitHub OIDC,
   `main` only). Output `dolphin_maps_loop` holds the deploy workflow's repository variables.
@@ -1725,12 +1763,18 @@ Available if a task needs them; neither needs a key on disk.
   nextjs-ct container session `ct-ejc3` (read and put, so an agent there stores the token BotFather gave the owner); every
   member container is refused. Fetch it at use time as `TELEGRAM_BOT_TOKEN`, and pass it to `curl` on stdin (`curl -K -`),
   never in a URL on a command line. Terraform owns only the container and its policy.
+- **Lights' Apple key** (dolphin-labs `docs/lights/LIGHTS.md`, "Show health"). `lights/apple-key` in us-west-1, JSON
+  `APPLE_KEY_ID`, `APPLE_TEAM_ID` and `APPLE_PRIVATE_KEY` (a .p8's text, for Apple Push Notifications service and Sign in
+  with Apple). The owner's nextjs-ct container session `ct-ejc3` may put it, never read it; only administration reads it
+  (`lights-apple-key.tf`). `scripts/workers-stage-secrets.sh lights` and `scripts/workers-prod-secrets.sh lights` load it as
+  the Worker's four `APNS_` names, and load without it while it has no value.
 - **Lights package tracking** (constellation `docs/LIGHTS.md`, a bought box's delivery date). `lights/tracking-api-key` in
   us-west-1, a plain string: the 17TRACK Tracking API key, which also verifies 17TRACK's webhooks (their `sign` header is
   the SHA-256 of the body, `/` and this key). The secret's own policy, in `family/telegram-bot`'s shape, admits
   administration, the metal boxes (read) and the owner's nextjs-ct container session (read and put); every member
   container is refused. Fetch it at use time as `LIGHTS_TRACKING_API_KEY` and send it to `curl` on stdin (`-H @-`, header
-  `17token`), never on a command line. Terraform owns only the container and its policy.
+  `17token`), never on a command line. Terraform owns only the container and its policy. Only the site named in
+  `scripts/lights-tracking-site.txt` is loaded with it (README, "Lights package tracking").
 - **Suno offline utility** (optional unofficial adapter). games/suno-cookie in us-west-1
   uses the same admin/dev-role read boundary as ElevenLabs and Stability. Fetch as
   SUNO_COOKIE at use time only. It is a full website session: never in files, command
@@ -1763,6 +1807,11 @@ Available if a task needs them; neither needs a key on disk.
   `dolphin-maps-stage` Workers by `scripts/workers-prod-secrets.sh` and `scripts/workers-stage-secrets.sh` (which load
   without it while it has no value). dev-server-role may put it and describe it, never read it; only admins read it
   (`dolphin-maps-musickit.tf`, which has the put command; the grant is a statement of `dev-dolphin-maps-pems`). Never onto a command line, into a file in a repo or a commit.
+- **dolphin-maps' Apple push key** (a start asked for on the car screen). `dolphin-maps/apple-key` (us-west-1; JSON,
+  `APPLE_KEY_ID`, `APPLE_TEAM_ID` and `APPLE_PRIVATE_KEY`, the .p8's PEM text) is loaded into both dolphin-maps Workers as
+  their four `APNS_` names by the same two loaders (without it while it has no value). dev-server-role may put it and
+  describe it, never read it; only admins read it (`dolphin-maps-apple-key.tf`, which has the put command). Never onto a
+  command line, into a file in a repo or a commit.
 - **Search and fetch APIs: DeepSeek, Exa, ScrapingDog**, metal boxes, nextjs-dev and the scraping jobs: alternatives to
   Browserbase and to the Bedrock models (DeepSeek: chat and reasoning plus its fetch and search tools; Exa: web search and
   page contents; ScrapingDog: scraping API with rendering and proxies). One JSON secret each in us-west-1,
@@ -1985,8 +2034,10 @@ Terraform must never close it. Nothing in this account becomes reachable from it
   provider `aws.dolphin` through OrganizationAccountAccessRole); dolphin-aws must never manage either.
 - **Applied from nextjs-dev and fcvm-metal-arm only, never CI.** Role `dolphin-terraform` in the Dolphin account
   (AdministratorAccess there, one-hour sessions) trusts exactly `nextjs-dev-role`, which has one inline policy
-  (`assume-dolphin-terraform`) allowing `sts:AssumeRole` on that role and on `dolphin-ci-controller-read` (dolphin-aws's,
-  reads the CI controller's logs and code: use it to look, never the apply role), and dev-server-role pinned to fcvm-arm's
+  (`assume-dolphin-terraform`) allowing `sts:AssumeRole` on that role and on dolphin-aws's three readers, which are for
+  looking, where the apply role is not: `dolphin-ci-controller-read` (the CI controller's log), `dolphin-read` (the logs
+  of dolphin-labs' functions, services and jobs, and what else its `dolphin-read.tf` names) and `dolphin-ci-profiles-read`
+  (CI's job profiles, its `ci-profiles.tf`), and dev-server-role pinned to fcvm-arm's
   instance (`ec2:SourceInstanceARN`; fcvm-x86 shares the role and cannot), granted in `assume-constellation-terraform`
   because dev-server-role has no room for another policy (owner, 2026-10-22). dolphin-aws's provider and backend both `assume_role` it from the instance role, so
   there is no login step; `scripts/apply.sh` there plans and applies origin/main from a throwaway worktree. GitHub holds no
@@ -2118,6 +2169,19 @@ key of `people/addresses`. `close_on_deletion = false` and `prevent_destroy`.
   string Terraform generates; administration reads it, the dev boxes' role does not); the same value is `LIGHTS_ADMIN_SECRET`
   in `workers-stage/lights/terraform`, loaded by `scripts/workers-stage-secrets.sh lights`. Rotate:
   `terraform apply -replace='random_password.lights_admin_secret'`, then the loader.
+- **Lights' receipts by email** (`lights-receipts.tf` staging, `lights-receipts-prod.tf` production): a person forwards a
+  receipt to their own address, Email Routing hands it to the site's Worker, the Worker keeps the raw mail in R2 and calls
+  a parser Lambda through an `AWS_IAM` function URL. Each site has its own of all of it: `receipts+<token>` to
+  `lights-stage`, `lights-receipts+<token>` to `lights-prod`, both on dolphin-labs.dev; functions `lights-receipts-stage`
+  and `lights-receipts-prod`; buckets `lights-receipts` and `lights-receipts-prod` (raw mail gone at 90 days at the latest);
+  each Worker's key invokes its own function only. Production has two switches: `local.lights_prod_receipts_enabled`
+  (on: the function, grant, deploy variable and alarms) and `local.lights_prod_receipts_routed` (on: the mail rule and
+  the four settings; refused without the first). Until routed, Cloudflare refuses `lights-receipts+...` as any unknown
+  address. dolphin-labs' `lights-receipts.yml` deploys the code (role `dolphin-labs-lights-receipts`, both functions;
+  `LIGHTS_RECEIPTS_FUNCTION_PROD` names production's). Order: apply; that workflow deploys the real code to production's
+  function (run it by hand once the variable appears); a one-line pull request turns routed on (refused
+  while the function reports the stand-in's hash); apply; `scripts/workers-prod-secrets.sh lights` after a deploy; mail
+  a real receipt as the proof (the header of `lights-receipts-prod.tf`).
 - **Lights on staging** (`workers-stage.tf`): the Worker `lights-stage`, the buying wizard as Worker assets plus a small
   script for `/api/*` (live Shopify prices and the photo reader), deployed by ejc3/constellation (`deploy-lights-web.yml`)
   from the same `cloudflare-deploy` environment. It is one of the staging Workers behind the shared "Site staging
@@ -2372,7 +2436,7 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
   and two in `nextjs-dev-fcvm-parity.tf`; members' sessions deny `sts:AssumeRole` and every app pointer
   (`OwnerOnlyApplyPointers` in `nextjs-ct-user-data.tf`, one statement for all of them).
 - **Family staging without the apply role** (`family-stage-operator-roles.tf`): `family-stage-read` looks (service, rollouts,
-  digests, logs); `family-stage-release` registers task definitions of the family `family` and points that one service at
+  digests, logs, CloudWatch's numbers and alarms); `family-stage-release` registers task definitions of the family `family` and points that one service at
   them, which reaches staging's secrets, database and mail indirectly. Both trust nextjs-dev-role, granted by `nextjs-dev-fcvm-parity.tf` and
   denied to members. Use `family-terraform` for reviewed applies only.
 - **Staging host (optional):** a remote-managed tunnel whose token goes into the app's account as `<app>/nonprod/tunnel`, one
@@ -2405,6 +2469,16 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 - **Tests:** `scripts/test-app-account.py` (offline) pins the module and Family's call, including Family's regexes against
   its real routes.
 
+### Family staging's visitor key (scripts/family-visitor-key.sh)
+
+README "Family staging's visitor key" has the order. Rules:
+
+- **Only the script writes it,** in its record (`workers-stage/family`), in the API's copy and in the Worker, so that all three have the same. Never by hand, and
+  never by Terraform: no value is in state.
+- **The API knows a key before the Worker signs with it.** Keep that order in the script.
+- **If somebody has seen it,** `change`, and see that it said "made a new key". It opens no account.
+- **One key for each service and environment.** Staging's identity service and production each get their own.
+
 ### Family's staging identity hostname (family-identity-stage.tf)
 
 `family-identity-stage.dolphin-labs.dev` is the staging identity service's only address. The Worker is dolphin-labs'
@@ -2413,10 +2487,22 @@ dolphin-labs-hq/dolphin-labs's `apps/family/infra/apps/family` (from its `apps/f
 - **Two paths are open, by name:** the federation issuer's `openid-configuration` and `jwks.json`, which AWS reads and
   which hold public keys only. Opening any other path, or the host, is a separate reviewed change (dolphin-labs#3859): not
   before the service refuses every caller with no credential on each route itself, with a test per route.
-- **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY` and `COPIES_SIGNING_KEY`, and nothing else.** The loader
+- **`local.family_identity_stage_people_paths` names the addresses that answer without the Access sign-in,** since a phone can't sign in
+  there. It is empty. The owner agreed on 2026-12-23 (nine addresses) and 2026-12-24 (ten more, among them a household for one person and its
+  keys): staging only, only what the app needs, one by one, each only after its refusals are tested. Each is one of the
+  service's own addresses for the app (`v1/app/<name>`), for one thing and with nothing beneath it, and must check a person's own sign-in
+  or a mailed code and limit how often anyone may try. **Before one is named:** dolphin-labs has it open, its refusals are tested on
+  staging behind the sign-in, the limits per visitor and per address are proven, and its check after a deploy expects it.
+  `family_identity_stage_agreed_paths` lists what the owner has agreed to, and a precondition refuses the rest: inviting others, a fresh
+  sign-in for something serious and wall screens among them. A longer list, and production, need their word first. Taking a name off `family_identity_stage_people_paths` is the way back.
+- **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY`, `COPIES_SIGNING_KEY`, `CHECK_ACCOUNTS` and `REVIEW_ADDRESS`, and nothing else.** The loader
   refuses any other name. Whoever holds the first can use staging's broker role, and whoever holds the second can pass for anybody at
   staging's Family. The third is what a restore knows the service's own copies by. All exist in the container and the Worker only.
-- **The two later ones are made and loaded only once the service that is deployed names them** in its `scripts/deploy-check.mjs` (tag
+- **`CHECK_ACCOUNTS` and `REVIEW_ADDRESS` are for staging alone:** codes that never change, and two addresses whose code is shown. Production never gets either. Only the
+  key script writes them, and draws both: nobody types or picks an address or a code. Neither is ever put in a file, a pull request, a log or a chat: whoever knows a
+  shown address can sign in with it. Our agents read the two shown addresses from `workers-stage-agents/family-identity-review`, with the same readers as
+  `workers-stage-agents/access`.
+- **The later ones are made and loaded only once the service that is deployed names them** in its `scripts/deploy-check.mjs` (tag
   `release/deploy-family-identity` in dolphin-labs), and while no deploy runs. The key script holds to that: an older check refuses every
   deploy of a Worker that holds a secret it doesn't know.
 - **The check's service token** opens this hostname and no other.
@@ -2505,17 +2591,13 @@ set, in its own account:
   3. That environment's federation object is set here and applied: staging first, production in a later change.
   4. The checks after the apply, below.
   5. K1 starts using the broker.
-- **Production, after A1.** Production is a second call of the module with A1's names, shown in the header of
-  `family-key-broker.tf`. The default provider stays the management account (for the guards); `aws.primary` and
-  `aws.replica` must apply as the administering role, which the module checks at plan. Two other pieces:
-  - A1's family-prod recovery actions gain `local.family_key_broker_recovery_actions`: the replica alarm's EventBridge
-    calls (with `EnableRule`, to restore a disabled rule), and `CancelKeyDeletion` and `EnableKey` so break-glass can
-    undo a deletion or a disabling there, and the broker's `GenerateMac` on the finding key. The identity guard keeps that EventBridge opening to the key guard's rule.
-  - A6 creates the topic first. If it is encrypted, its key policy must let `cloudwatch.amazonaws.com` and the publish
-    role (or the account's IAM policies) use the key; the AWS-managed `alias/aws/sns` key cannot, so a topic under it
-    cannot take the alarm. When the production call is added, A6's topic policy adds the module's
-    `alarm_topic_statement`, which lets the delivery alarm publish as CloudWatch. The publish role is in the same
-    account and needs no statement unless the topic policy refuses other principals.
+- **Production, wired and off.** `family-key-broker.tf` and `family-key-locks.tf` call the modules a second time, on only
+  once `local.family_key_broker_federation.prod` is set. With it the recovery Region admits
+  `local.family_key_broker_recovery_actions` (the replica alarm's EventBridge calls with `EnableRule`,
+  `CancelKeyDeletion`, `EnableKey` and `GenerateMac`) and the second lock table, and the trail records both tables.
+  The key alarm has its own email topic (family-alerts takes only CloudWatch alarms), guarded so that only the
+  administering role may delete it, change it or unsubscribe it through the API; confirm the email with authenticated
+  unsubscribe. Order in README, "Family key broker".
 - **The administering role.** Never rename, delete or recreate it. KMS knows a role in a key policy by its unique id,
   and with no account-root statement, a key whose only administrator is gone cannot be repaired from inside the
   account. The identity guard refuses its deletion.
@@ -2527,6 +2609,8 @@ set, in its own account:
     refused;
   - the alarm fires from a deliberate fault in each Region, and the delivery alarm fires when publishing is refused;
   - each use is in CloudTrail, and both guards are attached to that environment's account only.
+  - In production, any role but the administering one is refused `sns:Unsubscribe`, `sns:SetSubscriptionAttributes` and
+    `sns:SetTopicAttributes` on the key alarm's topic and subscription.
 - **Break-glass.** Under the guards nothing in the account can delete or disable a broker key; these steps are for a
   guard that was lifted or a policy that was changed. Your own undo calls and every reviewed key-policy apply page too:
   check the caller. Act at once: a key pending deletion or disabled already fails every wrap and unwrap, and its caller
@@ -2541,7 +2625,8 @@ set, in its own account:
   4. `PendingDeletion` or `PendingReplicaDeletion`: run `aws kms cancel-key-deletion`, then `aws kms enable-key` (a
      cancelled deletion leaves the key disabled).
   5. `Disabled`: run `aws kms enable-key`.
-  6. From the management account, check that both guards exist and are attached to the account. Then plan and apply
+  6. From the management account, check that both guards (and in production `family-prod-key-alarm-guard`) exist and are
+     attached to the account. Then plan and apply
      reviewed `main` from a fresh worktree and check that the follow-up plan is empty. That puts back both key policies
      and both guards, as long as the key policy still lets the administering role call `PutKeyPolicy`. If it does not
      (every call on the key is refused), stop and escalate to AWS Support: nothing in the account can repair it, and
@@ -2562,7 +2647,7 @@ set, in its own account:
 ### Family's protections are watched (family-watch.tf)
 
 A change to one of the organization's rules on a Family account, or moving, closing or taking out such an account, sends the owner one plain
-sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-labs #8592). It goes by the way of the other security messages.
+sentence: who, what, when, and whether it was announced; the subject alone says what happened (dolphin-labs #8592). It goes by the way of the other security messages.
 
 - **Before an apply that changes such a rule,** run `scripts/family-announce.sh "<what will change, with the pull request>" [minutes]` on the
   jumpbox. Without it the owner is told that nobody announced it, on their phone. `--clear` ends it early. Announce only what the reviewed
@@ -2572,24 +2657,30 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
   in `family_watch_rules`; a test fails without them.
 - **What the hourly test doesn't show:** that AWS still writes its records, and that the pattern for them is right. So do step 2 again after
   a change to the pattern. What somebody does inside a Family account is the next points.
-- **After the first apply,** in this order. The coordinator of Family's work tells the owner ten minutes before step 2:
+- **After the first apply,** in this order (the first half of step 2 was done on 2026-12-23, and `family_watch_armed` is true since. Still
+  to do: the look at the alarm right after that apply, and the second half of step 2, with an announcement, and step 3: nobody has confirmed the two
+  messages of 2026-12-23, and whether alarms arrive is shown by a test alarm). The coordinator of Family's
+  work tells the owner ten minutes before step 2:
   1. Within an hour `ProbeArrived` in `Family/Watch` has a value, and the alarm `family-watch-silent` goes to OK. It tells nobody so far:
      then set `family_watch_armed` to true, in a change of its own. **Until that is applied, nobody hears of it if the watch stops.**
      **Right after that apply, look at the alarm once more:** CloudWatch tells only of a change, so one that went off before it was armed
      says nothing. If it isn't OK, repair the watch, see the alarm go to OK, and make it go off once on purpose (`aws cloudwatch
      set-alarm-state --alarm-name family-watch-silent --state-value ALARM --state-reason "a test"`), so that a message has arrived.
   2. Set it off once: make a service control policy `family-watch-test` that refuses nothing real (`Deny` on `s3:GetObject` of
-     `arn:aws:s3:::family-watch-test-example/*`), attach it to the `family` account (staging) and detach it again, without an announcement.
-     Two messages say so. Then the same with an announcement: two messages say "Expected". Delete the policy.
+     `arn:aws:s3:::family-watch-test-example/*`), attach it to the `family` account (staging) and detach it again, without an
+     announcement. Two messages say so. Then the same with an announcement: two messages say "Expected", and their subjects "Announced:"
+     with its words. Delete the policy.
   3. The owner confirms that they arrived, by mail and Telegram.
 - **It reports and stops nothing.** Whoever administers this account can switch it off, as every alarm here.
 - **Root's powers from the main account:** `EnableOrganizationsRootSessions` and `EnableOrganizationsRootCredentialsManagement`, the two IAM
   calls without which nobody here can take on the root user's powers in another account, are told like a rule's change, never "Expected".
 - **Inside production and backup** (`family-watch-accounts.tf`, from the organization's trail): any change in IAM, the mail service or
-  CloudTrail; anybody but the jumpboxes' role on a jumpbox taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
+  CloudTrail; anything done to a table with the locks on Family's keys itself (its own policy, a backup, putting it back to an earlier state), but never a
+  lock that is read or written in it; the end, the switching off, the policy and the lending of any encryption key, and what keeps a bucket's files as they are (`ANY_KEY`, `ANY_BUCKET`),
+  never their use, and a key's end or switching off never as "Expected"; anybody but the jumpboxes' role on a jumpbox taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
   `family-backup-terraform`; the taking of a role that IAM Identity Center gives a person; `sts:AssumeRoot`; anything the root user does, any
   sign-in to AWS's website, leaving the organization or closing the account; and refused tries at these. Never reads, sends, or what an
-  AWS service does by itself. Staging's account is not read, but for the daily look at its mail.
+  AWS service does by itself. Staging's account is read only for the key that opens the copies of its encryption keys (below), and for the daily look at its mail.
 - **Not seen:** a refused try from another account, the main one included, at taking on a role there. AWS doesn't write it into these accounts'
   records. It changed nothing.
 - **At most two messages an account in a run, every 5 minutes, and six an hour:**
@@ -2602,6 +2693,15 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
     organization, closing the account, `AssumeRoot`) goes at the next run, at the top of its message, and the six an hour don't hold it back.
     It is never "Expected", an apply's own included.
 - **If a message comes again every hour,** the table takes no marks: the log of `family-watch-accounts-send` says why.
+- **The key that opens the copies of Family's encryption keys** (`family-recovery-key.tf`), once it is on: each use, each change or refused try at
+  the key, the four roles, the three functions, the approvals' table, the copies' buckets, their logs and alarms. An alarm rule that mutes is refused but not told. A restore's hundreds of uses are one line with
+  a count. A use without an approval, and a change that opens, lends, stops or ends the key, is `GRAVE`: nobody should be able to. The names come
+  from the module's `watched` output (`KEY_COPIES`), and staging is judged by that list alone (`NARROW`): its other role changes
+  are not told, as decided. Staging has no heartbeat of its own. An apply on these things there is "Expected" when announced, like the others.
+  **Never seen,** because AWS writes these as data events and the trail doesn't take them for these things: a refused call of the approval
+  function, a refused write of an approval, and a refused read, write or deletion of a copy. The rules refuse them and nothing changed. What counts
+  is seen: taking on a role, and each use of the key. So on staging these refusals are proved by AWS's answer, without a message.
+  Not seen on a real record yet: what a `Decrypt` with this kind of key looks like in the trail. Look at one after the first proof on staging.
 - **A call worth plain words** goes into `WORDS` in `scripts/family-watch-accounts.py`; the others are named as they are.
 - **After a jumpbox is replaced,** its takings of an applying role are reported until this repository is applied again: the functions know the
   jumpboxes by instance id.
@@ -2618,8 +2718,8 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
 - **Trying it after an apply, without harm.** The coordinator of Family's work is told before anything is set off on purpose,
   and tells the owner. All of it from a jumpbox:
   1. Within two hours `HeartbeatRead` in `Family/Watch` has values for `production` and `backup`, and `SenderRan` has one. The four
-     `family-watch-accounts-*` alarms are OK. Then set `local.family_watch_accounts_armed = true` in `family-watch-accounts.tf`, in a
-     change of its own, and apply it: until then the three alarms about silence tell nobody (the one on the queue does from the start).
+     `family-watch-accounts-*` alarms are OK. Then `local.family_watch_accounts_armed` in `family-watch-accounts.tf` is set to true and
+     applied, as it was after 2026-12-23: until then the three alarms about silence tell nobody (the one on the queue does from the start).
      **Look at the four once more right after that apply:** one that went off before it was armed says nothing. If one isn't OK, repair the
      cause, see it go to OK, and make it go off once on purpose, as for `family-watch-silent` above.
   2. A refused try: in a `family-prod-terraform` session, `aws iam create-user --user-name family-watch-test`. The guardrails refuse it and
@@ -2638,6 +2738,10 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
 
 README "Family key locks" says what they are for, the order to apply them in and the checks after.
 
+**Once the tables are there, and after each change of their rules,** on the jumpbox: `python3 scripts/family-lock-tables-refuse.py family-stage <the role that this repository applies with there>`, and
+`family-prod` for production. It tries for real, in both Regions, to keep a table's history, back it up, make a table of its earlier state or of a backup, export it and fill it from a file. Each has to be refused.
+In production the owner gets a message about the refused tries (`family-watch-accounts`), never as "Expected", so Family's coordinator tells them beforehand. A backup by the service AWS Backup isn't among them: the rule refuses that too, by its text, it hasn't been tried, and a try would be told.
+
 - **A table's settings are fixed when it is made, and so is the role's trust.** The guard lists the few calls allowed on a
   table and refuses every other to everyone, `UpdateTable` and `UpdateContinuousBackups` among them. A plan that changes a table's stream, recovery, protection, class or billing plans cleanly and fails when
   applied. Setting a `point_in_time_recovery` block at all, even to off, may be such a call.
@@ -2648,6 +2752,20 @@ README "Family key locks" says what they are for, the order to apply them in and
 - **Tests,** in `drift.yml`: `scripts/test-family-key-locks.py` decides each request against the rendered policies,
   offline, and `modules/family-key-locks/tests` holds mocked plans.
 
+### The key of Family's production database (family-production-database-key.tf, modules/family-database-key)
+
+README "Family production database key" has the order and the checks.
+
+- **Never add a statement for the account's root, and never a refusal of use to "everybody but".** The first would let any administrator of
+  the account give himself the key. The second would stop RDS as well, as AWS warns, and with it the database.
+- **RDS needs `CreateGrant` and `DescribeKey`** from the role that makes or restores a database, and five more for a copy of a snapshot (AWS,
+  "Authorizing use of a customer managed key" and "Required permissions for copying encrypted snapshots"). Both roles have them through
+  RDS alone. A new role that restores is named in the module, in review.
+- **Never rename, delete or make again the role this repository applies with there.** The key would not know the new one, and only AWS Support
+  could then change its policy. The rule refuses the deletion, and a change of that role by anybody but itself.
+- **Tests,** in `drift.yml`: `scripts/test-family-database-key.py` decides each request against the rendered policies, offline, and the
+  module's mocked plans.
+
 ### The copies of Family's keys (family-key-copies.tf, modules/family-key-copies)
 
 README "Family key copies" says what they are, the order and the checks after an apply.
@@ -2656,7 +2774,8 @@ README "Family key copies" says what they are, the order and the checks after an
   `deletions/<due>/<state>/<target>/...`. `canary/` is the watcher's own. Nothing may be written anywhere else, because nothing would
   end it there.
 - **Whatever a restore needs has to be written again within 11 days,** the `serves` object too: the service writes a new one after
-  every whole set. Nothing here keeps a copy because it is important, only because the sets have stopped.
+  every whole set. Nothing here keeps a copy because it is important, only because the sets have stopped. One exception: a generation's
+  newest `serves`, which holds no key, stays as long as the generation has a whole set.
 - **A changed lock counts for new objects only.** An object keeps the lock it came with, and nobody can shorten that. So a
   longer lock by mistake breaks the 37-day promise for whatever was written under it: never raise it above 10 days without
   the design changing first.
@@ -2664,8 +2783,34 @@ README "Family key copies" says what they are, the order and the checks after an
   name theirs the same way. An account has one federation provider for an issuer, so staging uses the broker's.
 - **S3 can require a new name (`s3:if-none-match`), but not SHA-256 in particular:** there is no condition key for the
   checksum's kind. It only refuses a locked object without any checksum.
-- **Tests,** in `drift.yml`: `scripts/test-family-key-copies.py` decides each request against the rendered policies,
+- **`purge.py` and `watch.py` were written apart and share nothing.** Never let one import the other or a common file: a mistake in
+  a shared rule would be in both. A test runs one after the other over the same bucket and has them agree.
+- **The watcher looks for lifecycle at 28 days, not 24.** S3 rounds a rule's days up to the next midnight, for the object and again
+  for the version behind its marker, and comes some time later. So a 21-day rule that works ends a version when it is 23 to 24 days old
+  at the earliest.
+- **A manifest stands for a whole set.** Both functions go by its name alone, so the service writes none for a set in which a key
+  couldn't be opened yet.
+- **Tests,** in `drift.yml`: `modules/family-key-copies/tests/test_ending.py` runs both functions, `scripts/test-family-key-copies.py` decides each request against the rendered policies,
   offline, and `modules/family-key-copies/tests` holds mocked plans.
+
+### The key that opens those copies (family-recovery-key.tf, modules/family-recovery-key)
+
+README "Family recovery key" has the table of what nobody can do any more, the order, and how a reviewed change lifts the rules.
+
+- **Never call the approval function to see whether it works, and never take a session** unless a person asked for a restore
+  or a proof on staging. A session goes into the environment and nowhere else.
+- **Each use reaches the owner** within minutes, by "Family's protections are watched". The design's check from outside, that the restore's own
+  record, AWS's record and the message agree for each use, comes with the restore (step 5): there is no restore that keeps a record yet.
+- **The two rules bind the role this repository applies with.** A plan that changes the key's policy, one of the four roles, the
+  function or the approvals' table plans cleanly and fails when applied. It takes three applies: the rules off, the change, the rules on.
+- **The function has no destination, no queue and no permission for a service to call it.** Lambda would put a session into
+  a stored result.
+- **The weekly drill isn't here yet** (KEY-COPIES.md, step 5). Its task must not get a session in its start call: whoever may
+  describe the task could read it. It gets the approval's id and fetches the session once. For that the function has to know its
+  caller: a function URL with IAM sign-in, the task's id and its image compared with the task it started, and one more rule on
+  who may pass the task's role. A direct call has to stay refused then, since a caller could write the URL's fields by hand.
+- **Tests,** in `drift.yml`: `scripts/test-family-recovery-key.py` decides each request against the rendered policies, offline,
+  `modules/family-recovery-key/tests/test_approver.py` runs the function, and the mocked plans are beside it.
 
 ### Sending as the Dolphin Labs work address (dolphin-labs-email-send.tf)
 
@@ -2947,8 +3092,9 @@ Cloudflare's addresses instead of players'. Cloudflare's protections reach produ
   that the loader merges (refusing a name in both): dolphin-maps its moderation key (`dolphin-maps-moderation.tf`) and
   dolphin-labs `FANTASY_ACCESS_AUD`, which the fantasy draft room checks Access tokens against: the AUD tag of the
   hostname-level application on `dolphin-labs-stage.cc-games.workers.dev` (`dolphin-labs-stage-check.tf`; it takes precedence
-  over the Worker-native gate), written from that application's `aud`, never a literal (`dolphin-labs-stage-fantasy.tf`). Neither
-  name goes in the out-of-band container, and dolphin-aws does not manage either `/terraform` container. Order: apply, then
+  over the Worker-native gate), written from that application's `aud`, never a literal (`dolphin-labs-stage-fantasy.tf`), and
+  `SYNC_CONFIG_SECRET`, the key of its sync's switches (`dolphin-sync-config.tf`). None of these
+  names goes in the out-of-band container, and dolphin-aws does not manage either `/terraform` container. Order: apply, then
   `scripts/workers-stage-secrets.sh dolphin-labs` after the site's deploy has finished (again if the application is re-created).
 - **AWS holds a record of every site's Vercel environment, too** (`vercel-env-secrets.tf`): `vercel-env/<site>/<target>`, one
   administration-only container per project per target (JSON name to value), so Vercel is not the only holder of a site's

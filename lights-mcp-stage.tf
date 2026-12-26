@@ -24,16 +24,17 @@
 #   1. lights_mcp_stage_enabled, on: the application, the KV namespace and its deploy variable, and the container. Nothing
 #      is routable: no hostname, no workers.dev. Then dolphin-labs deploys the Worker from main, and
 #      `scripts/workers-stage-secrets.sh lights-mcp` loads its secrets.
-#   2. lights_mcp_stage_routed, off until the Worker exists and its OAuth gate is checked (README.md, "Lights staging
-#      MCP"): the hostname, then an exact-host bypass so MCP clients reach it without the *.dolphin-labs.dev GitHub login,
-#      and LIGHTS_MCP_URL in the site's container, which `scripts/workers-stage-secrets.sh lights` then loads.
+#   2. lights_mcp_stage_routed, on: the hostname, then an exact-host bypass so MCP clients reach it without the
+#      *.dolphin-labs.dev GitHub login, and LIGHTS_MCP_URL in the site's container, which `scripts/workers-stage-secrets.sh
+#      lights` then loads. It waited for the Worker to exist and to limit what strangers can store (dolphin-labs #8950,
+#      #9237); its OAuth gate is checked before the first apply (README.md, "Lights staging MCP").
 #      Before setting it false again, delete the site's LIGHTS_MCP_URL by hand (README.md), since the loader only adds and
 #      updates names. The apply then removes the bypass first, then the hostname.
 # Once the Worker is deployed bound to the KV namespace, switch 1 stays on (prevent_destroy).
 
 locals {
   lights_mcp_stage_enabled = true
-  lights_mcp_stage_routed  = false
+  lights_mcp_stage_routed  = true
 
   lights_mcp_stage_route    = local.lights_mcp_stage_enabled && local.lights_mcp_stage_routed
   lights_mcp_stage_worker   = "lights-mcp-stage" # dolphin-labs apps/lights/mcp/wrangler.jsonc, top level

@@ -226,6 +226,24 @@ resource "aws_security_group" "nextjs_dev" {
     description = "Eternal Terminal (connor)"
   }
 
+  # Colin's container's Eternal Terminal (local.nextjs_ct_et_ports, nextjs-ct-user-data.tf).
+  ingress {
+    from_port   = 2024
+    to_port     = 2024
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+    description = "Eternal Terminal (colin)"
+  }
+
+  # Colton's container's Eternal Terminal (local.nextjs_ct_et_ports, nextjs-ct-user-data.tf).
+  ingress {
+    from_port   = 2025
+    to_port     = 2025
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+    description = "Eternal Terminal (colton)"
+  }
+
   # Deliberately NO 3000-3999 / 80 / 443 ingress: cloudflared connects outbound and
   # proxies to 127.0.0.1, so opening web ports would only create a way to bypass Access.
   # ipv6_cidr_blocks is NOT optional here. The subnet assigns IPv6 addresses and the route

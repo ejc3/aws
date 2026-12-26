@@ -12,7 +12,7 @@ locals {
     for ip in concat(
       aws_eip.jumpbox[*].public_ip,
       aws_eip.jumpbox_2[*].public_ip,
-      aws_eip.firecracker_dev_next[*].public_ip,
+      aws_eip.firecracker_dev_ohio[*].public_ip,
       aws_eip.x86_dev[*].public_ip,
       aws_eip.nextjs_dev[*].public_ip,
     ) : "${ip}/32"

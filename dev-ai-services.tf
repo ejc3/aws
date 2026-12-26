@@ -416,6 +416,7 @@ resource "aws_secretsmanager_secret_policy" "app_store_connect" {
         aws_iam_role.nextjs_dev.arn,
         aws_iam_role.dolphin_labs_testflight.arn,
         aws_iam_role.kid_sports_highlights_testflight.arn,
+        aws_iam_role.vail_ski_day_testflight.arn,
         aws_iam_role.dolphin_maps_testflight.arn,
         aws_iam_role.dolphin_labs_family_testflight.arn,
         aws_iam_role.dolphin_labs_costume_testflight.arn,
@@ -447,7 +448,7 @@ resource "aws_iam_role_policy_attachment" "app_store_connect_read" {
 
 # fcvm-arm only (dev_server is shared with fcvm-x86): the read is allowed from fcvm-arm's instance.
 resource "aws_iam_role_policy" "dev_server_app_store_connect" {
-  count = var.enable_firecracker_instance ? 1 : 0
+  count = local.fcvm_arm_enabled ? 1 : 0
   name  = "read-app-store-connect-from-fcvm-arm"
   role  = aws_iam_role.dev_server.id
   policy = jsonencode({
@@ -456,7 +457,7 @@ resource "aws_iam_role_policy" "dev_server_app_store_connect" {
       Effect    = "Allow"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.app_store_connect.arn
-      Condition = { StringEquals = { "ec2:SourceInstanceARN" = aws_instance.firecracker_dev[0].arn } }
+      Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.fcvm_arm_active_instance_arn } }
     }]
   })
 }

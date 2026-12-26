@@ -20,7 +20,7 @@ locals {
 }
 
 resource "aws_s3_object" "metal_box_tools" {
-  for_each     = length(local.metal_update_guard_instances) > 0 ? local.metal_box_tools : {}
+  for_each     = length(local.metal_update_guard_instances) > 0 || var.enable_firecracker_ohio_instance ? local.metal_box_tools : {}
   bucket       = aws_s3_bucket.dev_scripts.id
   key          = "box-tools/${each.key}"
   content      = file("${path.module}/scripts/${each.value}")

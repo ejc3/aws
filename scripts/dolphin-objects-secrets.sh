@@ -14,8 +14,9 @@
 #   staging      workers-stage/dolphin-labs and workers-stage/dolphin-labs/terraform (the Dolphin account, as
 #                workers-stage-secrets.sh dolphin-labs reads them): STAGE_NAMES below.
 #   production   vercel-env/dolphin-labs/production (this account, the source of dolphin-labs-prod's own secrets,
-#                vercel-env-secrets.tf): PROD_NAMES below; and therundown/api-key (the Dolphin account, as
-#                workers-prod-secrets.sh dolphin-labs reads it): THERUNDOWN_API_KEY.
+#                vercel-env-secrets.tf): PROD_NAMES below; and, from the Dolphin account as workers-prod-secrets.sh
+#                dolphin-labs reads them, therundown/api-key: THERUNDOWN_API_KEY, and dolphin-labs/sync-touch
+#                (dolphin-sync-touch.tf): SYNC_TOUCH_SECRET, the bearer dolphin-labs-prod checks.
 #
 # Only those names are loaded, never the rest of a container; a name a source lacks, an empty value or a placeholder
 # refuses the whole load before Cloudflare is called. The merged JSON is piped to `wrangler secret bulk`, so no value is
@@ -30,7 +31,7 @@ DOLPHIN_ACCOUNT_ID=484888470752
 
 # The names dolphin-labs' objects read that are the site's secrets in each environment (objects-move.mjs plan prints
 # them as "lacks the secrets ..."). A change there is a change here.
-STAGE_NAMES="BALLDONTLIE_API_KEY KV_REST_API_TOKEN KV_REST_API_URL NEXT_PUBLIC_COMEBACK_ALERTS_CFB_ENABLED NEXT_PUBLIC_COMEBACK_ALERTS_NFL_ENABLED SYNC_TOUCH_SECRET VERCEL_ENV"
+STAGE_NAMES="BALLDONTLIE_API_KEY CRON_SECRET KV_REST_API_TOKEN KV_REST_API_URL NEXT_PUBLIC_COMEBACK_ALERTS_CFB_ENABLED NEXT_PUBLIC_COMEBACK_ALERTS_NFL_ENABLED SYNC_TOUCH_SECRET VERCEL_ENV"
 PROD_NAMES="BALLDONTLIE_API_KEY CRON_SECRET KV_REST_API_TOKEN KV_REST_API_URL NEXT_PUBLIC_COMEBACK_ALERTS_CFB_ENABLED NEXT_PUBLIC_COMEBACK_ALERTS_NFL_ENABLED"
 
 case "$ENVIRONMENT" in
@@ -65,19 +66,21 @@ read_dolphin() {
 if [[ "$ENVIRONMENT" == staging ]]; then
   FIRST=$(read_dolphin workers-stage/dolphin-labs) || exit 1
   SECOND=$(read_dolphin workers-stage/dolphin-labs/terraform) || exit 1
+  THIRD="{}"
   NAMES=$STAGE_NAMES
 else
   FIRST=$(read_here vercel-env/dolphin-labs/production) || exit 1
   SECOND=$(read_dolphin therundown/api-key) || exit 1
-  NAMES="$PROD_NAMES THERUNDOWN_API_KEY"
+  THIRD=$(read_dolphin dolphin-labs/sync-touch) || exit 1
+  NAMES="$PROD_NAMES SYNC_TOUCH_SECRET THERUNDOWN_API_KEY"
 fi
 
-# Pick exactly NAMES out of the sources (a name in both refuses); the object goes to stdout, names and refusals to stderr.
-JSON=$(FIRST="$FIRST" SECOND="$SECOND" NAMES="$NAMES" python3 -c '
+# Pick exactly NAMES out of the sources (a name in two refuses); the object goes to stdout, names and refusals to stderr.
+JSON=$(FIRST="$FIRST" SECOND="$SECOND" THIRD="$THIRD" NAMES="$NAMES" python3 -c '
 import json, os, re, sys
 merged = {}
 owners = {}
-for label in ("FIRST", "SECOND"):
+for label in ("FIRST", "SECOND", "THIRD"):
     try:
         d = json.loads(os.environ[label])
     except ValueError:
@@ -93,13 +96,13 @@ for label in ("FIRST", "SECOND"):
         if re.fullmatch(r"\[[A-Za-z _]{4,14}\]", v):
             sys.exit("%s is a placeholder, not a value" % k)
         if k in merged:
-            sys.exit("%s is in both sources: each name has one owner" % k)
+            sys.exit("%s is in more than one source: each name has one owner" % k)
         merged[k] = v
         owners[k] = label
 if sys.argv[2] == "production":
+    own = {"THERUNDOWN_API_KEY": "SECOND", "SYNC_TOUCH_SECRET": "THIRD"}
     for k, source in owners.items():
-        expected_source = "SECOND" if k == "THERUNDOWN_API_KEY" else "FIRST"
-        if source != expected_source:
+        if source != own.get(k, "FIRST"):
             sys.exit("%s is in the wrong production source" % k)
 missing = sorted(set(os.environ["NAMES"].split()) - set(merged))
 if missing:
@@ -107,7 +110,7 @@ if missing:
 print("loading %d names into %s: %s" % (len(merged), sys.argv[1], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$WORKER" "$ENVIRONMENT")
-unset FIRST SECOND
+unset FIRST SECOND THIRD
 
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 CLOUDFLARE_API_TOKEN=$(read_here cloudflare-workers-deploy-token) || exit 1

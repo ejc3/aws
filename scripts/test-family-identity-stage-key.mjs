@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { ADDED, add, CONTAINER, make, newSeedKey, newValue, publicHalf, tooEarly } from "./family-identity-stage-key.mjs";
+import { ADDED, add, AGENTS, checkAccounts, CONTAINER, load, make, newSeedKey, newValue, publicHalf, shownAddresses, tooEarly } from "./family-identity-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const NOW = () => null;
@@ -65,8 +65,12 @@ test("a container with a value is left alone, and a failure stores nothing or sa
   await assert.rejects(make(refusing), /could not store the key: example refusal/);
 });
 
+/** The keys, and not the checks' accounts and the shown addresses, which have tests of their own below. */
+const KEYS = Object.entries(ADDED).filter(([, { anew }]) => !anew);
+
 test("each further key goes in beside what is there, on stdin, and is never shown; the copies' public half is", async () => {
-  for (const [which, { name }] of Object.entries(ADDED)) {
+  assert.deepEqual(KEYS.map(([which]) => which), ["app-token", "copies"]);
+  for (const [which, { name }] of KEYS) {
     const held = { ...JSON.parse(await newValue()), OTHER: "example" };
     const calls = [];
     const answers = { "get-secret-value": current(JSON.stringify(held)), "put-secret-value": ok("example-version-2\n") };
@@ -144,7 +148,8 @@ test("no key is made twice, nor where the federation key is not, and no refusal 
   for (const which of Object.keys(ADDED)) {
     const there = newSeedKey();
     for (const [answer, outcome] of [
-      [current(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret, [ADDED[which].name]: there })), /already has/],
+      // the shown addresses are looked at first: below
+      ...(which === "review" ? [] : [[current(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret, [ADDED[which].name]: there })), /already has/]]),
       [current(JSON.stringify({ OTHER: secret })), /does not hold the federation key/],
       [current(`not json ${secret}`), /does not hold the federation key/],
       [current("null"), /does not hold the federation key/],
@@ -156,6 +161,7 @@ test("no key is made twice, nor where the federation key is not, and no refusal 
       for (const s of [secret, there.split(":")[1]]) assert.equal(said.includes(s), false);
       assert.deepEqual(calls, ["get-secret-value"]);
     }
+    if (which === "review") continue; // it reads people/addresses first: a test of its own, below
     const refusing = (args) => (args[0] === "get-secret-value" ? current(JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: secret })) : failed("example refusal"));
     await assert.rejects(add(which, refusing, NOW), /could not store the key: example refusal/);
   }
@@ -163,7 +169,7 @@ test("no key is made twice, nor where the federation key is not, and no refusal 
 
 test("no further key is made before the deployed service knows it, or while a deploy runs", async () => {
   for (const [which, { name }] of Object.entries(ADDED)) {
-    const known = `const ${name} = "${name}";`;
+    const known = KEYS.some(([key]) => key === which) ? `const ${name} = "${name}";` : `    mayHold: ["EXAMPLE", "${name}"],`;
     const asking = (check, runs) => (args) => (args[0].includes("/contents/") ? check : runs);
     assert.equal(tooEarly(name, asking(ok(`a\n${known}\nb`), ok("0\n"))), null);
     for (const [check, runs, why] of [
@@ -185,9 +191,230 @@ test("no further key is made before the deployed service knows it, or while a de
   }
 });
 
+// What dolphin-labs services/identity/src/stage-codes.ts and codes.ts take.
+const ACCOUNT = /^(parent|other)-([a-z0-9]{32})@family-smoke\.invalid ([23456789ABCDEFGHJKMNPQRSTVWXYZ]{16})$/;
+const FEDERATION = { AWS_FEDERATION_SIGNING_KEYS: "example" };
+/** The CLI over one container and people/addresses: what it was asked, and what the container was given. */
+const over = (held) => {
+  const calls = [];
+  const run = (args, input) => {
+    calls.push([args, input]);
+    return { "get-secret-value": current(JSON.stringify(held)), "put-secret-value": ok("example-version-2\n") }[args[0]] ?? ok();
+  };
+  const stored = () => JSON.parse(calls.find(([args]) => args[0] === "put-secret-value")[1]);
+  return { run, calls, stored, shown: () => JSON.stringify(calls.map(([args]) => args)) };
+};
+
+test("the checks' accounts are two, random, with no part in common, and shown nowhere", async () => {
+  const aws = over(FEDERATION);
+  const said = await add("checks", aws.run, NOW);
+  const { CHECK_ACCOUNTS, ...rest } = aws.stored();
+  assert.deepEqual(rest, FEDERATION);
+  const lines = CHECK_ACCOUNTS.split("\n").map((line) => ACCOUNT.exec(line));
+  assert.deepEqual(lines.map(([, who]) => who), ["parent", "other"]);
+  for (const [, , random, code] of lines) for (const secret of [random, code]) assert.equal((said + aws.shown()).includes(secret), false);
+  const all = [...lines, ...checkAccounts().split("\n").map((line) => ACCOUNT.exec(line))].flatMap(([, , random, code]) => [random, code]);
+  assert.equal(new Set(all).size, 8);
+});
+
+test("new codes keep the two addresses, whose accounts they are, and replace nothing that isn't there or isn't ours", async () => {
+  const old = checkAccounts();
+  const aws = over({ ...FEDERATION, CHECK_ACCOUNTS: old, OTHER: "example" });
+  assert.match(await add("checks", aws.run, NOW, true), /stored anew/);
+  const { CHECK_ACCOUNTS: now, ...rest } = aws.stored();
+  assert.deepEqual(rest, { ...FEDERATION, OTHER: "example" });
+  const [was, is] = [old, now].map((v) => v.split("\n").map((line) => ACCOUNT.exec(line)));
+  assert.deepEqual(is.map(([, , address]) => address), was.map(([, , address]) => address));
+  for (const i of [0, 1]) assert.notEqual(is[i][3], was[i][3]);
+  for (const [held, why] of [
+    [FEDERATION, /no value to replace/],
+    [{ ...FEDERATION, CHECK_ACCOUNTS: "somebody@example.com EXAMPLE2EXAMPLE2" }, /not two of ours/],
+  ]) {
+    const none = over(held);
+    const said = await add("checks", none.run, NOW, true).catch((e) => e.message);
+    assert.match(said, why);
+    assert.equal(said.includes("somebody"), false);
+    assert.deepEqual(none.calls.map(([args]) => args[0]), ["get-secret-value"]);
+  }
+  // a key is never replaced here
+  await assert.rejects(add("app-token", over({ ...FEDERATION, APP_TOKEN_KEY: newSeedKey() }).run, NOW, true), /is not replaced here/);
+});
+
+const SHOWN = /^(check\+([a-z0-9]{32}))@family-test\.dolphin-labs\.dev \1-second@family-test\.dolphin-labs\.dev$/;
+
+test("the two shown addresses are drawn, and are shown nowhere", async () => {
+  for (const [again, held] of [[false, FEDERATION], [true, { ...FEDERATION, REVIEW_ADDRESS: "typed@example.com typed+second@example.com" }]]) {
+    const aws = over(held);
+    const said = await add("review", aws.run, NOW, again);
+    const { REVIEW_ADDRESS: now, ...rest } = aws.stored();
+    assert.deepEqual(rest, FEDERATION);
+    const [, , drawn] = SHOWN.exec(now);
+    for (const secret of [drawn, "typed"]) assert.equal((said + aws.shown()).includes(secret), false);
+    assert.match(said, /Next: node scripts\/family-identity-stage-key.mjs load$/);
+    // our agents get them from `load`, once the Worker has them
+    assert.equal(aws.calls.some(([args]) => args.includes(AGENTS)), false);
+  }
+  assert.equal(new Set(Array.from({ length: 50 }, () => SHOWN.exec(shownAddresses())[2])).size, 50);
+});
+
+test("asked again it makes nothing; one that was typed is no such thing", async () => {
+  const now = shownAddresses();
+  const [first, second] = now.split(" ");
+  const same = over({ ...FEDERATION, REVIEW_ADDRESS: now });
+  assert.match(await add("review", same.run, NOW), /already has the two shown addresses; nothing was made$/);
+  assert.deepEqual(same.calls.map(([args]) => args[0]), ["get-secret-value"]);
+  for (const typed of ["typed@example.com typed+second@example.com", first, `${second} ${first}`, `${first} ${shownAddresses().split(" ")[1]}`]) {
+    const aws = over({ ...FEDERATION, REVIEW_ADDRESS: typed });
+    const why = await add("review", aws.run, NOW).then(assert.fail, (e) => e.message);
+    assert.match(why, /has a REVIEW_ADDRESS that wasn't made here: run `review anew`, then `load`; nothing was made/);
+    for (const secret of ["typed", first.slice(6, 38)]) assert.equal(why.includes(secret), false);
+    assert.deepEqual(aws.calls.map(([args]) => args[0]), ["get-secret-value"]);
+  }
+});
+
+test("a load gives our agents the shown addresses once the Worker has them, and says so if it can't", () => {
+  const now = shownAddresses();
+  const [first, second] = now.split(" ");
+  const value = (v, version) => current(typeof v === "string" ? v : JSON.stringify(v), version);
+  /** `reads`: what the container says, one time after the other. */
+  const asked = (reads, put = ok()) => {
+    const calls = [];
+    const left = [...reads];
+    return { calls, secrets: (args, input) => (calls.push([args, input]), args[0] === "get-secret-value" ? left.shift() : put) };
+  };
+  const both = value({ ...FEDERATION, REVIEW_ADDRESS: now });
+  const good = asked([both, both]);
+  const h = hub();
+  assert.match(load(() => (assert.equal(good.calls.length, 1), h.run(0)()), h.ask, Date.now, good.secrets), /^loaded/);
+  assert.equal(good.calls.length, 3);
+  const [args, input] = good.calls[2];
+  assert.ok(args.includes(AGENTS) && args.includes("file:///dev/stdin"));
+  assert.deepEqual(JSON.parse(input), { first, second });
+  assert.equal(JSON.stringify(good.calls.map(([a]) => a)).includes(first.slice(6, 38)), false);
+  const wrote = (x) => x.calls.some(([a]) => a[0] === "put-secret-value");
+  // where there are none yet, there is nothing to give
+  const none = asked([value(FEDERATION), value(FEDERATION)]);
+  const plain = hub();
+  assert.match(load(plain.run(0), plain.ask, Date.now, none.secrets), /^loaded/);
+  assert.equal(wrote(none), false);
+  // nor after a load that failed, or that a deploy may have undone
+  for (const [status, more] of [[1, {}], [0, { moved: "12345\n" }], [0, { before: { queued: 1 } }]]) {
+    const never = asked([both, both]);
+    const at = hub(more);
+    assert.throws(() => load(at.run(status), at.ask, Date.now, never.secrets));
+    assert.equal(wrote(never), false);
+  }
+  // nor if somebody drew others while it ran: the Worker may have either
+  const other = asked([both, value({ ...FEDERATION, REVIEW_ADDRESS: shownAddresses() }, "example-version-2")]);
+  const meanwhile = hub();
+  assert.throws(() => load(meanwhile.run(0), meanwhile.ask, Date.now, other.secrets), (e) => /was changed meanwhile.*Run this again$/.test(e.message) && !e.message.includes("@"));
+  assert.equal(wrote(other), false);
+  // a container that can't be read is loaded nowhere
+  for (const [read, why] of [[failed("AccessDeniedException"), /could not read .*AccessDenied.*nothing was loaded/], [value(`not json ${first}`), /could not be read as JSON; nothing was loaded/]]) {
+    const at = hub();
+    assert.throws(() => load(at.run(0), at.ask, Date.now, asked([read]).secrets), (e) => why.test(e.message) && !e.message.includes("@"));
+    assert.equal(at.state.loaded, false);
+  }
+  const typed = value({ ...FEDERATION, REVIEW_ADDRESS: `${first} typed@example.com` });
+  for (const [reads, put, why] of [
+    [[typed, typed], ok(), /the Worker has the new values, but .*family-identity-review may not.*Run this again: .*wasn't made here/],
+    [[both, both], failed("ThrottlingException"), /the Worker has the new values, but .*family-identity-review may not.*Run this again: Throttling/],
+    [[both, failed("AccessDeniedException")], ok(), /could not be read again.*Run this again: AccessDenied/],
+  ]) {
+    const at = hub();
+    assert.throws(() => load(at.run(0), at.ask, Date.now, asked(reads, put).secrets), (e) => why.test(e.message) && !/@|typed/.test(e.message));
+  }
+});
+
+test("our agents' addresses are ones that the test inbox takes", async () => {
+  const { ours } = await import("../family-test-inbox/inbox.mjs");
+  const tf = fs.readFileSync(fileURLToPath(new URL("../family-stage-test-inbox.tf", import.meta.url)), "utf8");
+  const [, LOCAL_PART] = /local_part\s*= "([a-z]+)"/.exec(tf);
+  const DOMAIN = `${/domain\s*= "([a-z-]+)\./.exec(tf)[1]}.dolphin-labs.dev`;
+  for (const a of shownAddresses().split(" ")) assert.equal(ours(a, { DOMAIN, LOCAL_PART }), true);
+});
+
+/** A container that nobody changes. */
+const still = () => current(JSON.stringify(FEDERATION));
+
+/** GitHub, with runs in these states before the load and after it, and how many moved since. */
+const hub = ({ before = {}, after = {}, moved = "", fails } = {}) => {
+  const asked = [];
+  const state = { loaded: false };
+  const ask = ([url, ...rest]) => {
+    const query = rest.at(-1);
+    asked.push(`${url} ${query}`);
+    if (fails && `${url} ${query}`.includes(fails)) return failed("example 403");
+    const which = /[?&]status=([a-z_]+)/.exec(url)?.[1];
+    if (query.includes('"completed"')) return ok("0\n"); // the one that runs is far down the list
+    return which ? ok(`${(state.loaded ? after : before)[which] ?? 0}\n`) : ok(rest.includes("--paginate") ? moved : "");
+  };
+  const run = (status) => () => ((state.loaded = true), { status });
+  return { asked, ask, state, run };
+};
+
+/** In the order that a run goes through them. */
+const STATES = ["requested", "waiting", "pending", "queued", "in_progress"];
+
+test("a deploy between two of its jobs, back from running to waiting, is seen by the first question", () => {
+  const asked = [];
+  let loaded = false;
+  // running whenever a waiting one is asked for, and waiting whenever a running one is
+  const ask = ([url, , query]) => (asked.push(url), ok(query.includes('"completed"') ? "1\n" : "0\n"));
+  assert.throws(() => load(() => ((loaded = true), { status: 0 }), ask, Date.now, still), /run is going on.*nothing was loaded/);
+  assert.equal(loaded, false);
+  assert.equal(asked.length, 1);
+});
+
+test("a deploy that moves on while it is asked for is not missed", () => {
+  // it goes one state further with each question, from wherever it is
+  for (let start = 0; start < STATES.length; start++) {
+    let at = start;
+    const ask = ([url, , query]) => {
+      if (query.includes('"completed"')) return ok("0\n");
+      const here = url.includes(`status=${STATES[Math.min(at++, STATES.length - 1)]}&`);
+      return ok(`${here ? 1 : 0}\n`);
+    };
+    let loaded = false;
+    assert.throws(() => load(() => ((loaded = true), { status: 0 }), ask, Date.now, still), /run is going on/);
+    assert.equal(loaded, false);
+  }
+});
+
+test("a load says that it may be lost if a deploy ran before it or moved meanwhile", () => {
+  const at = Date.parse("2026-01-02T03:04:05.678Z");
+  const good = hub();
+  assert.match(load(good.run(0), good.ask, () => at, still), /^loaded/);
+  // everything that moved from a minute before it on
+  assert.ok(good.asked.some((a) => a.includes('.updated_at >= "2026-01-02T03:03:05Z"')));
+  // in whichever state it is, also one that was started again and stands far down the list
+  for (const state of STATES) {
+    const busy = hub({ before: { [state]: 1 } });
+    assert.throws(() => load(busy.run(0), busy.ask, Date.now, still), /run is going on.*nothing was loaded/);
+    assert.equal(busy.state.loaded, false);
+    const late = hub({ after: { [state]: 1 } });
+    assert.throws(() => load(late.run(0), late.ask, Date.now, still), /may be lost.*run this again/);
+  }
+  const silent = hub({ fails: "status=queued" });
+  assert.throws(() => load(silent.run(0), silent.ask, Date.now, still), /could not see.*example 403.*nothing was loaded/);
+  assert.equal(silent.state.loaded, false);
+  const mute = hub({ fails: '"completed"' });
+  assert.throws(() => load(mute.run(0), mute.ask, Date.now, still), /could not see.*nothing was loaded/);
+  for (const h of [hub({ moved: "12345\n" }), hub({ moved: "12345\n67890\n" }), hub({ fails: "updated_at" })]) assert.throws(() => load(h.run(0), h.ask, Date.now, still), /may be lost/);
+  const broken = hub();
+  assert.throws(() => load(broken.run(1), broken.ask, Date.now, still), /the load failed/);
+});
+
+test("the loader takes what is drawn here", () => {
+  const source = fs.readFileSync(fileURLToPath(new URL("./workers-stage-secrets.sh", import.meta.url)), "utf8");
+  // Python's words for a named group, in JavaScript's
+  const form = /^    review = r"(.+)"$/m.exec(source)[1].replace("(?P<", "(?<").replace(/\(\?P=(\w+)\)/g, "\\k<$1>");
+  for (let i = 0; i < 20; i++) assert.match(shownAddresses(), new RegExp(`^(?:${form})$`));
+});
+
 test("an argument it does not know makes nothing", () => {
   const script = fileURLToPath(new URL("./family-identity-stage-key.mjs", import.meta.url));
-  for (const args of [["app"], ["toString"], ["app-token", "more"], ["copies", "app-token"]]) {
+  for (const args of [["app"], ["toString"], ["app-token", "more"], ["copies", "app-token"], ["app-token", "anew"], ["anew"], ["checks", "new"], ["review", "anew", "more"], ["load", "anew"]]) {
     const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: { ...process.env, PATH: "/nonexistent" } });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /^usage:/);
