@@ -16,7 +16,8 @@ from hashlib import sha256
 import json
 import re
 
-INSTANCE = "family-prod"
+# Family's database, or after a restore the instance made from it (family-prod-r<YYYYMMDD>-<HHMM>); never a practice copy.
+INSTANCE = re.compile(r"family-prod(-r[0-9]{8}-[0-9]{4})?")
 # The release workflow's own names: its run and attempt. Anything else that starts the same is a person's.
 PREDEPLOY = re.compile(r"family-prod-predeploy-[0-9]+-[0-9]+")
 # The rollback window, and as far back as the database's own point-in-time recovery goes. A deletion runs up to
@@ -94,7 +95,7 @@ def clean(rds, now, report=lambda *_: None):
             count["SnapshotsUnknown"] += 1
             problems.append(f"{name} has an original time later than its creation; verify its source deadline immediately")
             continue
-        ours = snapshot["DBInstanceIdentifier"] == INSTANCE and original is not None
+        ours = INSTANCE.fullmatch(snapshot["DBInstanceIdentifier"]) is not None and original is not None
         if not ours:
             print(f"{name} is of {snapshot['DBInstanceIdentifier']}, first taken {original}: nothing says how old its rows are")
             count["SnapshotsUnknown"] += 1

@@ -1,7 +1,17 @@
+variable "database_identifier" {
+  type        = string
+  default     = "family-prod"
+  description = "The production database instance's name: family-prod, or after a restore family-prod-r<YYYYMMDD>-<HHMM>."
+  validation {
+    condition     = can(regex("^family-prod(-r[0-9]{8}-[0-9]{4})?$", var.database_identifier))
+    error_message = "family-prod, or family-prod-r<YYYYMMDD>-<HHMM>."
+  }
+}
+
 data "aws_db_instance" "production" {
   count                  = var.enable_rds_replication ? 1 : 0
   provider               = aws.prod
-  db_instance_identifier = "family-prod"
+  db_instance_identifier = var.database_identifier
 }
 
 resource "aws_db_instance_automated_backups_replication" "production" {

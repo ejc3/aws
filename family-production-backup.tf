@@ -66,6 +66,7 @@ module "family_backup" {
   recovery_region        = local.family_recovery_region
   bootstrap_role_name    = local.family_production_appliers.bootstrap_role_name
   enable_rds_replication = local.family_regional_rds_backup_enabled
+  database_identifier    = var.family_prod_database
   rds_storage_keys       = one(module.family_prod_database_key[*].keys)
   alarm_topic_arn        = one(module.family_backup_alerts[*].ingress_topic_arn)
   ledger_name            = local.family_backup_ledger_enabled ? local.family_erasure_ledger_name : null
