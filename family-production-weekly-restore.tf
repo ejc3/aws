@@ -1,11 +1,11 @@
 # Every week the newest nightly copy is restored in the backup account and thrown away (modules/family-weekly-restore; README.md, "Family production's
 # weekly test restore"). OFF. It needs the store for the copies, the program's image, and a copy younger than 30 hours.
 locals {
-  family_weekly_restore_enabled  = false
+  family_weekly_restore_enabled  = true
   family_weekly_restore_disk_gib = 80 # twice the production database's cap (max_allocated_storage in dolphin-labs' family-prod): the copy is compressed, and leaves room for the images
   # Until family_prod_dump_image_enabled: the image that production makes its copies with, as `dump.image_digest` in dolphin-labs' production
   # stack has it. Both change together, or a copy with a new table is one that the older program refuses.
-  family_weekly_restore_image_digest = null
+  family_weekly_restore_image_digest = "sha256:3eb8904f016f13fdf6f59ee06a01d6e5409a59e8dc4f6f377411ef535127655a"
 }
 
 module "family_weekly_restore" {
