@@ -686,6 +686,8 @@ class Hold(unittest.TestCase):
         """The file with the key off, from which each step is tried. What stands there today is asked by test_what_stands_there_may_be_applied."""
         text, n = re.subn(r"(?m)^(      enabled\s+= )(?:true|false)\b.*$", r"\1false", (ROOT / "family-recovery-key.tf").read_text())
         self.assertEqual(n, 2)
+        text, n = re.subn(r"(?m)^(      by_hand\s+= )(?:null|\{.*\})$", r"\1null", text)  # on the day a copy is opened by hand one of them has a time
+        self.assertEqual(n, 2)
         return text
 
     def copy(self, tmp):
