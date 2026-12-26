@@ -53,6 +53,9 @@ class Staging(production.Together):
             if not stands and name in ON:
                 text, n = re.subn(ON[name] + "false", lambda m: m[0][:-5] + "true", text, count=1)
                 assert n == 1, name
+            if name == "family-recovery-key.tf":
+                text, n = re.subn(r"(?m)^(      by_hand {8,}= ).*$", r"\1null", text)
+                assert n == 1
             if name == "family-production-restores.tf":
                 text, n = re.subn(r"(?m)^(  family_production_copier = ).*$", r"\1null", text)
                 assert n == 1
