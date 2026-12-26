@@ -701,7 +701,7 @@ def tell(account, make):
             raise
         sends.append(entry)
         try:
-            make("sns").publish(TopicArn=TOPIC, Subject=subject[:100], Message=text)
+            make("sns").publish(TopicArn=TOPIC, Subject=subject[:99], Message=text)
         except Exception as error:
             if "ReadTimeout" not in watch.why(error):  # then it may have gone, and waits an hour; else it goes at the next run
                 sends.pop()
