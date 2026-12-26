@@ -43,6 +43,9 @@ locals {
     [for account in values(local.family_watch_accounts) : account.organization_policies],
     [for broker in module.family_key_broker_stage : broker.organization_policies],
     [for locks in module.family_key_locks_stage : locks.organization_policies],
+    [for broker in module.family_key_broker_prod : broker.organization_policies], # none while it is off
+    [for locks in module.family_key_locks_prod : locks.organization_policies],
+    [{ for policy in aws_organizations_policy.family_prod_key_alarm_guard : policy.id => policy.name }],
     [for key in module.family_prod_database_key : key.organization_policies],
     [for copies in module.family_key_copies_stage : copies.organization_policies],
     [for copies in module.family_key_copies_prod : copies.organization_policies],
