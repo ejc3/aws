@@ -397,6 +397,12 @@ data "aws_iam_policy_document" "dolphin_maps_pems_dev" {
     actions   = ["secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret"]
     resources = [aws_secretsmanager_secret.dolphin_maps_musickit.arn]
   }
+  # Its Apple Push Notifications key (dolphin-maps-apple-key.tf), the same way.
+  statement {
+    sid       = "PutTheAppleKey"
+    actions   = ["secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret"]
+    resources = [aws_secretsmanager_secret.dolphin_maps_apple_key.arn]
+  }
 }
 
 resource "aws_iam_policy" "dolphin_maps_pems_dev" {

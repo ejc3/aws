@@ -140,6 +140,8 @@ class PemsTests(unittest.TestCase):
             "ReadTheTilesUpload": ({"secretsmanager:GetSecretValue"}, "aws_secretsmanager_secret.dolphin_maps_tiles_upload.arn"),
             "PutTheMusicKitKey": ({"secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret"},
                                  "aws_secretsmanager_secret.dolphin_maps_musickit.arn"),
+            "PutTheAppleKey": ({"secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret"},
+                               "aws_secretsmanager_secret.dolphin_maps_apple_key.arn"),
         }
         actual = {}
         for statement in re.findall(r"  statement \{(.*?)\n  \}", doc, re.S):
