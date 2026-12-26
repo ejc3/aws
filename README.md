@@ -2242,8 +2242,12 @@ two runs: without the `production` block, which makes only the secrets' containe
 
 - **It takes** the settings of steps 3 and 8 from `/infra/family-prod` (of step 8 the names of both secrets, `tunnel_secret_name` and `sync_tunnel_secret_name`), step 7's key (`terraform output family_prod_database_key`), and the digests of the images that staging proved.
   `family-prod.tfvars.example` lists them all.
-- **Only the owner:** the yes, the Sign in with Apple key (W3), the token key and its offline copy (W4), and the most that the database's
-  storage may grow to.
+- **Between the two runs,** announced, on the primary jumpbox: `node scripts/family-prod-keys.mjs note` and `node scripts/family-prod-keys.mjs token`.
+  Each makes one of the two keys that the API signs with, once, in the container that the first run made, and shows neither. The first
+  prints a public half, which goes to production's key service as `FAMILY_NOTE_KEYS`.
+- **Only the owner:** the yes, and the most that the database's storage may grow to. No key of his is needed for the first start: people sign in at
+  the key service, so Sign in with Apple's key (W3) isn't, and the script makes the token key (W4). A copy of it for him can come later; if
+  it's lost, nobody's data is.
 - **It works when** the follow-up plan is empty, the service wants no task, and the database is in two zones with step 7's key.
 - **Its alarms** come with dolphin-labs-hq/dolphin-labs#8877 and send to step 1's topic.
 - **Cost:** about $71.60, though nothing runs: nearly all of it is the database.
@@ -2500,8 +2504,8 @@ sent to an agent or written in a message.
 | 1, 2 | say that the test message arrived, by mail and on Telegram | 1 minute each |
 | 4 | read and approve the request to Amazon, and name the contact address | 10 minutes |
 | 4 | answer Amazon, if it asks | 10 minutes, within days |
-| 9 | make the Sign in with Apple key in Apple's developer account, and put it into production's secret on a jumpbox (PRODUCTION.md, section 5) | 15 minutes |
-| 9 | make the key that signs people's sessions, put it into production's secret on a jumpbox, and keep a copy in the password manager | 15 minutes |
+| later | make the Sign in with Apple key in Apple's developer account, for the key service, before anybody may sign in with Apple there | 15 minutes |
+| later | keep a copy of the token key in the password manager, if he still wants one. The script of step 9 makes the key | 5 minutes |
 | 9 | say how large the database's storage may grow at most | 2 minutes |
 | 11 | confirm the address of production's identity service | 1 minute |
 | before 14 | start the restore drill and sign its result (W6) | 30 minutes, with 8 days between its two halves |
