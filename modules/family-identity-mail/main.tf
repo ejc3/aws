@@ -43,6 +43,16 @@ variable "configuration_set_arn" {
   }
 }
 
+variable "only_to" {
+  type        = string
+  default     = null
+  description = "The one domain it may mail, and then only with the configuration set above. Null: anybody, which is for production alone."
+  validation {
+    condition     = var.only_to == null || (can(regex("^([a-z0-9-]+\\.)+[a-z0-9-]+$", var.only_to)) && var.configuration_set_arn != null)
+    error_message = "only_to must be one domain, without a wildcard, and needs configuration_set_arn."
+  }
+}
+
 variable "federation" {
   type = object({
     oidc_provider_arn = string
@@ -85,13 +95,25 @@ locals {
 
   role_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
-        Sid       = "SendFromTheOneAddress"
-        Effect    = "Allow"
-        Action    = "ses:SendEmail"
-        Resource  = compact([var.sender.identity_arn, var.configuration_set_arn])
-        Condition = { StringEquals = { "ses:FromAddress" = var.sender.from } }
+        Sid    = "SendFromTheOneAddress"
+        Effect = "Allow"
+        Action = "ses:SendEmail"
+        # In Amazon's sandbox SES also asks for the right on the recipient's own verified identity. Nothing is sent FROM it: the address below.
+        Resource = compact([
+          var.sender.identity_arn,
+          var.configuration_set_arn,
+          var.only_to == null ? null : "${split("identity/", var.sender.identity_arn)[0]}identity/${var.only_to}",
+        ])
+        # `ForAllValues` alone also holds where no recipient is stated, so `Null` stands beside it.
+        Condition = merge(
+          { StringEquals = { "ses:FromAddress" = var.sender.from } },
+          var.only_to == null ? {} : {
+            "ForAllValues:StringLike" = { "ses:Recipients" = "*@${var.only_to}" }
+            Null                      = { "ses:Recipients" = "false" }
+          },
+        )
       },
       {
         Sid       = "NothingElse"
@@ -99,7 +121,14 @@ locals {
         NotAction = "ses:SendEmail"
         Resource  = "*"
       },
-    ]
+      ], var.only_to == null ? [] : [{
+        # Also if somebody widens the statement above, or gives the role another one.
+        Sid       = "NobodyElse"
+        Effect    = "Deny"
+        Action    = "ses:SendEmail"
+        Resource  = "*"
+        Condition = { "ForAnyValue:StringNotLike" = { "ses:Recipients" = "*@${var.only_to}" } }
+    }])
   })
 }
 

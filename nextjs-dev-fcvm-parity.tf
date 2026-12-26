@@ -169,6 +169,13 @@ resource "aws_iam_policy" "nextjs_dev_fcvm_parity" {
         Resource = [aws_iam_role.family_stage_read.arn, aws_iam_role.family_stage_release.arn]
       },
       {
+        # Turn the sending of the staging identity service's mails on and off (family-identity-mail.tf). None while there is no such set.
+        Sid      = "FamilyStageMailSwitch"
+        Effect   = "Allow"
+        Action   = "sts:AssumeRole"
+        Resource = "arn:aws:iam::${module.family_account.account_id}:role/family-stage-identity-mail-switch"
+      },
+      {
         Sid      = "FamilyPointer"
         Effect   = "Allow"
         Action   = "ssm:GetParameter"
