@@ -4,7 +4,7 @@ It asks for one harmless change that its own rights allow and the rules refuse: 
 already kept. If AWS refuses because of an organization rule, the rules are on. It also reads the statement that the functions go by, and looks
 in the tables for entries that no function could have written yet.
 
-And while the rules are on, it looks when a copy was last opened. After eight days without one it says so, and then daily.
+And while the rules are on, it looks when a copy was last opened. After fifteen days without one it says so, and then daily.
 
 It knows one rule of the two: the account's. The one on the key itself can't be tried from in here, since the account's refuses first; that
 one of them was taken off is told by family-watch.tf.
@@ -24,7 +24,7 @@ import os
 SLACK = 60  # seconds that two of AWS's clocks may be apart
 HOUR = 3600
 DAY = 24 * HOUR
-OPENED_EVERY = 8 * DAY  # a copy is opened each week, and this is a day more
+OPENED_EVERY = 15 * DAY  # a copy is opened every two weeks, and this is a day more. The one opened last is kept for 20 days, counted from its own date, so 4 are left at most
 
 
 def at(text):
@@ -86,7 +86,7 @@ def last_opened(ssm, settings, now):
 
 
 def unopened(ssm, settings, now):
-    """Told in the first two looks after eight days without an opening, and then in two each day: a copy that can't be opened shows only when somebody opens
+    """Told in the first two looks after fifteen days without an opening, and then in two each day: a copy that can't be opened shows only when somebody opens
     one, and the last good one is deleted after 11 days."""
     late = now - last_opened(ssm, settings, now) - OPENED_EVERY
     if late < 0 or late % DAY >= 2 * HOUR + 5 * SLACK:  # two looks a day, so that one may fail
@@ -155,7 +155,7 @@ def look(clients, settings, now):
         if says == "on" and not hold:
             found.append("the rules are said to be on, and don't hold")
         if says == "off" and hold:
-            found.append("the rules hold, and are said to be off: only practice is handed out")
+            found.append("the rules hold, and are said to be off: only made-up copies are opened")
     except Exception as error:
         hold = None
         found.append(f"whether the rules hold can't be told: {error}")

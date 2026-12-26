@@ -38,8 +38,11 @@ import boto3
 STATUS_MINUTES = 15
 NETWORK_MINUTES = 20
 THRASH_MINUTES = 20
-THRASH_READ_BYTES = 30 * 1024 ** 3  # per five minutes: about 107 MB/s, 86% of a gp3 volume's default 125 MB/s
-THRASH_WRITE_SHARE = 0.1           # paging reads pages back and writes almost nothing; a build or a copy writes
+THRASH_READ_BYTES = 30 * 1024 ** 3     # per five minutes: about 107 MB/s, 86% of a gp3 volume's default 125 MB/s
+THRASH_WRITE_SHARE = 0.1               # paging reads pages back and writes almost nothing; a build or a copy writes
+THRASH_WRITE_MAX_BYTES = 512 * 1024 ** 2  # absolute cap per five minutes: high-throughput gp3 reads can write GiB under 10%
+THRASH_NETWORK_MINUTES = 10            # and NetworkOut must also have collapsed to a trickle by the end of the window
+THRASH_NETWORK_MAX_BYTES = 512 * 1024  # 512 KiB/5m: ~19x above 2026-10-10's 27 KB wedge, below healthy nextjs-dev (669 KiB+)
 # Below this many bytes of NetworkOut per five-minute bucket the box is "silent". Measured over the four days to
 # 2026-10-08, the quietest HEALTHY bucket of any box on the list was jumpbox-2 at 34,909 bytes (jumpbox 68,259,
 # claude-master-server 152,048, nextjs-dev 684,878), while the jumpbox's RCU-stall wedge sat at 11,468. 20 KiB is
@@ -90,10 +93,11 @@ def host_failing_now(system_failed, now):
 
 def paging(ebs_read, ebs_write):
     """[(ts, bad)] per five minutes: bad when that bucket read at least THRASH_READ_BYTES and wrote at most
-    THRASH_WRITE_SHARE of what it read. A bucket with no write sample is not evidence and is never bad: missing data
-    must not reboot a box."""
+    min(THRASH_WRITE_SHARE * read, THRASH_WRITE_MAX_BYTES). A bucket with no write sample is not evidence and is
+    never bad: missing data must not reboot a box."""
     writes = dict(ebs_write)
-    return [(t, t in writes and r >= THRASH_READ_BYTES and writes[t] <= r * THRASH_WRITE_SHARE) for t, r in ebs_read]
+    return [(t, t in writes and r >= THRASH_READ_BYTES and writes[t] <= min(r * THRASH_WRITE_SHARE, THRASH_WRITE_MAX_BYTES))
+            for t, r in ebs_read]
 
 
 def wedged(status_failed, network_out, now, ebs_read=(), ebs_write=()):
@@ -103,8 +107,9 @@ def wedged(status_failed, network_out, now, ebs_read=(), ebs_write=()):
         return "the instance status check has failed for %d minutes" % STATUS_MINUTES
     if failing_for([(t, v < NETWORK_FLOOR_BYTES) for t, v in network_out], NETWORK_MINUTES, 300, now):
         return "no network traffic out for %d minutes" % NETWORK_MINUTES
-    if failing_for(paging(ebs_read, ebs_write), THRASH_MINUTES, 300, now):
-        return "paging for %d minutes (disk reads at the volume's cap, writes near zero)" % THRASH_MINUTES
+    if (failing_for(paging(ebs_read, ebs_write), THRASH_MINUTES, 300, now)
+            and failing_for([(t, v < THRASH_NETWORK_MAX_BYTES) for t, v in network_out], THRASH_NETWORK_MINUTES, 300, now)):
+        return "paging for %d minutes (disk reads high, writes near zero, network collapsed)" % THRASH_MINUTES
     return None
 
 

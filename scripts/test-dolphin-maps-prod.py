@@ -152,8 +152,8 @@ elif any("--secret-id %s " % n in a for n in ("scrapingdog/api-key", "browserbas
     if os.environ.get("AWS_ACCESS_KEY_ID") != "ASIAFAKEDOLPHIN" or source not in os.environ:
         sys.exit(254)
     print(os.environ[source])
-elif "dolphin-maps/musickit" in a:
-    p = os.environ.get("FAKE_MUSICKIT")
+elif "dolphin-maps/musickit" in a or "dolphin-maps/apple-key" in a:
+    p = os.environ.get("FAKE_MUSICKIT" if "musickit" in a else "FAKE_APPLE")
     if p is None:
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
     if p == "DENIED":
@@ -370,6 +370,27 @@ class LoaderTests(unittest.TestCase):
         r, out = self.run_loader({**self.VALUES}, managed={**self.MANAGED, "MUSICKIT_KEY_ID": "ABCDE12345"}, FAKE_MUSICKIT=json.dumps(self.MUSICKIT))
         self.assertNotEqual(r.returncode, 0, out)
         self.assertIn("in both containers", out)
+
+    APPLE = {"APPLE_KEY_ID": "ABCDE12345", "APPLE_TEAM_ID": "TEAM123456",
+             "APPLE_PRIVATE_KEY": "-----BEGIN PRIVATE KEY-----\nZmFrZS1hcHBsZS1rZXktMDEyMw==\n-----END PRIVATE KEY-----\n"}
+
+    def test_the_apple_key_becomes_the_four_apns_names_or_refuses_the_load(self):
+        r, out = self.run_loader(self.VALUES, FAKE_APPLE=json.dumps(self.APPLE))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), {**self.VALUES, **self.MANAGED,
+                         "APNS_KEY": self.APPLE["APPLE_PRIVATE_KEY"], "APNS_KEY_ID": "ABCDE12345", "APNS_TEAM_ID": "TEAM123456", "APNS_TOPIC": "dev.dolphinlabs.maps"})
+        self.assertNotIn("ZmFrZS1hcHBsZS1rZXk", out + self.log.read_text())
+        self.log.unlink()
+        for value in ("DENIED", json.dumps({**self.APPLE, "APPLE_KEY_ID": "short"})):
+            r, out = self.run_loader(self.VALUES, FAKE_APPLE=value)
+            self.assertNotEqual(r.returncode, 0, out)
+            self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_only_administration_reads_the_apple_key_and_terraform_holds_no_value(self):
+        tf = (ROOT / "dolphin-maps-apple-key.tf").read_text()
+        self.assertRegex(tf, r'Sid\s+= "OnlyAdministrationCanRead"\s+Effect\s+= "Deny"\s+Principal = "\*"\s+Action\s+= "secretsmanager:GetSecretValue"')
+        self.assertNotIn('Effect    = "Allow"', tf)
+        self.assertNotIn("aws_secretsmanager_secret_version", tf)
 
 class DocsTests(unittest.TestCase):
     def test_agents_md_names_the_host_and_worker(self):

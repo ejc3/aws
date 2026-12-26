@@ -3,11 +3,12 @@
 # macrun-setup -- provision, verify, stage-register and promote a rented MacRun bare-metal CI runner
 # for dolphin-labs-hq (#1466, #1468).
 #
-#   scripts/macrun-setup.sh <unit> <ssh-dest>              provision + verify (does not register)
-#   scripts/macrun-setup.sh <unit> <ssh-dest> --provision  install required brew packages, Rust and iOS runtime
-#   scripts/macrun-setup.sh <unit> <ssh-dest> --verify     check toolchain, runner PATH, iOS 26.5 sim boot, audio, disk, no signing keys
-#   scripts/macrun-setup.sh <unit> <ssh-dest> --register   verify, then register with ONLY <unit> label (staged; takes no pool jobs yet)
-#   scripts/macrun-setup.sh <unit> <ssh-dest> --promote    verify, then add pool labels (ios-pool, ios-simulator, ios-fast, ios-audio, bare-metal)
+#   scripts/macrun-setup.sh <unit> <ssh-dest>                          provision + install fseventsd-guard + verify (does not register)
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --provision              install required brew packages, Rust and iOS runtime
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --install-fseventsd-guard install root LaunchDaemon that restarts fseventsd if it leaks >= 512 MiB (#1725)
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --verify                 check toolchain, runner PATH, iOS 26.5 sim boot, audio, disk, no signing keys, fseventsd-guard
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --register               verify, then register with ONLY <unit> label (staged; takes no pool jobs yet)
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --promote                verify, then add pool labels (ios-pool, ios-simulator, ios-fast, ios-audio, bare-metal)
 #
 # Safety properties:
 #   - Every installer receives </dev/null so Homebrew/xcodebuild never swallow a piped remote script.
@@ -36,8 +37,11 @@ MIN_FREE_GIB=50
 BREW_PACKAGES=(awscli cocoapods fastlane ffmpeg gh git jq node@22 pnpm python@3.12 scons sdl2-compat sdl3 xcodegen)
 POOL_LABELS=(ios-pool ios-simulator ios-fast ios-audio bare-metal)
 
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+GUARD_SCRIPT="${SCRIPT_DIR}/macrun-fseventsd-guard.sh"
+
 usage() {
-  echo "usage: macrun-setup.sh macrun-unit-NN USER@HOST [--provision|--verify|--register|--promote]" >&2
+  echo "usage: macrun-setup.sh macrun-unit-NN USER@HOST [--provision|--install-fseventsd-guard|--verify|--register|--promote]" >&2
   exit 2
 }
 
@@ -49,7 +53,7 @@ MODE=${3:---default}
 [[ $DEST =~ ^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.:_-]*$ ]] || { echo "invalid ssh dest: $DEST" >&2; exit 2; }
 
 case "$MODE" in
-  --default|--provision|--verify|--register|--promote) ;;
+  --default|--provision|--install-fseventsd-guard|--verify|--register|--promote) ;;
   *) usage ;;
 esac
 
@@ -88,6 +92,102 @@ printf 'LANG=C.UTF-8\n' > "\$HOME/actions-runner/.env"
 printf '/opt/homebrew/opt/python@3.12/bin:/opt/homebrew/opt/node@22/bin:/opt/homebrew/bin:%s/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Library/Apple/usr/bin\n' "\$HOME" > "\$HOME/actions-runner/.path"
 echo "[macrun-setup] provision complete"
 REMOTE
+}
+
+remote_install_fseventsd_guard() {
+  [ -f "$GUARD_SCRIPT" ] || { echo "missing $GUARD_SCRIPT" >&2; exit 1; }
+  local guard_b64 plist_b64 root_installer
+  guard_b64=$(base64 < "$GUARD_SCRIPT" | tr -d '\r\n')
+  plist_b64=$(base64 <<'PLIST' | tr -d '\r\n'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.dolphinlabs.fseventsd-guard</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/libexec/fseventsd-guard.sh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartInterval</key>
+    <integer>1800</integer>
+    <key>ProcessType</key>
+    <string>Standard</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/fseventsd-guard.log</string>
+    <key>StandardOutPath</key>
+    <string>/var/log/fseventsd-guard.log</string>
+</dict>
+</plist>
+PLIST
+)
+
+  # Pass the non-secret installer payload directly to root's shell without writing any
+  # runner-writable temp script (eliminates local-to-root TOCTOU from concurrent CI jobs).
+  # Uses read -d '' instead of $(cat ...) so macOS Bash 3.2 does not misparse nested parens.
+  IFS= read -r -d '' root_installer <<INSTALLER || true
+exec </dev/null
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 022
+
+check_root_dir() {
+  local dir="\$1" uid mode
+  [ ! -L "\$dir" ] || { echo "refusing symlink at \$dir" >&2; exit 1; }
+  [ -d "\$dir" ] || install -d -m 0755 -o root -g wheel "\$dir"
+  uid=\$(stat -f '%u' "\$dir")
+  mode=\$(stat -f '%Lp' "\$dir")
+  [ "\$uid" = "0" ] || { echo "refusing non-root directory \$dir (uid=\$uid)" >&2; exit 1; }
+  [[ \$mode =~ ^[0-7]{3,4}\$ ]] || { echo "unexpected mode \$mode on \$dir" >&2; exit 1; }
+  [ \$(( (8#\$mode) & 022 )) -eq 0 ] || { echo "refusing group/world-writable directory \$dir (mode=\$mode)" >&2; exit 1; }
+}
+
+check_root_dir /usr/local
+check_root_dir /usr/local/libexec
+check_root_dir /Library/LaunchDaemons
+
+stage=\$(mktemp -d /var/tmp/fseventsd-guard.XXXXXX)
+trap 'rm -rf -- "\$stage"' EXIT
+chmod 0700 "\$stage"
+
+printf '%s' '${guard_b64}' | /usr/bin/base64 -D > "\$stage/fseventsd-guard.sh"
+chown root:wheel "\$stage/fseventsd-guard.sh"
+chmod 0755 "\$stage/fseventsd-guard.sh"
+
+printf '%s' '${plist_b64}' | /usr/bin/base64 -D > "\$stage/com.dolphinlabs.fseventsd-guard.plist"
+chown root:wheel "\$stage/com.dolphinlabs.fseventsd-guard.plist"
+chmod 0644 "\$stage/com.dolphinlabs.fseventsd-guard.plist"
+/usr/bin/plutil -lint "\$stage/com.dolphinlabs.fseventsd-guard.plist"
+
+mv -f "\$stage/fseventsd-guard.sh" /usr/local/libexec/fseventsd-guard.sh
+mv -f "\$stage/com.dolphinlabs.fseventsd-guard.plist" /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist
+
+/bin/launchctl bootout system/com.dolphinlabs.fseventsd-guard >/dev/null 2>&1 || true
+tries=0
+while /bin/launchctl print system/com.dolphinlabs.fseventsd-guard >/dev/null 2>&1; do
+  tries=\$((tries + 1))
+  [ "\$tries" -le 60 ] || { echo "com.dolphinlabs.fseventsd-guard did not unload within 30 seconds" >&2; exit 1; }
+  sleep 0.5
+done
+
+# Run once synchronously before bootstrap so RunAtLoad does not race with a manual invocation.
+/usr/local/libexec/fseventsd-guard.sh
+/bin/launchctl bootstrap system /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist
+/bin/launchctl print system/com.dolphinlabs.fseventsd-guard | grep -E "state =|last exit code|run interval|program ="
+INSTALLER
+
+  if [ "${MACRUN_SUDO_STDIN:-0}" = "1" ]; then
+    # sudo -k forces -S to consume the password line from stdin; exec </dev/null closes stdin inside root's shell;
+    # a trailing sudo -k clears any cached timestamp.
+    ssh -T "${SSH_OPTS[@]}" "$DEST" "sudo -k -S -p '' /bin/bash -c $(printf '%q' "$root_installer"); rc=\$?; sudo -k 2>/dev/null || true; exit \$rc"
+  elif ssh "${SSH_OPTS[@]}" "$DEST" 'sudo -n true' </dev/null >/dev/null 2>&1; then
+    ssh "${SSH_OPTS[@]}" "$DEST" "sudo -n /bin/bash -c $(printf '%q' "$root_installer")" </dev/null
+  else
+    ssh -tt "${SSH_OPTS[@]}" "$DEST" "sudo -k /bin/bash -c $(printf '%q' "$root_installer"); rc=\$?; sudo -k 2>/dev/null || true; exit \$rc"
+  fi
+  echo "[macrun-setup] installed com.dolphinlabs.fseventsd-guard on ${UNIT}"
 }
 
 remote_verify() {
@@ -160,7 +260,13 @@ if ! security find-identity -v -p codesigning | grep -q "0 valid identities foun
   fail "code-signing identity found on MacRun host (signing stays on the mini)"
 fi
 
-echo "VERIFY_OK: ${UNIT} ready (iOS ${REQUIRED_IOS_VERSION} sim booted, CoreAudio ok, \${free_gib} GiB free, 0 signing keys)"
+echo "[verify] 6. fseventsd memory guard installed and loaded (#1725)"
+[ -x /usr/local/libexec/fseventsd-guard.sh ] || fail "missing /usr/local/libexec/fseventsd-guard.sh (run --install-fseventsd-guard)"
+[ -f /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist ] || fail "missing /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist (run --install-fseventsd-guard)"
+/usr/bin/plutil -lint /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist >/dev/null || fail "invalid com.dolphinlabs.fseventsd-guard.plist"
+/bin/launchctl print system/com.dolphinlabs.fseventsd-guard >/dev/null 2>&1 || fail "com.dolphinlabs.fseventsd-guard is not loaded (run --install-fseventsd-guard)"
+
+echo "VERIFY_OK: ${UNIT} ready (iOS ${REQUIRED_IOS_VERSION} sim booted, CoreAudio ok, \${free_gib} GiB free, 0 signing keys, fseventsd-guard installed)"
 CHECK
 REMOTE
 }
@@ -215,10 +321,14 @@ remote_promote() {
 case "$MODE" in
   --default)
     remote_provision
+    remote_install_fseventsd_guard
     remote_verify
     ;;
   --provision)
     remote_provision
+    ;;
+  --install-fseventsd-guard)
+    remote_install_fseventsd_guard
     ;;
   --verify)
     remote_verify
