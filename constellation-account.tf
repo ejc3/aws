@@ -296,8 +296,8 @@ resource "aws_iam_policy" "dev_server_constellation_terraform" {
         }
       }
       }, {
-      # fcvm-arm ubuntu's Cloudflare Access tokens for `ssh mini`, `ssh ci-mac`, `ssh colin-mac` and `ssh air` (mini-ssh.tf,
-      # mac-vms.tf, colin-mac-ssh.tf, air-ssh.tf), and the VEX Watch site check's token and its Worker's bindings
+      # fcvm-arm ubuntu's Cloudflare Access tokens for `ssh mini`, `ssh ci-mac`, `ssh colin-mac`, `ssh air` and `ssh macrun-NN` (mini-ssh.tf,
+      # mac-vms.tf, colin-mac-ssh.tf, air-ssh.tf, macrun-ssh.tf), and the VEX Watch site check's token and its Worker's bindings
       # (vex-watch-site.tf), its instance only. Here rather than in a policy of their own: dev-server-role's inline policies are at IAM's 10,240 characters
       # in all, and a secret's own policy refuses the ec2:SourceInstanceARN pin (only aws: and secretsmanager: keys).
       Sid    = "ReadTheMiniSshTokens"
@@ -308,6 +308,7 @@ resource "aws_iam_policy" "dev_server_constellation_terraform" {
           aws_secretsmanager_secret.air_ssh_access["fcvm"].arn, aws_secretsmanager_secret.vex_watch_agent_access.arn,
         aws_secretsmanager_secret.vex_watch_bindings.arn],
         [for k, c in local.mac_vm_ssh_clients : aws_secretsmanager_secret.mac_vm_ssh_access[k].arn if c.box == "fcvm"],
+        [for k, c in local.macrun_ssh_clients : aws_secretsmanager_secret.macrun_ssh_access[k].arn if c.box == "fcvm"],
       )
       Condition = { StringEquals = { "ec2:SourceInstanceARN" = local.constellation_applier_instance_arn } }
       }, {

@@ -20,15 +20,15 @@
 # Production's real households wait for all of it (family-recovery-key-ready.tf is staging's; production's release asks the same, in dolphin-labs).
 locals {
   family_production_restores = {
-    copies          = false # A. The store for the copies of the keys. For good.
-    place           = false # A. The cluster, its network, the roles, the record and the store for the image
+    copies          = true  # A. The store for the copies of the keys. For good.
+    place           = true  # A. The cluster, its network, the roles, the record and the store for the image
     image           = null  # D. and F. "sha256:..."
     endpoints_until = null  # before a run: "2027-01-08T20:00:00Z", 24 hours ahead at most
     armed           = false # F. once a copy was opened, and S3's first list is there
   }
   # C. The identity service's sign-in to the backup account: { issuer_url, audience, subject }, the subject the copier's own. AWS reads the issuer's two documents when it
-  # makes the provider. Not decided yet, and never staging's.
-  family_production_copier = null
+  # makes the provider. Never staging's.
+  family_production_copier = { issuer_url = "https://family-identity.dolphin-labs.dev/aws-federation", audience = "sts.amazonaws.com", subject = "family-identity:copier" }
 }
 
 resource "aws_iam_openid_connect_provider" "family_prod_copier" {

@@ -167,7 +167,7 @@ class LockTableTests(unittest.TestCase):
         account = (ROOT / "family-account.tf").read_text()
         trail = (ROOT / "security-monitoring.tf").read_text()
         name = "family-stage-key-locks"
-        listed = re.search(r"family_key_lock_tables = \[for r in \[(.*?)\] :\s+\"(.*?)\"", wiring, re.S)
+        listed = re.search(r"family_key_lock_tables = concat\(\s+\[for r in \[(.*?)\] :\s+\"(.*?)\"", wiring, re.S)
         self.assertEqual(listed[1], "var.aws_region, local.family_recovery_region")
         self.assertEqual(listed[2], f"arn:aws:dynamodb:${{r}}:${{module.family_account.account_id}}:table/{name}")
         self.assertIn("regions        = { first = var.aws_region, second = local.family_recovery_region }", wiring)

@@ -313,7 +313,7 @@ class Base(unittest.TestCase):
 
     def one(self, aws):
         (message,) = aws.sent
-        self.assertLessEqual(len(message["Subject"]), 100)
+        self.assertLessEqual(len(message["Subject"]), 99)
         self.assertTrue(message["Subject"].isascii())
         return message["Subject"], message["Message"]
 
@@ -371,6 +371,77 @@ class Words(Base):
             with self.subTest(name):
                 (text,) = self.told(record(name, source, asked=asked))
                 self.assertIn(words, text)
+
+    def test_the_end_or_a_change_of_any_key_and_bucket_is_told_and_its_use_never(self):
+        key = f"arn:aws:kms:us-west-2:{BACK}:key/mrk-0123456789abcdef0123456789abcdef"
+        self.assertNotIn("mrk-0123456789", json.dumps(acc.KEY_COPIES))
+        for account, where in ((PROD, "production"), (BACK, "backup")):
+            for name, words in (("ScheduleKeyDeletion", "ASKED FOR the end of the encryption key"), ("DisableKey", "SWITCHED OFF the encryption key"), ("PutKeyPolicy", "CHANGED who may use the encryption key"),
+                                ("CreateGrant", "LENT somebody the encryption key"), ("RevokeGrant", "changed whom an encryption key is lent to")):
+                (text,) = self.told(record(name, "kms", asked={"keyId": key}), account=account)
+                self.assertIn(words, text)
+                self.assertTrue(name == "RevokeGrant" or '"mrk-0123456789abcdef0123456789abcdef"' in text, text)
+                (text,) = self.told(record(name, "kms", asked=None, errorCode="AccessDenied", errorMessage=f"not authorized to perform: kms:{name} on resource: {key} with an explicit deny"), account=account)
+                self.assertIn("AWS refused it", text)
+            for name, words in (("PutBucketPolicy", "CHANGED who may use the bucket"), ("DeleteBucketPolicy", "TOOK away the rule on who may use the bucket"), ("PutBucketObjectLockConfiguration", "CHANGED how long new files in the bucket"),
+                                ("PutBucketLifecycle", "CHANGED when files in the bucket"), ("DeleteBucketLifecycle", "CHANGED when files in the bucket"), ("PutBucketVersioning", "keeps older versions"),
+                                ("PutBucketReplication", "copied elsewhere"), ("DeleteBucketPublicAccessBlock", "opened to everybody"), ("DeleteBucket", "DELETED the bucket")):
+                (text,) = self.told(record(name, "s3", asked={"bucketName": "example-dumps"}), account=account)
+                self.assertIn(words, text)
+                self.assertIn('"example-dumps"', text)
+            (text,) = self.told(record("DeleteAccountPublicAccessBlock", "s3", asked={}), account=account)
+            self.assertIn(f"whether buckets of Family's {where} account can be opened to everybody", text)
+            # uses, looks and what AWS does by itself
+            for name, source in (("Decrypt", "kms"), ("GenerateDataKey", "kms"), ("Encrypt", "kms"), ("GenerateMac", "kms"), ("GetKeyPolicy", "kms"), ("RotateKey", "kms"), ("TagResource", "kms"),
+                                 ("GetBucketPolicy", "s3"), ("PutObject", "s3"), ("DeleteObject", "s3"), ("PutBucketTagging", "s3")):
+                for marked in (True, False):
+                    self.assertEqual(self.told(record(name, source, asked={"keyId": key, "bucketName": "example-dumps"}, readOnly=marked), account=account), [], name)
+            self.assertEqual(self.told(record("CreateGrant", "kms", {"type": "AWSService", "invokedBy": "rds.amazonaws.com"}, asked={"keyId": key}), account=account), [])
+
+    def test_the_end_of_a_key_is_told_at_once_and_never_as_expected(self):
+        key = {"keyId": "mrk-0123456789abcdef0123456789abcdef"}
+        boot = {**role(BOOT), "accessKeyId": KEY}
+        for name, grave in (("ScheduleKeyDeletion", True), ("DisableKey", True), ("PutKeyPolicy", False)):
+            aws = Aws(announced=[announcement()])
+            arrive(aws, assume(BOOT), record(name, "kms", boot, asked=key))
+            for _ in range(12):
+                send(aws)
+                later(5)
+            text = "\n".join(texts(aws) + [m["Subject"] for m in aws.sent])
+            self.assertEqual("Expected" not in text, grave, (name, text))
+            clock_at("20:06:00")
+
+    def test_what_is_done_to_a_table_with_the_locks_is_told_and_a_lock_in_it_never(self):
+        """A deleted household stays deleted because nobody can put such a table back."""
+        table = f"arn:aws:dynamodb:us-west-2:{PROD}:table/family-prod-key-locks"
+        for name, asked, words in (("PutResourcePolicy", {"resourceArn": table}, "CHANGED who may use a table with the locks"), ("DeleteResourcePolicy", {"resourceArn": table}, "TOOK away the rule on who may use"),
+                                   ("UpdateContinuousBackups", {"tableName": "family-prod-key-locks"}, "CHANGED whether a table with the locks"), ("CreateBackup", {"tableName": table}, "COPIED a table with the locks"),
+                                   ("RestoreTableToPointInTime", {"sourceTableName": "family-prod-key-locks", "targetTableName": "x"}, "back to an earlier state"),
+                                   ("RestoreTableFromBackup", {"targetTableName": "example", "backupArn": table + "/backup/01"}, "back to an earlier state"),
+                                   ("UpdateTimeToLive", {"tableName": "family-prod-key-locks"}, 'made the call "UpdateTimeToLive" on a table with the locks')):
+            (text,) = self.told(record(name, "dynamodb", asked=asked))
+            self.assertIn(words, text, name)
+            # what the rule refuses is told as a try, also the applying role's
+            (text,) = self.told(record(name, "dynamodb", APPLY, asked=asked, errorCode="AccessDeniedException", errorMessage=f"not authorized to perform: dynamodb:{name} on resource: {table} with an explicit deny"))
+            self.assertIn("tried to ", text)
+            self.assertIn("AWS refused it", text)
+        found = acc.judge(record("PutResourcePolicy", "dynamodb", APPLY, asked={"resourceArn": table}), "production")
+        self.assertEqual((found["tell"], found["apply"]), (True, True), "a reviewed apply is one of its message's changes")
+        # AWS often leaves out of a refusal what was asked: then the refusal says it
+        (text,) = self.told(record("ImportTable", "dynamodb", APPLY, asked=None, errorCode="AccessDeniedException", errorMessage=f"User: x is not authorized to perform: dynamodb:ImportTable on resource: {table} with an explicit deny"))
+        self.assertIn("tried to put a table with the locks", text)
+        for name, more in (("GetItem", {"eventCategory": "Data", "readOnly": True}), ("PutItem", {"eventCategory": "Data"}), ("DescribeTable", {"readOnly": True}), ("DescribeContinuousBackups", {"readOnly": True}),
+                           ("PutItem", {"eventCategory": "Data", "errorCode": "AccessDenied"})):
+            self.assertEqual(self.told(record(name, "dynamodb", asked={"tableName": "family-prod-key-locks"}, **more)), [], name)
+        for name in sorted(acc.LOCK_CALLS):  # also if AWS left its mark out
+            for error in ({}, {"errorCode": "AccessDenied"}):
+                self.assertEqual(self.told(record(name, "dynamodb", asked={"tableName": "family-prod-key-locks"}, **error)), [], name)
+        for name, words in (("StartBackupJob", "copy a table with the locks"), ("StartRestoreJob", "put a table with the locks")):  # by the service AWS Backup
+            (text,) = self.told(record(name, "backup", APPLY, asked={"resourceArn": table, "metadata": {"targetTableName": "x"}}, errorCode="AccessDeniedException"))
+            self.assertIn("tried to " + words, text)
+            self.assertEqual(self.told(record(name, "backup", asked={"resourceArn": table.replace("key-locks", "other")})), [])
+        for name in ("PutResourcePolicy", "CreateBackup"):  # another table's
+            self.assertEqual(self.told(record(name, "dynamodb", asked={"tableName": "family-prod-other"})), [], name)
 
     def test_reading_and_sending_are_never_reported(self):
         for source, name, more in (("iam", "GetRole", {"readOnly": True}), ("iam", "ListRoles", {"readOnly": None}), ("ses", "GetAccount", {"readOnly": True}),
@@ -1521,7 +1592,7 @@ class Wiring(unittest.TestCase):
             self.assertIn('treat_missing_data  = "breaching"', alarm)
             self.assertRegex(alarm, r"actions_enabled\s+= local\.family_watch_accounts_armed\n")  # silent until data has arrived once
         self.assertIn("period              = 3600\n  evaluation_periods  = 4\n  datapoints_to_alarm = 4", block("aws_cloudwatch_metric_alarm", "family_watch_accounts_heartbeat"))
-        self.assertIn("family_watch_accounts_armed = false", TF)
+        self.assertIn("family_watch_accounts_armed = true", TF)
         failed = block("aws_cloudwatch_metric_alarm", "family_watch_accounts_failed")
         self.assertIn('treat_missing_data  = "notBreaching"', failed)
         self.assertNotIn("actions_enabled", failed)  # only a failure fills the queue, so it is on from the start

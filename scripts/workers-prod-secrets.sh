@@ -13,6 +13,7 @@
 # dolphin-maps-moderation.tf here through aws.dolphin).
 # dolphin-maps also gets dolphin-maps/musickit (Apple Music's developer-token key, dolphin-maps-musickit.tf), kept in THIS
 # account and read with the caller's own credentials; while it has no value the load goes on without it.
+# lights and dolphin-maps also get SITE/apple-key as the four APNS_ names (lights-apple-key.tf, dolphin-maps-apple-key.tf).
 # lights also gets lights/tracking-api-key (the 17TRACK key, in THIS account) as LIGHTS_TRACKING_API_KEY, but only while
 # scripts/lights-tracking-site.txt says production; while it has no value the load goes on without it.
 # The merged JSON is piped to `wrangler secret bulk`, so no value is on a command line, in a file or in this script's
@@ -190,18 +191,18 @@ elif [[ "$SITE" == lights ]]; then
   rm -f "$TKERR"
 fi
 
-# Lights' Apple key (lights-apple-key.tf): in THIS account, read with the caller's own credentials, and made into the
-# Worker's four APNS_ names by scripts/lights-apple-key.py. With no value yet the site is loaded without it (messages stay
-# off); any other failure refuses the whole load.
+# Lights' and dolphin-maps' Apple keys (lights-apple-key.tf, dolphin-maps-apple-key.tf): in THIS account, read with the
+# caller's own credentials, and made into the Worker's four APNS_ names by scripts/lights-apple-key.py. With no value yet the
+# site is loaded without it (messages stay off); any other failure refuses the whole load.
 APPLE_KEY=""
-if [[ "$SITE" == lights ]]; then
+if [[ "$SITE" == lights || "$SITE" == dolphin-maps ]]; then
   AKERR=$(mktemp)
-  if ! APPLE_KEY=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id lights/apple-key --query SecretString --output text 2>"$AKERR"); then
+  if ! APPLE_KEY=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id "$SITE/apple-key" --query SecretString --output text 2>"$AKERR"); then
     APPLE_KEY=""
     if grep -q ResourceNotFoundException "$AKERR"; then
-      echo "lights/apple-key has no value yet: loading without Apple's key (messages to phones stay off)" >&2
+      echo "$SITE/apple-key has no value yet: loading without Apple's key (messages to phones stay off)" >&2
     else
-      echo "could not read lights/apple-key in this account:" >&2
+      echo "could not read $SITE/apple-key in this account:" >&2
       sed 's/^/  /' "$AKERR" >&2
       rm -f "$AKERR"
       exit 1
@@ -209,7 +210,7 @@ if [[ "$SITE" == lights ]]; then
   fi
   rm -f "$AKERR"
   if [[ -n "$APPLE_KEY" ]]; then
-    APPLE_KEY=$(APPLE_KEY_JSON="$APPLE_KEY" MANAGED="$MANAGED" python3 "$(dirname "${BASH_SOURCE[0]}")/lights-apple-key.py") || exit 1
+    APPLE_KEY=$(APPLE_KEY_JSON="$APPLE_KEY" MANAGED="$MANAGED" python3 "$(dirname "${BASH_SOURCE[0]}")/lights-apple-key.py" "$SITE") || exit 1
   fi
 fi
 
@@ -268,7 +269,7 @@ if sys.argv[1] == "lights":
         merged["LIGHTS_TRACKING_API_KEY"] = tracking
 for k, v in json.loads(os.environ.get("APPLE_KEY") or "{}").items():
     if k in merged:
-        sys.exit("%s is in two containers: each name has one owner (lights-apple-key.tf)" % k)
+        sys.exit("%s is in two containers: each name has one owner (SITE/apple-key)" % k)
     merged[k] = v
 musickit = os.environ.get("MUSICKIT", "")
 if musickit:

@@ -172,8 +172,8 @@ Family's identity instance, a second one that people are found by (the instance 
 never the address), the federation provider and the one role allowed to use the keys, and two service control
 policies (the account guards) that keep the key, the role and the alarm safe from the account's own administrators
 (the administering role, which this repository applies with, is trusted fully).
-Production adds a replica in the recovery Region and an alarm in both Regions. Staging is on; production is
-a second call of the same module, added after A1 (the file's header shows it).
+Production adds a replica in the recovery Region and an alarm in both Regions, by email on a topic of its own.
+Staging is on; production is wired and off until its issuer is set.
 
 An environment is off until `local.family_key_broker_federation` first names its federation issuer. After that it
 cannot be switched off by Terraform: the keys, the role and the guards refuse deletion. Before switching one on:
@@ -181,11 +181,20 @@ cannot be switched off by Terraform: the keys, the role and the guards refuse de
 1. The owner confirms the identity instance's hostname.
 2. K1 serves the issuer's OIDC discovery document and public signing keys where AWS can retrieve them: not behind a
    Cloudflare Access sign-in, and not challenged by Cloudflare's browser or bot checks.
-3. For production:
-   - A1 is applied, and its recovery Region allows `local.family_key_broker_recovery_actions`;
-   - A6's topic exists (an encrypted one needs a key that lets CloudWatch and the module's publish role use it; never
-     `alias/aws/sns`), and its policy carries the module's `alarm_topic_statement`;
-   - the production call is added;
+3. For production, which is wired and off:
+   - A1 is applied, and steps 1 and 3 of "Family production: switching it on, in order";
+   - set `local.family_key_broker_federation.prod` to production's own issuer and subject;
+   - `scripts/family-announce.sh` first, and again before the second apply if two hours have passed, or each change is
+     reported as unannounced;
+   - apply first `-target=module.family_prod_account.aws_organizations_policy_attachment.recovery` and
+     `-target=module.family_prod_account.aws_organizations_policy_attachment.recovery_ledger`, and wait until they hold:
+     as production's administering role (not the jumpbox's own), `aws dynamodb describe-table --region us-west-2
+     --table-name family-prod-key-locks` must answer `ResourceNotFoundException` several times in a row. A table made
+     too early is kept as tainted, which `prevent_destroy` refuses in every later plan; check it and `terraform
+     untaint` it, as in "Family key locks";
+   - apply the rest. **Do not click the link in the key alarm's confirmation email**: confirm with its token, as the
+     administering role, `aws sns confirm-subscription --topic-arn <arn> --token <token>
+     --authenticate-on-unsubscribe true`, or the link in any later message can end the subscription;
    - the question of the database's recovery-point key on dolphin-labs#3585 is answered.
 
 Switch staging on first, and production in a later change. Run `terraform plan` from a fresh worktree and check that
@@ -1049,18 +1058,19 @@ unhealthy, as long as the service still wants one task. `promote_previous` never
 ### Family public pages
 
 The Family URLs for App Store Connect are [privacy](https://family.dolphin-labs.dev/privacy/)
-and [support](https://family.dolphin-labs.dev/support/). The dedicated
-`family-public-pages` Worker serves these documents with their styles inline.
+and [support](https://family.dolphin-labs.dev/support/). The [about page](https://family.dolphin-labs.dev/about/)
+says what Family is and who sends its mail. The dedicated `family-public-pages` Worker serves these documents with
+their styles inline.
 Family's staging Worker and its API keep their existing Access policy.
 
 To update the published text, run `pnpm run export:public` in the Family web
-package in `dolphin-labs-hq/dolphin-labs` and review its two
+package in `dolphin-labs-hq/dolphin-labs` and review its three
 `apps/family/web/legal-release/*.html` files there. Update the source commit and
-both SHA-256 digests in `family-stage-public.tf`. Terraform verifies each private
-file before publishing. The Worker serves both documents from its own deployment.
+the three SHA-256 digests in `family-stage-public.tf`. Terraform verifies each private
+file before publishing. The Worker serves the documents from its own deployment.
 For the first release, target `cloudflare_workers_custom_domain.family_stage_public`
-first and verify both documents with the staging Access service token. Apply the
-public path application after the authenticated responses match the two digests.
+first and verify the documents with the staging Access service token. Apply the
+public path application after the authenticated responses match the digests.
 
 ### Family's practice trial
 
@@ -1108,7 +1118,7 @@ existing configuration.
 Until they are opened, both production hostnames follow the preview wildcard, behind its sign-in.
 
 **Opening them is the public launch, the owner's alone** (W7, with every line of dolphin-labs-hq/dolphin-labs#8192).
-`family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
+`family-production-public.tf` is on (`local.family_production_public_enabled`). Switched on, the plan adds six
 things and changes nothing: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
 hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
 their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it:
@@ -2241,8 +2251,12 @@ two runs: without the `production` block, which makes only the secrets' containe
 
 - **It takes** the settings of steps 3 and 8 from `/infra/family-prod` (of step 8 the names of both secrets, `tunnel_secret_name` and `sync_tunnel_secret_name`), step 7's key (`terraform output family_prod_database_key`), and the digests of the images that staging proved.
   `family-prod.tfvars.example` lists them all.
-- **Only the owner:** the yes, the Sign in with Apple key (W3), the token key and its offline copy (W4), and the most that the database's
-  storage may grow to.
+- **Between the two runs,** announced, on the primary jumpbox: `node scripts/family-prod-keys.mjs note` and `node scripts/family-prod-keys.mjs token`.
+  Each makes one of the two keys that the API signs with, once, in the container that the first run made, and shows neither. The first
+  prints a public half, which goes to production's key service as `FAMILY_NOTE_KEYS`.
+- **Only the owner:** the yes, and the most that the database's storage may grow to. No key of his is needed for the first start: people sign in at
+  the key service, so Sign in with Apple's key (W3) isn't, and the script makes the token key (W4). A copy of it for him can come later; if
+  it's lost, nobody's data is.
 - **It works when** the follow-up plan is empty, the service wants no task, and the database is in two zones with step 7's key.
 - **Its alarms** come with dolphin-labs-hq/dolphin-labs#8877 and send to step 1's topic.
 - **Cost:** about $71.60, though nothing runs: nearly all of it is the database.
@@ -2268,6 +2282,7 @@ us-west-2. With them come the role that uses them and the two tables with the lo
 - **The change** is #1539, after #1500 and #1514. It is off until `local.family_key_broker_federation.prod` names the issuer.
 - **First:** production's identity service (dolphin-labs `services/identity`, which has only staging today) serves its federation issuer's
   two public documents at its own address. AWS reads them when the role is made.
+- **With it comes** the role that the service mails with (`family-identity-prod.tf`), once step 3 is on.
 - **Two applies,** as "Family key broker (A7)" has it in #1539. First only the account's rules for us-west-2. Then, once
   `aws dynamodb describe-table` there answers `ResourceNotFoundException` several times in a row and not `AccessDeniedException`, the rest.
   In one apply, a table could be made too early and be saved as broken, and every later plan would fail. ("Family key locks" says how
@@ -2499,8 +2514,8 @@ sent to an agent or written in a message.
 | 1, 2 | say that the test message arrived, by mail and on Telegram | 1 minute each |
 | 4 | read and approve the request to Amazon, and name the contact address | 10 minutes |
 | 4 | answer Amazon, if it asks | 10 minutes, within days |
-| 9 | make the Sign in with Apple key in Apple's developer account, and put it into production's secret on a jumpbox (PRODUCTION.md, section 5) | 15 minutes |
-| 9 | make the key that signs people's sessions, put it into production's secret on a jumpbox, and keep a copy in the password manager | 15 minutes |
+| later | make the Sign in with Apple key in Apple's developer account, for the key service, before anybody may sign in with Apple there | 15 minutes |
+| later | keep a copy of the token key in the password manager, if he still wants one. The script of step 9 makes the key | 5 minutes |
 | 9 | say how large the database's storage may grow at most | 2 minutes |
 | 11 | confirm the address of production's identity service | 1 minute |
 | before 14 | start the restore drill and sign its result (W6) | 30 minutes, with 8 days between its two halves |
@@ -2511,7 +2526,7 @@ sent to an agent or written in a message.
 ## Family production's key service
 
 `family-prod-identity.tf` prepares the first production step of Family's identity service, the Worker `family-identity`
-(dolphin-labs-hq/dolphin-labs#8192). Both of its switches are off, and with them off a plan shows no change. dolphin-labs
+(dolphin-labs-hq/dolphin-labs#8192). Its switches are off and its list of paths is empty, and like that a plan shows no change. dolphin-labs
 releases the Worker's code. **The owner says yes to each step before it is applied.** "The same for every step", under "Family
 production: switching it on, in order", holds here too.
 
@@ -2581,6 +2596,21 @@ switch off by itself makes the plan fail.
   everything it holds, and the spare key.
 - **From stage `keys` on the Worker is never deleted.** Its storage is the directory of every account, household and wrapped
   key. To stop the service, a release shuts it.
+
+**Who calls it from production.** `family_prod_identity_callers_enabled`, after step 4, makes a service token for Family's
+production API server (`family-prod-server-directory`) and one for its website (`family-prod-website-directory`), both admitted to
+the whole host, and keeps the halves of each as `FAMILY_DIRECTORY_ACCESS_ID` and `FAMILY_DIRECTORY_ACCESS_SECRET` in a secret here
+that only administration reads: `family-prod/directory-access` and `workers-prod/family-web/terraform`. Then, on the primary
+jumpbox, in the applied checkout: `scripts/family-prod-directory-access.sh server` puts the server's into
+`constellation/prod/family-directory-access` in Family's production account, which Family's stack makes (if it isn't there, the
+script says so and stores nothing), and `scripts/family-prod-directory-access.sh website` gives the website's to the Worker
+`family-web`, which has to be up. The change watch reports that second load, since it isn't a release. Both tokens last a year,
+and every plan warns in the last 60 days.
+
+**The phone app's addresses.** `family_prod_identity_app_paths` is empty. Each path named there, as `v1/app/example-name`, gets
+an Access application of its own with no sign-in. Access also matches whatever is under a path, so name only an address with
+nothing beneath it. A path that isn't one part under `v1/app/`, or that isn't on `family_prod_identity_agreed_paths` (what the owner has
+said yes to for production, empty now), stops the plan. A caller's token passes Cloudflare's sign-in and nothing more.
 
 ## Family production backup and recovery
 
@@ -3075,7 +3105,7 @@ benchmark. There is no credential copy or per-run jumpbox apply.
 
 Only one worker fits its fixed network interface. Bootstrap checks `/dev/kvm`
 and prepares disposable instance storage under `/mnt/nvme`. The worker bids up
-to $1.50/hour for Spot. If capacity is unavailable at that price, `up` fails
+to $2.50/hour for Spot. If capacity is unavailable at that price, `up` fails
 without starting an on-demand instance. Use `scripts/benchmark-worker.sh ssh
 'command'` to prepare and run from the worker. Copy results out before
 `scripts/benchmark-worker.sh down <instance-id>`; the worker's disk and temporary
@@ -3671,6 +3701,19 @@ owner's only: fcvm-arm `ubuntu` (`air-ssh-access-fcvm`) and the owner's containe
 to every member's by the owner's one pattern). Bring-up is Colin's steps 1 to 7 with `air` for `colin-mac` and the port
 from `ports claim air`; step 7 installs `scripts/mac/air-AGENTS.md`, the owner's laptop instructions (builds go to the
 mini; no scratch drive and no attached phone, unlike `mac`).
+
+### SSH to the leased MacRun Macs: `ssh macrun-06`, `ssh macrun-17`
+
+The two rented CI Macs (`macrun-unit-06`, `macrun-unit-17`; `GITHUB-RUNNERS.md`), built like the Air's above (owner,
+2026-12-26): Cloudflare Access in front of each one's Remote Login at `macrun-NN-ssh.cc-games.dev` (`macrun-ssh.tf`), a
+connector LaunchAgent on the Mac, and the `mac-ssh-client.tf` installer with alias `macrun-NN` (user `runner`). Clients,
+each with its own token, are the owner's only: fcvm-arm `ubuntu` and the owner's container.
+
+Bring-up, per Mac: read its host key on the Mac (`/etc/ssh/ssh_host_ed25519_key.pub`) into `local.mac_ssh_macs`, apply
+from a jumpbox, then run `scripts/mac-ssh-connector-setup.sh macrun-NN --lan <tailscale-ssh-alias-or-dest>` from either
+a Mac on the owner's tailnet (with an admin AWS session) or a jumpbox using a `ProxyJump` SSH alias in `~/.ssh/config`
+(the jumpbox itself does not run Tailscale). They are CI runners first: look, and clean up what a finished job left, but
+nothing heavy while a job runs.
 
 ### SSH to Colin's PC, and its screen: `ssh colin-pc`, Windows-MCP
 
@@ -5515,6 +5558,12 @@ switch-over in a fixed order so the loops never run in both places:
    id of the account whose drives it reads, as JSON `DRIVES_DB_URL`, `DRIVES_DB_TOKEN`, `DRIVES_OWNER_ID`, from stdin.
    The box's role can put it and cannot read it back. Invoke `{"mode": "signals"}` once by hand and read
    `journal/signals/` (counts only), then set `dolphin_maps_signals_enabled = true` and apply.
+5. **The trivia pass** (`dolphin-maps-loop-trivia`, daily 03:30, `dolphin-maps-trivia.tf`), on its own switch: after the
+   apply, on a jumpbox add `TRIVIA_QUEUE_TOKEN` to `dolphin-maps/trivia`: production's value from
+   `workers-prod/dolphin-maps`, merged into the JSON Terraform seeded (keep the four `R2_` keys), from stdin or a 0600
+   file, never on a command line. Add `dolphin-maps-loop-trivia` to `LOOP_LAMBDA_FUNCTIONS`, run `deploy-loop.yml`,
+   invoke `{"mode": "trivia"}` once by hand and read `journal/trivia/`, then set `dolphin_maps_trivia_enabled = true`
+   and apply.
 
 Every setup script also gives an account that has no user-level agent instructions a
 starting file (`user-agents.tf`): `~/.codex/AGENTS.md`, which Codex reads, with

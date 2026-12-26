@@ -18,6 +18,10 @@
 #                nextjs-ct, ejc3       mini-ssh-access-nextjs-ejc3              nextjs-ct-user-data.tf
 #   ci-mac       fcvm-arm, ubuntu      mac-vm-ci-ssh-access-fcvm                dev-user-data.tf (fcvm_mac_ssh_clients)
 #                nextjs-ct, ejc3       mac-vm-ci-ssh-access-nextjs-ejc3         nextjs-ct-user-data.tf
+#   macrun-06    fcvm-arm, ubuntu      macrun-06-ssh-access-fcvm                dev-user-data.tf / ohio-dev.tf (fcvm_mac_ssh_clients)
+#                nextjs-ct, ejc3       macrun-06-ssh-access-nextjs-ejc3         nextjs-ct-user-data.tf
+#   macrun-17    fcvm-arm, ubuntu      macrun-17-ssh-access-fcvm                dev-user-data.tf / ohio-dev.tf (fcvm_mac_ssh_clients)
+#                nextjs-ct, ejc3       macrun-17-ssh-access-nextjs-ejc3         nextjs-ct-user-data.tf
 #   skevh-mac    nextjs-ct, skevh      mac-vm-skevh-ssh-access-nextjs-skevh     nextjs-ct-user-data.tf
 # (mini is the Mac mini host, mini-ssh.tf; ci-mac and skevh-mac are the Tart VMs on it, mac-vms.tf.)
 #
@@ -85,6 +89,21 @@ locals {
       user           = "ejcampbell"
       host_key_alias = "air"
       host_key       = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH6WPhY+fY3rXS9ax+hrdB6VUDEOzjEhG4GYT15FCtS2"
+      make_key       = true
+    }
+    # The leased MacRun Macs (macrun-ssh.tf), CI runners: each host key read on that Mac by a CI job, 2026-12-26; "" leaves it out of every client.
+    macrun-06 = {
+      hostname       = "macrun-06-ssh.cc-games.dev"
+      user           = "runner"
+      host_key_alias = "macrun-06"
+      host_key       = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIJXumEXQ5joLZ+FOqqaEHIELmaJNLTbUacZZ06RU3Sm"
+      make_key       = true
+    }
+    macrun-17 = {
+      hostname       = "macrun-17-ssh.cc-games.dev"
+      user           = "runner"
+      host_key_alias = "macrun-17"
+      host_key       = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFPAeHujin49lGH16TTtZTlgSS31RNVrP1bUPy2WE9gv"
       make_key       = true
     }
     # Colin's Windows PC: OpenSSH Server's host key (C:\ProgramData\ssh\ssh_host_ed25519_key.pub, read on the PC).
@@ -302,38 +321,36 @@ else
 fi
 PCBOOT
 
-  # fcvm-arm's ubuntu: `ssh mac`, `ssh colton-mac`, `ssh colin-pc`, `ssh colin-mac` and `ssh air` (once pinned), `ssh mini` and `ssh ci-mac`, each with fcvm-arm's own service token, and the pcboot
-  # account above. The arm setup script runs it at boot (dev-user-data.tf) and the association below runs it on the running
-  # box, daily.
+  # fcvm-arm's ubuntu: `ssh mac`, `ssh colton-mac`, `ssh colin-pc`, `ssh colin-mac`, `ssh air`, `ssh macrun-06`,
+  # `ssh macrun-17`, `ssh mini` and `ssh ci-mac`, each with fcvm-arm's own service token, and the pcboot account above.
+  # Defined once as a shell function so the rendered SSM association parameter stays well under AWS SSM's 64 KB limit
+  # (9 inlined copies of mac_ssh_client_setup would exceed 65,536 bytes). The arm setup script runs it at boot
+  # (dev-user-data.tf) and the association runs it on the running box daily (ohio-dev.tf / below).
   fcvm_mac_ssh_clients = <<-FCVMMACS
 ${local.pc_bootstrap_account}
 MAC_USER=ubuntu
 ${local.mac_cloudflared_install}
-MAC_ALIAS=mac
-MAC_SECRET=macbook-ssh-access
+install_mac_ssh_client() {
+MAC_ALIAS="$1"
+MAC_SECRET="$2"
 ${local.mac_ssh_client_setup}
-MAC_ALIAS=colton-mac
-MAC_SECRET=colton-mac-ssh-access-fcvm
-${local.mac_ssh_client_setup}
-MAC_ALIAS=colin-pc
-MAC_SECRET=colin-pc-ssh-access-fcvm
-${local.mac_ssh_client_setup}
+}
+install_mac_ssh_client mac macbook-ssh-access
+install_mac_ssh_client colton-mac colton-mac-ssh-access-fcvm
+install_mac_ssh_client colin-pc colin-pc-ssh-access-fcvm
 %{if contains(local.mac_ssh_pinned, "colin-mac")~}
-MAC_ALIAS=colin-mac
-MAC_SECRET=colin-mac-ssh-access-fcvm
-${local.mac_ssh_client_setup}
+install_mac_ssh_client colin-mac colin-mac-ssh-access-fcvm
 %{endif~}
 %{if contains(local.mac_ssh_pinned, "air")~}
-MAC_ALIAS=air
-MAC_SECRET=air-ssh-access-fcvm
-${local.mac_ssh_client_setup}
+install_mac_ssh_client air air-ssh-access-fcvm
 %{endif~}
-MAC_ALIAS=mini
-MAC_SECRET=mini-ssh-access-fcvm
-${local.mac_ssh_client_setup}
-MAC_ALIAS=ci-mac
-MAC_SECRET=mac-vm-ci-ssh-access-fcvm
-${local.mac_ssh_client_setup}
+%{for n in keys(local.macrun_ssh_units)~}
+%{if contains(local.mac_ssh_pinned, "macrun-${n}")~}
+install_mac_ssh_client macrun-${n} macrun-${n}-ssh-access-fcvm
+%{endif~}
+%{endfor~}
+install_mac_ssh_client mini mini-ssh-access-fcvm
+install_mac_ssh_client ci-mac mac-vm-ci-ssh-access-fcvm
 FCVMMACS
 }
 
