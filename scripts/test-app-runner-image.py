@@ -707,6 +707,64 @@ class NodeWebImageScriptTests(unittest.TestCase):
         self.assertFalse((tmp / "opt" / "swift-6.3.3").exists())
         self.assertFalse((tmp / "path").exists(), "nothing put on a job's PATH")
 
+    def agent_fixture(self, corrupt=False):
+        tmp = self.fixture()
+        top = tmp / "agent-src" / "dolphin-ci-agent-0.1.0-x86_64-unknown-linux-musl"
+        (top / "bin").mkdir(parents=True)
+        (top / "hooks").mkdir()
+        agent = top / "bin" / "dolphin-ci-agent"
+        agent.write_text('#!/bin/sh\necho "dolphin-ci-agent: usage: dolphin-ci-agent sample ..." >&2\nexit 1\n')
+        agent.chmod(0o755)
+        for hook in ("job-started.sh", "job-completed.sh", "lib.sh"):
+            (top / "hooks" / hook).write_text("exit 0\n")
+        archive = tmp / "served" / "agent.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            tf.add(top, arcname=top.name)
+        digest = "0" * 64 if corrupt else hashlib.sha256(archive.read_bytes()).hexdigest()
+        return tmp, digest
+
+    def run_agent(self, tmp, digest):
+        return self.run_steps(tmp, "install_dolphin_ci_agent", DOLPHIN_CI_AGENT_URL="https://mirror.example/agent.tar.gz",
+                              DOLPHIN_CI_AGENT_SHA256=digest, DOLPHIN_CI_AGENT_DIR=str(tmp / "opt-agent"),
+                              RUNNER_ENV_FILE=str(tmp / "etc" / "env"))
+
+    def test_the_profiler_lands_in_opt_with_its_hooks_named_for_the_runner(self):
+        tmp, digest = self.agent_fixture()
+        out = self.run_agent(tmp, digest)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue((tmp / "opt-agent" / "bin" / "dolphin-ci-agent").is_file(), "the top directory stripped")
+        self.assertEqual((tmp / "etc" / "env").read_text(),
+                         f"ACTIONS_RUNNER_HOOK_JOB_STARTED={tmp}/opt-agent/hooks/job-started.sh\n"
+                         f"ACTIONS_RUNNER_HOOK_JOB_COMPLETED={tmp}/opt-agent/hooks/job-completed.sh\n")
+
+    def test_a_profiler_that_does_not_match_its_pinned_sha256_fails_the_build(self):
+        tmp, digest = self.agent_fixture(corrupt=True)
+        out = self.run_agent(tmp, digest)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("did NOT match", out.stderr)
+        self.assertFalse((tmp / "opt-agent").exists())
+        self.assertFalse((tmp / "etc" / "env").exists(), "no hooks named for the runner")
+
+    def test_a_profiler_that_does_not_run_here_fails_the_build(self):
+        tmp, _ = self.agent_fixture()
+        # Rebuild the archive with a binary that is not the agent (a wrong architecture runs nothing useful).
+        top = tmp / "agent-src" / "dolphin-ci-agent-0.1.0-x86_64-unknown-linux-musl"
+        (top / "bin" / "dolphin-ci-agent").write_text("#!/bin/sh\nexit 126\n")
+        archive = tmp / "served" / "agent.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            tf.add(top, arcname=top.name)
+        out = self.run_agent(tmp, hashlib.sha256(archive.read_bytes()).hexdigest())
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("dolphin-ci-agent does not run on this machine", out.stderr)
+        self.assertFalse((tmp / "etc" / "env").exists())
+
+    def test_profiler_pins_need_each_other(self):
+        tmp = self.fixture()
+        for pins in ({"DOLPHIN_CI_AGENT_URL": "https://mirror.example/a.tar.gz"}, {"DOLPHIN_CI_AGENT_SHA256": "0" * 64}):
+            out = self.run_steps(tmp, "main", NODE_MAJOR="22", **pins)
+            self.assertNotEqual(out.returncode, 0, pins)
+            self.assertIn("set with DOLPHIN_CI_AGENT_", out.stderr)
+
     def test_swift_pins_need_each_other(self):
         tmp = self.fixture()
         for pins in ({"SWIFT_VERSION": "6.3.3"}, {"SWIFT_SHA256": "0" * 64}):
@@ -719,7 +777,7 @@ class NodeWebImageScriptTests(unittest.TestCase):
         text = NODE_WEB_SCRIPT.read_text()
         known = {"NODE_MAJOR", "PYTHON_VERSIONS", "PLAYWRIGHT_VERSION", "PLAYWRIGHT_BROWSERS", "APT_PACKAGES",
                  "RUST_TOOLCHAIN", "RUST_COMPONENTS", "RUST_TARGETS", "WASM_BINDGEN_VERSION", "SWIFT_VERSION",
-                 "SWIFT_SHA256"}
+                 "SWIFT_SHA256", "DOLPHIN_CI_AGENT_URL", "DOLPHIN_CI_AGENT_SHA256"}
         for pin in known:
             self.assertIn("${" + pin, text, "the script reads every pin an image may set")
         entries = re.findall(r'^    "([a-z0-9-]+)" = \{\n      repo\s+= "([^"]+)"\n      script = "node-web-runner\.sh"\n'
@@ -737,6 +795,12 @@ class NodeWebImageScriptTests(unittest.TestCase):
             self.assertEqual("SWIFT_VERSION" in pins, "SWIFT_SHA256" in pins, name)
             if "SWIFT_SHA256" in pins:
                 self.assertRegex(pins["SWIFT_SHA256"], r"^[0-9a-f]{64}$", name)
+            self.assertEqual("DOLPHIN_CI_AGENT_URL" in pins, "DOLPHIN_CI_AGENT_SHA256" in pins, name)
+            if "DOLPHIN_CI_AGENT_URL" in pins:
+                self.assertRegex(pins["DOLPHIN_CI_AGENT_SHA256"], r"^[0-9a-f]{64}$", name)
+                # Under the one prefix the builder may read, at a key that names its commit, version and target.
+                self.assertRegex(pins["DOLPHIN_CI_AGENT_URL"], r"^s3://ejc3-github-app-runner-artifacts/dolphin-ci-agent/"
+                                 r"[0-9a-f]{40}/dolphin-ci-agent-[0-9.]+-x86_64-unknown-linux-musl\.tar\.gz$", name)
             self.assertIn(repo, repos, f"{name} is for an app runner repo")
             for value in pins.values():
                 self.assertRegex(value, r"^[A-Za-z0-9][A-Za-z0-9._:/@+,-]{0,199}$", "image_builder.py's VERSION_VALUE")
@@ -1002,11 +1066,27 @@ class TerraformTests(unittest.TestCase):
     def test_the_builder_host_can_only_report_complete(self):
         policy = self.block("aws_iam_role_policy", "runner_app_image_builder")
         allows = re.findall(r'Effect\s*=\s*"Allow"\s*\n\s*Action\s*=\s*("[^"]*"|\[[^\]]*\])', policy)
-        self.assertEqual(allows, ['"ec2:CreateTags"'])
+        self.assertEqual(allows, ['"ec2:CreateTags"', '"s3:GetObject"'])
         self.assertIn('"aws:RequestTag/BuildStatus" = "complete"', policy)
         self.assertIn('"aws:TagKeys" = ["BuildStatus"]', policy)
         self.assertRegex(policy, r'"ec2:ResourceTag/Name"\s+= local.runner_app_image_builder')
         self.assertNotRegex(IMAGE_TF, r'aws_iam_role_policy_attachment"\s+"runner_app_image_builder', "no managed policies")
+
+    def test_the_builder_reads_only_the_pinned_artifacts_prefix(self):
+        policy = self.block("aws_iam_role_policy", "runner_app_image_builder")
+        prefix = '"${aws_s3_bucket.runner_app_artifacts[0].arn}/${local.runner_app_artifact_prefix}/*"'
+        self.assertIn("Resource = " + prefix, self.statement(policy, "ReadPinnedArtifacts"))
+        never = self.statement(policy, "NeverReadOtherObjects")
+        self.assertIn('Effect      = "Deny"', never)
+        self.assertIn('Action      = "s3:GetObject*"', never)
+        self.assertIn("NotResource = " + prefix, never)
+        creds = self.statement(policy, "NeverDelegateOrReadReusableCredentials")
+        for action in ('"iam:*"', '"secretsmanager:GetSecretValue"', '"ssm:GetParameter*"'):
+            self.assertIn(action, creds)
+        self.assertIn('runner_app_artifact_prefix         = "dolphin-ci-agent"', IMAGE_TF)
+        bucket = IMAGE_TF[IMAGE_TF.index('resource "aws_s3_bucket_public_access_block" "runner_app_artifacts"'):]
+        for flag in ("block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets"):
+            self.assertRegex(bucket.split("\n}", 1)[0], flag + r"\s+= true")
 
     def test_the_function_builds_only_from_canonical_and_retires_only_its_own_images(self):
         policy = self.block("aws_iam_role_policy", "runner_app_image_lambda")

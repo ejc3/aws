@@ -43,6 +43,7 @@ locals {
   runner_app_image_arm64_types       = ["c7g.2xlarge", "m7g.2xlarge", "c6g.2xlarge"]
   runner_app_image_builder_types     = concat(local.runner_app_image_amd64_types, local.runner_app_image_arm64_types)
   runner_app_image_builder_volume_gb = 30
+  runner_app_artifact_prefix         = "dolphin-ci-agent"
 
   # One entry per image. `script` is under runner-app/images/; `versions` are exported to it as environment variables.
   runner_app_images = {
@@ -93,6 +94,12 @@ locals {
         RUST_COMPONENTS     = "rustfmt,clippy,llvm-tools"
         RUST_TARGETS        = "wasm32-unknown-unknown,aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin,x86_64-apple-darwin"
         APT_PACKAGES        = "postgresql-16"
+        # dolphin-labs' job profiler and its two job hooks (its dolphin-ci/agent; dolphin-labs#9830, first asked for in
+        # dolphin-labs#6196): exact per-job CPU and memory from the runner's cgroup, and a 1-second series.
+        # The tarball dolphin-ci/agent/package.sh builds (reproducibly) at the commit in its key, which its COMMIT
+        # file repeats, under runner_app_artifacts' agent prefix; a new build is a new key and a new hash.
+        DOLPHIN_CI_AGENT_URL    = "s3://ejc3-github-app-runner-artifacts/dolphin-ci-agent/4b4095e2586e0d378d5b132b52d5df9ec68ded50/dolphin-ci-agent-0.1.0-x86_64-unknown-linux-musl.tar.gz"
+        DOLPHIN_CI_AGENT_SHA256 = "2e6d2c0bb56c285e02ba57351e001ce3cc8613e57f11192b5b8c906a74290f90"
       }
     }
     "dolphin-films-runner" = {
@@ -214,16 +221,63 @@ resource "aws_iam_role_policy" "runner_app_image_builder" {
         }
       },
       {
+        # The one read: the pinned build artifacts under runner_app_artifacts' agent prefix (the image script checks
+        # each against its pinned sha256). Nothing there is a credential.
+        Sid      = "ReadPinnedArtifacts"
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "${aws_s3_bucket.runner_app_artifacts[0].arn}/${local.runner_app_artifact_prefix}/*"
+      },
+      {
         Sid    = "NeverDelegateOrReadReusableCredentials"
         Effect = "Deny"
         Action = [
           "iam:*", "sts:AssumeRole*", "sts:GetFederationToken", "sts:GetSessionToken",
-          "secretsmanager:GetSecretValue", "ssm:GetParameter*", "s3:GetObject*",
+          "secretsmanager:GetSecretValue", "ssm:GetParameter*",
         ]
         Resource = "*"
       },
+      {
+        Sid         = "NeverReadOtherObjects"
+        Effect      = "Deny"
+        Action      = "s3:GetObject*"
+        NotResource = "${aws_s3_bucket.runner_app_artifacts[0].arn}/${local.runner_app_artifact_prefix}/*"
+      },
     ]
   })
+}
+
+# Pinned build artifacts an image installs that no public mirror serves: today dolphin-labs' job profiler, which
+# dolphin-labs builds (dolphin-ci/agent/package.sh, reproducible, so a rebuild from the same commit gives the
+# pinned sha256) and the jumpbox uploads under dolphin-ci-agent/. Private; the builder reads only that prefix.
+resource "aws_s3_bucket" "runner_app_artifacts" {
+  count  = var.enable_github_runner ? 1 : 0
+  bucket = "ejc3-github-app-runner-artifacts"
+  tags   = { Purpose = local.runner_app_image_purpose }
+}
+
+resource "aws_s3_bucket_public_access_block" "runner_app_artifacts" {
+  count                   = var.enable_github_runner ? 1 : 0
+  bucket                  = aws_s3_bucket.runner_app_artifacts[0].id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "runner_app_artifacts" {
+  count  = var.enable_github_runner ? 1 : 0
+  bucket = aws_s3_bucket.runner_app_artifacts[0].id
+  rule {
+    apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
+  }
+}
+
+# A pinned object is never replaced in place: a new build is a new key, and versioning keeps any overwrite visible.
+resource "aws_s3_bucket_versioning" "runner_app_artifacts" {
+  count  = var.enable_github_runner ? 1 : 0
+  bucket = aws_s3_bucket.runner_app_artifacts[0].id
+  versioning_configuration { status = "Enabled" }
 }
 
 # ============================================ the pipeline's function
