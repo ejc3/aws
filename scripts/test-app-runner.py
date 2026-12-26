@@ -2109,7 +2109,7 @@ class Issue991Tests(unittest.TestCase):
     def test_the_stall_alarms_also_reach_the_dolphin_github_router(self):
         # #1261: they reached only cost-alerts email; dolphin-aws's router opens one issue per alarm from dolphin-alerts.
         for name in ("app_runner_reconcile_silent", "app_runner_spot_quota", "app_runner_spot_usage",
-                     "app_runner_backstop_waiting", "app_runner_tick_silent", "mac_runner_down"):
+                     "app_runner_waiting_with_room", "app_runner_hosts_without_job", "app_runner_tick_silent", "mac_runner_down"):
             block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
             self.assertIn("alarm_actions       = local.runner_stall_actions", block, name)
             self.assertIn("ok_actions          = local.runner_stall_actions", block, name)
@@ -2122,6 +2122,15 @@ class Issue991Tests(unittest.TestCase):
         alarms = re.findall(r'resource "aws_cloudwatch_metric_alarm" "(\w+)" \{(.*?)\n\}', APP_TF + FRONT_TF, re.S)
         for name in [name for name, block in alarms if "local.runner_stall_actions" in block]:
             self.assertIn(f"aws_cloudwatch_metric_alarm.{name}", listed)
+        # Those that only say why jobs wait ring nowhere, the owner's email included (dolphin-labs#10001): a topic without
+        # a subscription, by the name that dolphin-labs' checks know as "needs no answer".
+        self.assertIn('resource "aws_sns_topic" "alarms_daily" {\n  name = "dolphin-alarms-daily"', APP_TF)
+        self.assertFalse([p.name for p in ROOT.glob("*.tf") if re.search(r"topic_arn\s*=\s*aws_sns_topic\.alarms_daily", p.read_text())])
+        for name in ("app_runner_decision_lock", "app_runner_lq_starved", "app_runner_backstop_waiting"):
+            block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
+            self.assertEqual(len(re.findall(r"_actions\s+= .*\[aws_sns_topic\.alarms_daily\.arn\]", block)), 2, name)
+            self.assertNotIn("runner_stall_actions", block, name)
+            self.assertNotIn(f"aws_cloudwatch_metric_alarm.{name}", listed)
         errors = APP_TF.split('resource "aws_cloudwatch_metric_alarm" "runner_app_errors"')[1].split("\n}\n")[0]
         self.assertNotIn("runner_stall_actions", errors, "the errors alarm stays on email")
         self.assertIn("runner_stall_actions = [aws_sns_topic.cost_alerts.arn, data.aws_sns_topic.dolphin_alerts.arn]", APP_TF)
@@ -2223,7 +2232,7 @@ class Issue991Tests(unittest.TestCase):
         for line in ('for_each            = var.enable_github_runner ? toset([for c in values(local.runner_app_config) : c.label]) : toset([])',
                      'namespace           = "GitHubAppRunner"', 'metric_name         = "OldestQueuedSeconds"',
                      "dimensions          = { Label = each.key }", 'statistic           = "Maximum"',
-                     "threshold           = 30 * 60", 'comparison_operator = "GreaterThanThreshold"',
+                     'threshold           = each.key == "dolphin" ? 60 * 60 : 30 * 60', 'comparison_operator = "GreaterThanThreshold"',
                      'treat_missing_data  = "notBreaching"'):
             self.assertIn(line, alarm)
         # The topic every other app runner alarm uses.
@@ -3879,6 +3888,80 @@ class SpotRerunTests(unittest.TestCase):
         record = app.fake_dynamo.reruns[(IMAGINE, "501")]
         self.assertEqual(int(record["ttl"]["N"]), int(NOW.timestamp()) + 7 * 86400)
         self.assertEqual(record["instance"]["S"], HOST)
+
+
+class WaitingAlarmsReplayTests(unittest.TestCase):
+    """dolphin-labs#10001: the two alarms that ring about waiting jobs, on the Dolphin pool's own numbers of 2026-12-19 to
+    12-24 (GitHubAppRunner in CloudWatch, five-minute periods: OldestQueuedSeconds, and LaunchRefusals with
+    Reason=pool-hosts). WaitingWithRoomSeconds exists since 12-22 22:40Z. Before that the replay takes the oldest job's wait,
+    but no longer than since the end of the last period in which the pool refused a launch for its cap."""
+
+    # stretch: (the issues of it, the first period, OldestQueuedSeconds, pool-hosts refusals or the measured WaitingWithRoomSeconds)
+    LOST_EVENTS = ([208, 0, 803, 0, 285, 255, 132, 0, 340, 310, 667, 725, 865, 863, 1003, 1114, 1487, 128, 0],
+                   [5, 0, 0, 0, 0, 0, 0, 0, 3, 4, 3, 0, 7, 1, 0, 0, 0, 0, 0])
+    LOCK = ([9, 37, 0, 0, 0, 442, 567, 0, 0, 19, 141, 505, 0, 244, 0, 530, 0, 34, 0, 261, 65, 464, 698, 957, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 8, 0, 4, 0, 0, 0, 0, 0, 14, 6, 3, 3, 0])
+    HOSTS_WITHOUT_JOBS = ([20, 318, 343, 356, 608, 938, 1183, 1292, 360, 283, 281, 398, 838, 1077, 1323, 143],
+                          [0, 0, 6, 11, 0, 0, 0, 0, 0, 0, 6, 14, 0, 0, 0, 0])
+    FULL_23 = ([712, 1070, 1227, 1347, 389, 724, 753, 993, 1214, 1682, 1920, 2159, 799, 637, 880, 878, 3, 236, 42],
+               [29, 27, 14, 28, 26, 25, 26, 27, 26, 26, 26, 18, 26, 27, 29, 30, 135, 29, 76])
+    FULL_24 = ([651, 889, 142, 129, 278, 638, 878, 1206, 1309, 1667, 1908, 2267, 1052, 611, 731, 839, 958, 1075, 1174, 810],
+               [27, 25, 60, 120, 26, 15, 28, 26, 28, 28, 27, 28, 29, 26, 19, 27, 26, 27, 26, 29])
+    BUDGET_SPENT = ([1477, 1827, 1723, 2082, 2323, 2647, 2887, 3245, 3365, 2706, 2944, 3304, 2674, 3014, 3251, 3615, 3733, 4013,
+                     4256, 4615, 4853, 5213, 5454, 5813, 6056, 6412, 6535, 7015, 7255, 7375, 6700, 7058, 7299, 7419, 5341, 5699,
+                     5941, 6060, 3931, 4291, 4530, 4770, 3944, 3266, 3388, 3095, 3337, 3696, 3935, 1686, 1121],
+                    [27, 27, 27, 37, 37, 28, 27, 38, 38, 59, 28, 28, 58, 88, 39, 28, 28, 28, 66, 27, 49, 28, 27, 28, 27, 38, 53,
+                     28, 38, 28, 38, 38, 60, 27, 29, 29, 28, 49, 28, 41, 28, 51, 66, 27, 57, 39, 49, 49, 29, 29, 28])
+
+    @staticmethod
+    def with_room(waits, refused):
+        found, since = [], 0   # seconds since the end of the last period with a refusal; none is known before the first
+        for wait, n in zip(waits, refused):
+            since = 0 if n else since + 300
+            found.append(min(wait, since))
+        return found
+
+    def rings(self, name, points):
+        """How often the alarm, as runner-app.tf has it for the Dolphin pool, goes from OK to ALARM over the points."""
+        block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
+        threshold = re.search(r"threshold\s+= (?:each\.key == \"dolphin\" \? )?(\d+) \* 60", block)
+        periods = int(re.search(r"evaluation_periods\s+= (\d+)", block).group(1))
+        for line in ("datapoints_to_alarm = 1", "period              = 300", 'statistic           = "Maximum"',
+                     'comparison_operator = "GreaterThanThreshold"'):
+            self.assertIn(line, block)
+        red = [any(p > int(threshold.group(1)) * 60 for p in points[max(0, i + 1 - periods):i + 1]) for i in range(len(points))]
+        return sum(now and not before for before, now in zip([False] + red, red))
+
+    def test_each_real_fault_of_the_launcher_rings_as_a_wait_with_room(self):
+        for issues, stretch in (("dolphin-labs#7173", self.LOST_EVENTS), ("dolphin-labs#7944, #7949", self.LOCK),
+                                ("dolphin-labs#8054, #7949", self.HOSTS_WITHOUT_JOBS)):
+            with self.subTest(issues):
+                self.assertGreaterEqual(self.rings("app_runner_waiting_with_room", self.with_room(*stretch)), 1)
+                # An hour's wait alone would have been too late for every one of them.
+                self.assertEqual(self.rings("app_runner_queued_too_long", stretch[0]), 0)
+
+    def test_machines_that_find_no_job_ring_and_the_records_few_do_not(self):
+        # HostsWithoutJob of dolphin-labs, fifteen-minute sums from 12-22 22:00Z to 12-24 20:00Z: how often each was seen.
+        block = APP_TF.split('resource "aws_cloudwatch_metric_alarm" "app_runner_hosts_without_job"')[1].split("\n}\n")[0]
+        threshold = int(re.search(r"threshold\s+= (\d+)", block).group(1))
+        for line in ("period              = 900", 'statistic           = "Sum"', "evaluation_periods  = 1",
+                     'comparison_operator = "GreaterThanOrEqualToThreshold"', 'metric_name         = "HostsWithoutJob"'):
+            self.assertIn(line, block)
+        self.assertGreater(threshold, 2 * max({0: 120, 1: 44, 2: 13, 3: 2}))
+        # The machines a spent budget left on 12-24 (dolphin-labs#9543), each ended within a period if it never registers.
+        self.assertLess(load_app()[0].BOOT_GRACE, timedelta(seconds=900))
+        self.assertLessEqual(threshold, 8)
+
+    def test_a_full_pool_rings_neither(self):
+        # dolphin-labs#8430, #8462, #8464 and #9541, #9543: 23 to 70 launches refused in every five minutes, and every one of the
+        # old alarms red. (#9541's fault was events GitHub could not deliver, which dolphin-ci-controller-hooks-failing told.)
+        for waits, room in (self.FULL_23, self.FULL_24):
+            self.assertEqual((self.rings("app_runner_waiting_with_room", room), self.rings("app_runner_queued_too_long", waits)), (0, 0))
+
+    def test_a_spent_budget_rings_once_a_job_has_waited_an_hour(self):
+        # dolphin-labs#9541, #9543 from 05:50Z on 12-24: no room by the budget's word, and jobs waited two hours.
+        waits, room = self.BUDGET_SPENT
+        self.assertEqual((self.rings("app_runner_waiting_with_room", room), self.rings("app_runner_queued_too_long", waits)), (0, 1))
 
 
 class WiringTests(unittest.TestCase):
