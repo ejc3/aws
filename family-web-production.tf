@@ -11,7 +11,7 @@
 # Back: the same switches, last first.
 
 locals {
-  family_web_production_trial = false
+  family_web_production_trial = true
   family_web_production_named = false
   # The owner's go, in a change of its own.
   family_web_production_open = false
