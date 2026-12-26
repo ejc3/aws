@@ -6,10 +6,10 @@ locals {
   family_stage_public_hostname = "family.dolphin-labs.dev"
   # Generated in the private Family app by its export:public command. The two
   # digests are checked before Terraform includes either document in the Worker.
-  family_stage_public_commit = "0000000000000000000000000000000000000000"
+  family_stage_public_commit = "7474f465cb7f7f1fa2e2cc3c68964461237f51e2"
   family_stage_public_digests = {
-    privacy = "0000000000000000000000000000000000000000000000000000000000000000"
-    support = "0000000000000000000000000000000000000000000000000000000000000000"
+    privacy = "d92fa98f8a253e394da0a58d3738df200ba30290f7deb6d14a52e52b4a7e8569"
+    support = "5657f516cc8433f4f71c48196f6036cc5fb51b2e119d1efa7b356c1e6f976a82"
   }
   family_stage_public_html = {
     for name, page in data.github_repository_file.family_public_page : "/${name}/" => page.content
