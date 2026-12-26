@@ -5,9 +5,9 @@
 #   macrun-06-ssh.cc-games.dev, macrun-17-ssh.cc-games.dev  -> macOS Remote Login (ssh://127.0.0.1:22) on that Mac
 #
 # Who gets in (owner, 2026-12-26: "Get access to the rented Mac"): service tokens only, one per Mac and client account,
-# each in its own secret, plus EJ in a browser through the browser-manager owner policy. Until then only the jumpbox
-# reached them, over Tailscale (scripts/macrun-setup.sh), so nobody who saw a slow job could look at the machine
-# (#1725: one simulator where its twin runs two, for want of memory).
+# each in its own secret, plus EJ in a browser through the browser-manager owner policy. Until then they were reachable
+# only over the owner's Tailscale share (via EJ's MacBook), so nobody who saw a slow job on a dev box could look at the
+# machine directly (#1725: one simulator where its twin runs two, for want of memory).
 #
 #   fcvm-arm, ubuntu       macrun-NN-ssh-access-fcvm            (fcvm-arm's instance only; the connector's setup goes through it)
 #   nextjs-ct, ejc3        macrun-NN-ssh-access-nextjs-ejc3     (nextjs-dev-role; denied to every member's container by the
@@ -15,8 +15,8 @@
 #
 # Each token opens only the Access gate; the Mac still wants that account's own key (~/.ssh/to-macrun-NN, made on the box
 # by mac-ssh-client.tf as that account; its private half never leaves the box). The connector token's SECRET is
-# administration-only, and scripts/mac-ssh-connector-setup.sh installs it from the jumpbox, which reaches the Mac with
-# --lan. CI jobs of dolphin-labs-hq run as the account every client logs in as: what a job could take from the connector's
+# administration-only, and scripts/mac-ssh-connector-setup.sh installs it with --lan via a Tailscale-capable host or
+# ProxyJump SSH alias. CI jobs of dolphin-labs-hq run as the account every client logs in as: what a job could take from the connector's
 # file is a rogue connector for this one tunnel (Access still gates every request, and every client pins the host key).
 # Nothing signs there (macrun-setup.sh refuses a Mac with a signing identity), and nothing of a client is on the Mac.
 

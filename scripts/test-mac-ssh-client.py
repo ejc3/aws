@@ -315,22 +315,27 @@ class Wiring(unittest.TestCase):
         self.assertNotIn("mac_ssh_client", x86)
         snippet = re.search(r"fcvm_mac_ssh_clients = <<-FCVMMACS\n(.*?)\nFCVMMACS", SOURCE, re.S).group(1)
         self.assertEqual(snippet, "${local.pc_bootstrap_account}\nMAC_USER=ubuntu\n${local.mac_cloudflared_install}\n"
-                                  "MAC_ALIAS=mac\nMAC_SECRET=macbook-ssh-access\n${local.mac_ssh_client_setup}\n"
-                                  "MAC_ALIAS=colton-mac\nMAC_SECRET=colton-mac-ssh-access-fcvm\n${local.mac_ssh_client_setup}\n"
-                                  "MAC_ALIAS=colin-pc\nMAC_SECRET=colin-pc-ssh-access-fcvm\n${local.mac_ssh_client_setup}\n"
+                                  "install_mac_ssh_client() {\nMAC_ALIAS=\"$1\"\nMAC_SECRET=\"$2\"\n${local.mac_ssh_client_setup}\n}\n"
+                                  "install_mac_ssh_client mac macbook-ssh-access\n"
+                                  "install_mac_ssh_client colton-mac colton-mac-ssh-access-fcvm\n"
+                                  "install_mac_ssh_client colin-pc colin-pc-ssh-access-fcvm\n"
                                   '%{if contains(local.mac_ssh_pinned, "colin-mac")~}\n'
-                                  "MAC_ALIAS=colin-mac\nMAC_SECRET=colin-mac-ssh-access-fcvm\n${local.mac_ssh_client_setup}\n"
+                                  "install_mac_ssh_client colin-mac colin-mac-ssh-access-fcvm\n"
                                   "%{endif~}\n"
                                   '%{if contains(local.mac_ssh_pinned, "air")~}\n'
-                                  "MAC_ALIAS=air\nMAC_SECRET=air-ssh-access-fcvm\n${local.mac_ssh_client_setup}\n"
+                                  "install_mac_ssh_client air air-ssh-access-fcvm\n"
                                   "%{endif~}\n"
-                                  # Each leased MacRun Mac (macrun-ssh.tf), once its host key is pinned.
                                   "%{for n in keys(local.macrun_ssh_units)~}\n"
                                   '%{if contains(local.mac_ssh_pinned, "macrun-${n}")~}\n'
-                                  "MAC_ALIAS=macrun-${n}\nMAC_SECRET=macrun-${n}-ssh-access-fcvm\n${local.mac_ssh_client_setup}\n"
+                                  "install_mac_ssh_client macrun-${n} macrun-${n}-ssh-access-fcvm\n"
                                   "%{endif~}\n%{endfor~}\n"
-                                  "MAC_ALIAS=mini\nMAC_SECRET=mini-ssh-access-fcvm\n${local.mac_ssh_client_setup}\n"
-                                  "MAC_ALIAS=ci-mac\nMAC_SECRET=mac-vm-ci-ssh-access-fcvm\n${local.mac_ssh_client_setup}")
+                                  "install_mac_ssh_client mini mini-ssh-access-fcvm\n"
+                                  "install_mac_ssh_client ci-mac mac-vm-ci-ssh-access-fcvm")
+        # Rendered SSM association parameter must stay well below AWS SSM's 65,536-byte limit.
+        rendered = (snippet.replace("${local.mac_ssh_client_setup}", SETUP)
+                    .replace("${local.pc_bootstrap_account}", re.search(r"pc_bootstrap_account = <<-PCBOOT\n(.*?)\nPCBOOT", SOURCE, re.S).group(1))
+                    .replace("${local.mac_cloudflared_install}", re.search(r"mac_cloudflared_install = <<-MACCFD\n(.*?)\nMACCFD", SOURCE, re.S).group(1)))
+        self.assertLess(len(rendered.encode()), 25000, "fcvm_mac_ssh_clients must define the installer once to stay under SSM 64 KB")
 
     def test_a_daily_association_converges_the_running_fcvm_arm(self):
         assoc = SOURCE[SOURCE.index('resource "aws_ssm_association" "fcvm_mac_ssh_clients"'):]
@@ -357,8 +362,10 @@ class Wiring(unittest.TestCase):
         # The containers' homes are on nextjs-ct, found by a tag it keeps through the cutover (its Name changes then).
         self.assertIn('Box = "nextjs-ct"', (ROOT / "nextjs-ct.tf").read_text())
         text = CONNECTOR.read_text()
-        self.assertIn('--filters "Name=tag:$1,Values=$2" Name=instance-state-name,Values=running', text)
-        self.assertIn("running_instance Box nextjs-ct", text)
+        self.assertIn('--filters "Name=tag:$tag,Values=$val" Name=instance-state-name,Values=running', text)
+        self.assertIn('running_instance "$REGION" Box nextjs-ct', text)
+        self.assertIn('running_instance "$FCVM_REGION" Name fcvm-metal-arm', text)
+        self.assertIn("FCVM_REGION=${FCVM_REGION:-us-east-2}", text)
         self.assertNotIn("tag:Name,Values=nextjs-dev", CONNECTOR.read_text())
 
     def test_the_containers_snippet_sets_user_alias_and_secret_per_call(self):
@@ -843,6 +850,15 @@ esac
         self.assertNotIn(self.TOKEN, result.stdout + result.stderr)
         self.assertIn("'-o', 'ProxyCommand=none', '-o', 'HostName=127.0.0.1', '-o', 'Port=2224', 'colton-mac'",
                       self.argv_log.read_text())
+        self.assertIn("'-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'ClearAllForwardings=yes'",
+                      self.argv_log.read_text())
+        # fcvm-metal-arm is discovered and SSM-queried in us-east-2 (Ohio), while nextjs-ct and Secrets Manager stay in us-west-1.
+        aws_lines = self.argv_log.read_text().splitlines()
+        self.assertTrue(any("ec2 describe-instances --region us-east-2" in l and "Values=fcvm-metal-arm" in l for l in aws_lines))
+        self.assertTrue(any("ssm send-command --region us-east-2 --instance-ids i-0fcfcfcfcfcfcfcf0" in l for l in aws_lines))
+        self.assertTrue(any("ec2 describe-instances --region us-west-1" in l and "Values=nextjs-ct" in l for l in aws_lines))
+        self.assertTrue(any("ssm send-command --region us-west-1 --instance-ids i-0123456789abcdef0" in l for l in aws_lines))
+        self.assertTrue(any("secretsmanager get-secret-value --region us-west-1 --secret-id colton-mac-ssh-tunnel-token" in l for l in aws_lines))
         plist = plistlib.loads((self.home / "Library/LaunchAgents/com.ccgames.colton-mac-ssh.cloudflared.plist").read_bytes())
         self.assertEqual(plist["ProgramArguments"], [f"{self.home}/.local/bin/cloudflared", "tunnel", "--no-autoupdate",
                                                      "--protocol", "http2",
