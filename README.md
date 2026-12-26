@@ -618,6 +618,24 @@ identity to the policy that sends the codes (dolphin-labs' task policy today, `f
 in through the key service), keeping the `ses:FromAddress` condition, and nothing wider. If no key appears,
 the Email Routing activity log says whether the message reached the Worker.
 
+### Family production's test inbox
+
+For the trial in production before the first household (dolphin-labs-hq/dolphin-labs#10527): our own made-up people get real mailed
+codes there, and our agents have to read them. `family-production-test-inbox.tf`, off until `family_production_test_inbox_enabled`;
+off, nothing of it exists. A second Worker of the same file as staging's inbox, with a store, a hostname and a pass of its own. It keeps
+only the code, for ten minutes, and gives it once.
+
+**Before the first apply:** production's mail sender is applied (`family_production_email_enabled`). And by hand, as for staging's inbox
+above and with the same care for the apex: enable Email Routing for the subdomain `family-smoke`. The plan after that step must show no change to
+`cloudflare_email_routing_dns.dolphin`.
+
+**After the apply:** `https://family-prod-test-inbox.dolphin-labs.dev/` leads to Access's login, and with the pass answers 404. An agent reads a
+code with the two headers of `workers-stage-agents/family-prod-test-inbox` on curl's stdin, as for staging:
+`GET /code?to=check%2Bname%40family-smoke.dolphin-labs.dev` answers `{"codes":[{"id":"<when, in ms>-…","code":"…"}]}`, newest first.
+
+**When the trial is over:** set the switch to false and apply. The pass, its secret, the store and the hostname go with it. Then take the
+subdomain out of Email Routing on the same Settings page. The pass ends by itself after ninety days.
+
 ### Family staging identity
 
 `family-identity-stage.tf` gives Family's staging identity service (dolphin-labs `services/identity`) its one address,
