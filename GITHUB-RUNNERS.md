@@ -1168,10 +1168,13 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
 - **Isolation.** Security group `github-app-runner-sg` has **no inbound** at all, and fcvm's
   `github-runner-sg` does not admit it (its SSH rule is self-referencing, not the VPC CIDR).
   Jobs run as their own role, `github-app-runner-instance-role` (profile
-  `github-app-runner-profile`), not fcvm's: its only Allow is `ssm:GetParameter` and
+  `github-app-runner-profile`), not fcvm's. It has two Allows: `ssm:GetParameter` and
   `ssm:DeleteParameter` on the `/github-runner/bootstrap/*` parameter tagged with the calling
-  instance's ARN, with explicit denies for any other parameter. No SSM agent policy, no EC2
-  reads, no S3 (fcvm's role may write session records to the security-records bucket and
+  instance's ARN, with explicit denies for any other parameter; and `s3:PutObject` under `profiles/`
+  of Dolphin's CI profiles bucket (dolphin-aws `ci-profiles.tf`), only as a write that S3 refuses when
+  the object exists. So any job, any pull request's code included, can add a false or junk profile
+  there, and can't read, list, replace or delete one. No SSM agent policy, no EC2
+  reads, no other S3 (fcvm's role may write session records to the security-records bucket and
   describe ENIs; an app job can do neither), no PATs, no Secrets Manager. Every writer on
   these (private) repos can run code here, so they must not be made public while these
   runners are attached.
@@ -1856,7 +1859,8 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
 - **`github-app-runner-image-builder-role`** (the builder host): tag a builder `BuildStatus=complete`, nothing else; an
   explicit deny on IAM, STS, Secrets Manager, SSM parameters and S3 reads.
 - **`github-app-runner-instance-role`** (Pattern C's hosts): read and delete only its own
-  instance-bound bootstrap credential; everything else is implicit or explicit deny. The
+  instance-bound bootstrap credential, and add (never read or replace) a job's profile in Dolphin's CI
+  profiles bucket; everything else is implicit or explicit deny. The
   per-repo token secrets' resource policies admit only the administrators and the two
   controllers, so this role cannot read them even if an Allow were attached.
 - **`github-actions-terraform`** (main and staging): explicit Deny `*`, no AWS
@@ -1965,10 +1969,11 @@ reconcile ran clean.
 - **Reach the internet.** Egress is unrestricted, and no inbound rule exists
   (`github-app-runner-sg`), so nothing can connect to a job from outside, or from another job.
 - **Use the instance role through the metadata service.** App runners have their own
-  `github-app-runner-instance-role`, whose only permission is to read and then delete the
-  bootstrap credential tagged with its own instance ARN. It cannot read any other parameter,
-  PAT or secret, list EC2 or network interfaces, write to S3, or touch fcvm's registration
-  table (checked with `simulate-principal-policy`).
+  `github-app-runner-instance-role`, which may read and then delete the
+  bootstrap credential tagged with its own instance ARN, and add a file under `profiles/` of Dolphin's CI
+  profiles bucket. It cannot read any other parameter, PAT or secret, list EC2 or network interfaces, write
+  anywhere else in S3, replace what is in that bucket, or touch fcvm's registration table (all but the
+  profiles checked with `simulate-principal-policy`).
 
 **What it cannot do**: register runners or touch webhooks (the per-repo tokens are readable
 only by Pattern C's controller and administrators, verified by `simulate-principal-policy`
