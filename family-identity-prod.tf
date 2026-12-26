@@ -15,6 +15,9 @@ module "family_identity_mail_prod" {
   configuration_set_arn = module.family_production_email[0].configuration_set.arn # it counts what comes back, and production's alarms read it
   # The made-up people's domain, while their mailbox is on (family-production-test-inbox.tf).
   recipient_identity_arns = aws_sesv2_email_identity.family_production_test_inbox_recipient[*].arn
+  # Real people: the owner types them (scripts/family-identity-prod-names.sh) and each confirms with Amazon, so none is
+  # named here. Needed for as long as this account is in Amazon's sandbox.
+  confirmed_people = true
   federation = {
     oidc_provider_arn = each.value.broker.oidc_provider_arn
     audience          = each.value.broker.audience

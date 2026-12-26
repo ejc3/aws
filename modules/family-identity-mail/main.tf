@@ -53,6 +53,12 @@ variable "recipient_identity_arns" {
   }
 }
 
+variable "confirmed_people" {
+  type        = bool
+  default     = false
+  description = "The same for people: mail may go to every single address that this account has confirmed with Amazon. `*@*` is an address, never a whole domain."
+}
+
 variable "federation" {
   type = object({
     oidc_provider_arn = string
@@ -73,6 +79,7 @@ variable "federation" {
 data "aws_caller_identity" "current" {}
 
 locals {
+  people = var.confirmed_people ? ["${split("identity/", var.sender.identity_arn)[0]}identity/*@*"] : []
   issuer = split(":oidc-provider/", var.federation.oidc_provider_arn)[1]
 
   # As modules/family-key-broker's trust: the service's own federation token, for this audience and subject.
@@ -100,7 +107,7 @@ locals {
         Sid       = "SendFromTheOneAddress"
         Effect    = "Allow"
         Action    = "ses:SendEmail"
-        Resource  = concat(compact([var.sender.identity_arn, var.configuration_set_arn]), var.recipient_identity_arns)
+        Resource  = concat(compact([var.sender.identity_arn, var.configuration_set_arn]), var.recipient_identity_arns, local.people)
         Condition = { StringEquals = { "ses:FromAddress" = var.sender.from } }
       },
       {
