@@ -94,7 +94,7 @@ locals {
       hostname       = "macrun-06-ssh.cc-games.dev"
       user           = "runner"
       host_key_alias = "macrun-06"
-      host_key       = ""
+      host_key       = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIJXumEXQ5joLZ+FOqqaEHIELmaJNLTbUacZZ06RU3Sm"
       make_key       = true
     }
     macrun-17 = {
