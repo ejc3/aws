@@ -208,19 +208,30 @@ class DecisionTests(unittest.TestCase):
         self.assertIsNone(ar.wedged(fresh([0] * 25, 60), fresh([0, 0, 0], 300), NOW), "fifteen minutes of silence is not twenty")
 
     def test_the_paging_signal(self):
-        healthy = fresh([0] * 25, 60), fresh([12e6] * 4, 300)
-        # 2026-10-10 nextjs-dev, as CloudWatch had it: reads pinned at the gp3 cap, writes all but gone.
+        ok_status = fresh([0] * 25, 60)
+        dying_net = fresh([53e6, 12e6, 27e3, 27e3], 300)
+        live_net = fresh([12e6] * 4, 300)
+        # 2026-10-10 nextjs-dev, as CloudWatch had it: reads pinned at the gp3 cap, writes all but gone, network collapsed.
         reads, writes = fresh([35.8e9, 39.35e9, 39.37e9, 36e9], 300), fresh([233e6, 40e6, 3e6, 3e6], 300)
-        self.assertIn("paging for 20 minutes", ar.wedged(*healthy, NOW, reads, writes))
-        self.assertIsNone(ar.wedged(*healthy, NOW, reads[1:], writes[1:]), "fifteen minutes of paging is not twenty")
+        self.assertIn("paging for 20 minutes", ar.wedged(ok_status, dying_net, NOW, reads, writes))
+        self.assertIsNone(ar.wedged(ok_status, dying_net, NOW, reads[1:], writes[1:]), "fifteen minutes of paging is not twenty")
+        self.assertIsNone(ar.wedged(ok_status, live_net, NOW, reads, writes), "live network traffic vetoes paging even with low writes")
+        self.assertIsNone(ar.wedged(ok_status, [], NOW, reads, writes), "missing network data is no evidence of a network collapse")
+        # 2026-12-26 nextjs-dev false positive: high-throughput gp3 reads (37-72 GiB/5m) with real writes (1.5-3.6 GiB/5m)
+        # and active network traffic (66-598 MiB/5m) must NEVER reboot.
+        fp_reads = fresh([37.4e9, 71.75e9, 70.30e9, 69.69e9], 300)
+        fp_writes = fresh([1.86e9, 1.54e9, 2.93e9, 3.59e9], 300)
+        fp_net = fresh([598e6, 129e6, 66e6, 100e6], 300)
+        self.assertIsNone(ar.wedged(ok_status, fp_net, NOW, fp_reads, fp_writes), "2026-12-26 active workload is not paging")
+        self.assertIsNone(ar.wedged(ok_status, dying_net, NOW, fp_reads, fp_writes), "GiB/5m writes exceed the absolute write cap")
         build = fresh([39e9] * 4, 300), fresh([9e9] * 4, 300)
-        self.assertIsNone(ar.wedged(*healthy, NOW, *build), "a box reading hard and writing too is working, not paging")
+        self.assertIsNone(ar.wedged(ok_status, dying_net, NOW, *build), "a box reading hard and writing too is working, not paging")
         busy = fresh([20e9] * 4, 300), fresh([0] * 4, 300)
-        self.assertIsNone(ar.wedged(*healthy, NOW, *busy), "reads well under the cap are not paging")
-        self.assertIsNone(ar.wedged(*healthy, NOW, reads, []), "no write samples is no evidence of low writes")
-        self.assertIsNone(ar.wedged(*healthy, NOW, reads, writes[:3]), "one missing write bucket breaks the run")
+        self.assertIsNone(ar.wedged(ok_status, dying_net, NOW, *busy), "reads well under the cap are not paging")
+        self.assertIsNone(ar.wedged(ok_status, dying_net, NOW, reads, []), "no write samples is no evidence of low writes")
+        self.assertIsNone(ar.wedged(ok_status, dying_net, NOW, reads, writes[:3]), "one missing write bucket breaks the run")
         recovered = fresh([39e9, 39e9, 39e9, 2e9], 300), fresh([0] * 4, 300)
-        self.assertIsNone(ar.wedged(*healthy, NOW, *recovered), "one normal bucket breaks the run")
+        self.assertIsNone(ar.wedged(ok_status, dying_net, NOW, *recovered), "one normal bucket breaks the run")
 
     def test_a_trickle_is_not_life(self):
         """2026-10-08: the jumpbox's RCU stall left the kernel answering TCP while userspace starved, so NetworkOut
@@ -474,10 +485,13 @@ class TerraformTests(unittest.TestCase):
 
     def test_the_comment_and_the_code_agree_on_the_thresholds(self):
         self.assertEqual((ar.STATUS_MINUTES, ar.NETWORK_MINUTES, ar.COOLDOWN_SECONDS, ar.MAX_PER_DAY), (15, 20, 10800, 3))
-        self.assertEqual((ar.THRASH_MINUTES, ar.THRASH_READ_BYTES, ar.THRASH_WRITE_SHARE), (20, 30 * 1024 ** 3, 0.1))
+        self.assertEqual((ar.THRASH_MINUTES, ar.THRASH_READ_BYTES, ar.THRASH_WRITE_SHARE,
+                          ar.THRASH_WRITE_MAX_BYTES, ar.THRASH_NETWORK_MINUTES, ar.THRASH_NETWORK_MAX_BYTES),
+                         (20, 30 * 1024 ** 3, 0.1, 512 * 1024 ** 2, 10, 512 * 1024))
         self.assertEqual(ar.NETWORK_FLOOR_BYTES, 20 * 1024)
         for words in ("15 minutes in a row", "under a 20 KiB floor for 20", "3 hours or 3 times in 24",
-                      "paging for 20 minutes", "30 GiB or more per five minutes", "under a tenth"):
+                      "paging for 20 minutes", "30 GiB or more per five minutes", "under a tenth",
+                      "512 MiB per five minutes", "512 KiB per five minutes for the last 10 minutes"):
             self.assertIn(words, TF)
 
     def test_a_failed_run_is_not_retried_by_aws(self):
