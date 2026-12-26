@@ -63,6 +63,7 @@ CATEGORIES = {
        for region in ("us-west-1", "us-west-2")},
     **{f"family-backup-dump-missing-{region}": f"No database dump for more than 30 hours ({region})"
        for region in ("us-west-1", "us-west-2")},
+    "family-backup-dump-hollow": "The newest copy of the database looks emptied, or is of another one. The good copies end 21 days after they were made",
     "family-prod-snapshot-notice": "Database snapshot due for deletion. Late copies can expire now. Set the incident reason in family-snapshot-hold. If the original date is unknown or the database is not family-prod, also set family-snapshot-owner-until to the approved end date",
     "family-prod-snapshot-held": "Database snapshot on incident hold. A known-age family-prod snapshot's ordinary hold ends at 28 days. For other snapshots or longer holds, check the owner's approved end date",
     "family-prod-snapshot-unknown": "A database snapshot of unknown age",

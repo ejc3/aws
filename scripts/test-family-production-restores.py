@@ -64,6 +64,7 @@ locals {{
   family_primary_region          = "us-west-1"
   family_rehearsal_tried         = {{}}
   family_weekly_restore_enabled  = false
+  family_prod_dump_image_enabled = false
   family_erasure_ledger_name     = "family-backup-erasure"
   browser_manager_owner          = "owner@example.com"
   people                         = {{ family_restore_codes = "codes@example.com" }}

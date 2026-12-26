@@ -98,7 +98,7 @@ module "family_restore_prod" {
 # GitHub's sign-in to the backup account, for the two workflows that bring a program there: this image's, and the weekly test restore's.
 resource "aws_iam_openid_connect_provider" "family_backup_github" {
   provider       = aws.family_backup
-  count          = local.family_production_restores.place || local.family_weekly_restore_enabled ? 1 : 0
+  count          = local.family_production_restores.place || (local.family_weekly_restore_enabled && local.family_prod_dump_image_enabled) ? 1 : 0
   url            = "https://token.actions.githubusercontent.com"
   client_id_list = ["sts.amazonaws.com"]
 }

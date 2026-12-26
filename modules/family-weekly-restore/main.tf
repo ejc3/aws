@@ -10,8 +10,17 @@ locals {
   arn        = "${var.region}:${var.account_id}"
   # The AWS CLI from Amazon's own public registry: 2.32.20, both platforms.
   fetch_image = "public.ecr.aws/aws-cli/aws-cli@sha256:7ff875b29d357ea1bb1a8e21fab6ab5cecaa9bf55029da1a7db029bfb4d960ab"
-  work        = "/work"
-  owner       = "999:999" # postgres in the program's image
+  by_workflow = var.program == null
+  # Whichever way it comes, it is what the task's image and the right to pull it are made from.
+  program = local.by_workflow ? {
+    arn   = one(aws_ecr_repository.program[*].arn)
+    image = "${one(aws_ecr_repository.program[*].repository_url)}:current"
+    } : {
+    arn   = var.program.repository_arn
+    image = "${var.program.repository_url}@${var.program.digest}"
+  }
+  work  = "/work"
+  owner = "999:999" # postgres in the program's image
   logs = {
     logDriver = "awslogs"
     options   = { awslogs-group = aws_cloudwatch_log_group.this.name, awslogs-region = var.region }
@@ -30,8 +39,9 @@ locals {
   })
 }
 
-# ------------------------------------------------------------ the program: production's nightly copy's, brought by the same workflow
+# ------------------------------------------------------------ the program: production's nightly copy's, brought by the same workflow (or `program`)
 resource "aws_ecr_repository" "program" {
+  count                = local.by_workflow ? 1 : 0
   name                 = "family-backup/dump"
   image_tag_mutability = "MUTABLE" # `current` moves with each image that production's schedule was given
   force_delete         = true      # only copies of images: with the switch off, everything here goes
@@ -39,7 +49,8 @@ resource "aws_ecr_repository" "program" {
 }
 
 resource "aws_ecr_lifecycle_policy" "program" {
-  repository = aws_ecr_repository.program.name
+  count      = local.by_workflow ? 1 : 0
+  repository = aws_ecr_repository.program[0].name
   policy = jsonencode({ rules = [{
     rulePriority = 1
     description  = "Images that `current` has left"
@@ -49,7 +60,8 @@ resource "aws_ecr_lifecycle_policy" "program" {
 }
 
 resource "aws_iam_role" "push" {
-  name = "family-backup-dump-ci"
+  count = local.by_workflow ? 1 : 0
+  name  = "family-backup-dump-ci"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -67,8 +79,9 @@ resource "aws_iam_role" "push" {
 }
 
 resource "aws_iam_role_policy" "push" {
-  name = "publish-the-weekly-program-only"
-  role = aws_iam_role.push.id
+  count = local.by_workflow ? 1 : 0
+  name  = "publish-the-weekly-program-only"
+  role  = aws_iam_role.push[0].id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -79,17 +92,17 @@ resource "aws_iam_role_policy" "push" {
           "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
           "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage",
         ]
-        Resource = aws_ecr_repository.program.arn
+        Resource = aws_ecr_repository.program[0].arn
       },
     ]
   })
 }
 
 resource "github_actions_environment_variable" "release" {
-  for_each = {
-    FAMILY_BACKUP_DUMP_PUSH_ROLE_ARN = aws_iam_role.push.arn
-    FAMILY_BACKUP_DUMP_REPOSITORY    = aws_ecr_repository.program.repository_url
-  }
+  for_each = local.by_workflow ? {
+    FAMILY_BACKUP_DUMP_PUSH_ROLE_ARN = aws_iam_role.push[0].arn
+    FAMILY_BACKUP_DUMP_REPOSITORY    = aws_ecr_repository.program[0].repository_url
+  } : {}
   repository    = local.repository
   environment   = var.release_environment
   variable_name = each.key
@@ -183,7 +196,7 @@ resource "aws_iam_role_policy" "execution" {
     Version = "2012-10-17"
     Statement = [
       { Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*" },
-      { Effect = "Allow", Action = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"], Resource = aws_ecr_repository.program.arn },
+      { Effect = "Allow", Action = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"], Resource = local.program.arn },
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.this.arn}:*" },
     ]
   })
@@ -253,13 +266,12 @@ resource "aws_ecs_task_definition" "this" {
     },
     {
       name      = "restore"
-      image     = "${aws_ecr_repository.program.repository_url}:current"
+      image     = local.program.image
       essential = true
       dependsOn = [{ containerName = "fetch", condition = "SUCCESS" }]
       # one copy lies there, and its name says when it was made
       command          = ["sh", "-c", "exec node apps/family/server/src/weekly.ts ${local.work}/copy/*.dump ${local.work}/db"]
       user             = local.owner
-      environment      = var.empty_until == null ? [] : [{ name = "FAMILY_WEEKLY_EMPTY_UNTIL", value = var.empty_until }]
       mountPoints      = [{ sourceVolume = "work", containerPath = local.work }]
       logConfiguration = merge(local.logs, { options = merge(local.logs.options, { awslogs-stream-prefix = "restore" }) })
       stopTimeout      = 120
