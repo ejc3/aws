@@ -188,7 +188,7 @@ const prod = () => {
 const TO = 'check+alice@family-smoke.example.com'
 const passClaims = () => ({
   iss: TEAM,
-  aud: ['aud-1'],
+  aud: 'aud-1', // as Access writes a pass's; a person's is a list
   common_name: PASS_ID,
   exp: Math.floor(Date.now() / 1000) + 300,
 })
@@ -255,7 +255,10 @@ describe('production’s: the code alone', () => {
         by(await pass({ iss: 'https://other.example.com' })),
         by(await pass({ aud: ['aud-2'] })),
         by(await pass({ aud: ['aud-1', 'aud-2'] })),
-        by(await pass({ aud: 'aud-1' })),
+        by(await pass({ aud: 'aud-2' })),
+        by(await pass({ aud: undefined })),
+        by(await pass({ aud: [] })),
+        by(await pass({ aud: [['aud-1']] })),
         // staging's pass, and a person
         by(await pass({ common_name: 'c3d4.access' })),
         by(await pass({ common_name: undefined, email: 'somebody@example.com' })),
@@ -290,6 +293,8 @@ describe('production’s: the code alone', () => {
   it('asks no pass that was never named', () => {
     const now = Math.floor(Date.now() / 1000)
     assert.equal(passHolds(passClaims(), prod(), now), true)
+    assert.equal(passHolds({ ...passClaims(), aud: ['aud-1'] }, prod(), now), true)
+    assert.equal(passHolds({ ...passClaims(), aud: undefined }, { ...prod(), AUDIENCE: undefined }, now), false)
     assert.equal(passHolds({ ...passClaims(), common_name: undefined }, { ...prod(), PASS: undefined }, now), false)
     assert.equal(passHolds({ ...passClaims(), common_name: '' }, { ...prod(), PASS: '' }, now), false)
   })
