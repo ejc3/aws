@@ -5406,6 +5406,12 @@ switch-over in a fixed order so the loops never run in both places:
    id of the account whose drives it reads, as JSON `DRIVES_DB_URL`, `DRIVES_DB_TOKEN`, `DRIVES_OWNER_ID`, from stdin.
    The box's role can put it and cannot read it back. Invoke `{"mode": "signals"}` once by hand and read
    `journal/signals/` (counts only), then set `dolphin_maps_signals_enabled = true` and apply.
+5. **The trivia pass** (`dolphin-maps-loop-trivia`, daily 03:30, `dolphin-maps-trivia.tf`), on its own switch: after the
+   apply, on a jumpbox add `TRIVIA_QUEUE_TOKEN` to `dolphin-maps/trivia`: production's value from
+   `workers-prod/dolphin-maps`, merged into the JSON Terraform seeded (keep the four `R2_` keys), from stdin or a 0600
+   file, never on a command line. Add `dolphin-maps-loop-trivia` to `LOOP_LAMBDA_FUNCTIONS`, run `deploy-loop.yml`,
+   invoke `{"mode": "trivia"}` once by hand and read `journal/trivia/`, then set `dolphin_maps_trivia_enabled = true`
+   and apply.
 
 Every setup script also gives an account that has no user-level agent instructions a
 starting file (`user-agents.tf`): `~/.codex/AGENTS.md`, which Codex reads, with

@@ -1672,7 +1672,7 @@ Available if a task needs them; neither needs a key on disk.
   through `OrganizationAccountAccessRole` in the Dolphin account. Changes are dolphin-aws pull requests, applied from
   nextjs-dev.
 - **dolphin-maps' loops** (`dolphin-maps-loop.tf`). Lambdas `dolphin-maps-loop-live`,
-  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games`, `dolphin-maps-loop-signals` and `dolphin-maps-loop-pems` (one bundle) on EventBridge
+  `dolphin-maps-loop-sweep`, `dolphin-maps-loop-refit`, `dolphin-maps-loop-games`, `dolphin-maps-loop-signals`, `dolphin-maps-loop-pems` and `dolphin-maps-loop-trivia` (one bundle) on EventBridge
   schedules in America/Los_Angeles time (live samples every 5 minutes on weekday mornings, the sweep on Sunday night,
   the refit an hour later, the games at 05:15 daily with `balldontlie/api-key`; all off until
   `dolphin_maps_loop_enabled`; one failed sweep, refit or games pass alarms; the sweep function also runs the week passes
@@ -1682,7 +1682,10 @@ Available if a task needs them; neither needs a key on disk.
   `dolphin_maps_pems_feed_enabled`, keeping each snapshot of Caltrans PeMS's real-time feed under `pems-feed/` in the
   bucket, never replaced, which only administration deletes and dev-server-role reads), reading `browserbase/credentials`
   and committing to the repository through its own GitHub App (`github-app/dolphin-maps-loop`, contents
-  write on dolphin-maps only; the function and the jumpbox role read it). Every pass journals each page's
+  write on dolphin-maps only; the function and the jumpbox role read it). `dolphin-maps-loop-trivia`
+  (`dolphin-maps-trivia.tf`) runs daily at 03:30 on its own switch, `dolphin_maps_trivia_enabled`, with its own role,
+  which reads only `dolphin-maps/trivia` (the queue token and an R2 token for `dolphin-maps-tiles`); it commits
+  nothing. Every pass journals each page's
   text to `journal/` in the `dolphin-maps-loop-<account>` bucket; dev-server-role reads it for replays.
   The code ships from dolphin-maps `deploy-loop.yml` through `dolphin-maps-loop-deploy` (GitHub OIDC,
   `main` only). Output `dolphin_maps_loop` holds the deploy workflow's repository variables.
