@@ -1118,7 +1118,7 @@ existing configuration.
 Until they are opened, both production hostnames follow the preview wildcard, behind its sign-in.
 
 **Opening them is the public launch, the owner's alone** (W7, with every line of dolphin-labs-hq/dolphin-labs#8192).
-`family-production-public.tf` is prepared for it and off (`local.family_production_public_enabled`). Switched on, the plan adds six
+`family-production-public.tf` is on (`local.family_production_public_enabled`). Switched on, the plan adds six
 things and changes nothing: a limit on how often one address may call `/family/v1/native/`, a DNS record for each of the two
 hosts, an exact-host Bypass application for each ([Family ingress decision](https://github.com/dolphin-labs-hq/dolphin-labs/issues/3630)), and
 their policy. The limit is the zone's one such rule, so it holds for the same paths of staging too. Before it:

@@ -28,7 +28,7 @@
 
 locals {
   # The owner's go, in a change of its own.
-  family_production_public_enabled = false
+  family_production_public_enabled = true
 
   family_production_public_hosts = local.family_production_public_enabled ? {
     api  = { host = local.family_production_api_host, tunnel = module.family_prod_account.production_tunnels.api, what = "the API" }
