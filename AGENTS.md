@@ -2665,7 +2665,9 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
 - **Root's powers from the main account:** `EnableOrganizationsRootSessions` and `EnableOrganizationsRootCredentialsManagement`, the two IAM
   calls without which nobody here can take on the root user's powers in another account, are told like a rule's change, never "Expected".
 - **Inside production and backup** (`family-watch-accounts.tf`, from the organization's trail): any change in IAM, the mail service or
-  CloudTrail; anybody but the jumpboxes' role on a jumpbox taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
+  CloudTrail; anything done to a table with the locks on Family's keys itself (its own policy, a backup, putting it back to an earlier state), but never a
+  lock that is read or written in it; the end, the switching off, the policy and the lending of any encryption key, and what keeps a bucket's files as they are (`ANY_KEY`, `ANY_BUCKET`),
+  never their use, and a key's end or switching off never as "Expected"; anybody but the jumpboxes' role on a jumpbox taking on `FamilyAccountBootstrapRole`, `family-prod-terraform` or
   `family-backup-terraform`; the taking of a role that IAM Identity Center gives a person; `sts:AssumeRoot`; anything the root user does, any
   sign-in to AWS's website, leaving the organization or closing the account; and refused tries at these. Never reads, sends, or what an
   AWS service does by itself. Staging's account is read only for the key that opens the copies of its encryption keys (below), and for the daily look at its mail.
@@ -2725,6 +2727,10 @@ sentence: who, what, when, and "Expected" or "Nobody announced this" (dolphin-la
 ### The locks on Family's keys (family-key-locks.tf, modules/family-key-locks)
 
 README "Family key locks" says what they are for, the order to apply them in and the checks after.
+
+**Once the tables are there, and after each change of their rules,** on the jumpbox: `python3 scripts/family-lock-tables-refuse.py family-stage <the role that this repository applies with there>`, and
+`family-prod` for production. It tries for real, in both Regions, to keep a table's history, back it up, make a table of its earlier state or of a backup, export it and fill it from a file. Each has to be refused.
+In production the owner gets a message about the refused tries (`family-watch-accounts`), never as "Expected", so Family's coordinator tells them beforehand. A backup by the service AWS Backup isn't among them: the rule refuses that too, by its text, it hasn't been tried, and a try would be told.
 
 - **A table's settings are fixed when it is made, and so is the role's trust.** The guard lists the few calls allowed on a
   table and refuses every other to everyone, `UpdateTable` and `UpdateContinuousBackups` among them. A plan that changes a table's stream, recovery, protection, class or billing plans cleanly and fails when
