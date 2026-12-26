@@ -1,7 +1,7 @@
 locals {
   family_backup_storage_enabled      = true
-  family_backup_dumps_expected       = false # the alarm for a night without a copy: on in the same step as dolphin-labs' schedule
-  family_backup_dumps_accepted_from  = null  # "2027-01-31T12:00:00Z": only after family-backup-dump-hollow, once the smaller database was found to be right
+  family_backup_dumps_expected       = true # the alarm for a night without a copy: on in the same step as dolphin-labs' schedule
+  family_backup_dumps_accepted_from  = null # "2027-01-31T12:00:00Z": only after family-backup-dump-hollow, once the smaller database was found to be right
   family_backup_ledger_enabled       = false
   family_erasure_ledger_name         = "family-backup-erasure"
   family_regional_rds_backup_enabled = true
