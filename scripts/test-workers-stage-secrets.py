@@ -276,9 +276,13 @@ class LoaderTests(unittest.TestCase):
         self.assertFalse(self.log.exists(), "wrangler must not run")
         seed = "example:" + "ab" * 32
         checks = {"CHECK_ACCOUNTS": accounts, "REVIEW_ADDRESS": f"{one} {two}"}
+        for bad in ("x", "ab" * 31, "AB" * 32, ",".join(["ab" * 32] * 3)):
+            r, out = self.run_loader("family-identity", stage_json=json.dumps({**whole, "VISITOR_KEYS": bad}))
+            self.assertNotEqual(r.returncode, 0, out)
+            self.assertIn("VISITOR_KEYS is not one key or two", out)
         for more in (
             {"APP_TOKEN_KEY": seed}, {"COPIES_SIGNING_KEY": seed}, {"APP_TOKEN_KEY": seed, "COPIES_SIGNING_KEY": seed},
-            checks, {"APP_TOKEN_KEY": seed, **checks}, {"REVIEW_ADDRESS": f"{one} {two}"},
+            {"VISITOR_KEYS": "ab" * 32}, {"VISITOR_KEYS": "ab" * 32 + "," + "cd" * 32}, checks, {"APP_TOKEN_KEY": seed, **checks}, {"REVIEW_ADDRESS": f"{one} {two}"},
         ):
             r, out = self.run_loader("family-identity", stage_json=json.dumps({**whole, **more}))
             self.assertEqual(r.returncode, 0, out)

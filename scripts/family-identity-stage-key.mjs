@@ -4,6 +4,7 @@
 //   node scripts/family-identity-stage-key.mjs copies       beside it, the key it signs the copies of Family's keys with
 //   node scripts/family-identity-stage-key.mjs checks       beside it, the two accounts that a release's checks sign in as
 //   node scripts/family-identity-stage-key.mjs review       beside it, two addresses whose code is shown, for a made-up household of two
+//   node scripts/family-identity-stage-key.mjs visitors     beside it, the key by which Family's website states who its visitor is
 //   node scripts/family-identity-stage-key.mjs load         gives the Worker what the container holds, and says if a deploy may have lost it; then our agents the two shown addresses
 // `checks` and `review` take `anew` after them: new codes for the same two accounts, or two new addresses.
 // Run it on the primary jumpbox, after the apply that makes the container (family-identity-stage.tf has the
@@ -95,6 +96,8 @@ const NEXT = "FAMILY_IDENTITY_NEXT";
 
 /** What is added beside the federation key, by the word that asks for it. `anew`: what makes it, also a second time. */
 export const ADDED = {
+  // held by two: this service checks with it, and Family's website signs with it, whose loader takes it from here
+  visitors: { name: "VISITOR_KEYS", what: "the key that the website states its visitors with", first: () => randomBytes(32).toString("hex") },
   "app-token": { name: "APP_TOKEN_KEY", what: "an app-token key" },
   copies: { name: "COPIES_SIGNING_KEY", what: "a key that signs the copies", shown: true },
   checks: { name: "CHECK_ACCOUNTS", what: "the checks' accounts", anew: (_run, old) => checkAccounts(old) },
@@ -191,7 +194,7 @@ export function load(run = loader, ask = gh, now = Date.now, secrets = aws) {
  * Secrets Manager checks and does in one step: of two runs at once, for two keys or one, the later is refused and loses nobody's key.
  */
 export async function add(which, run = aws, early = tooEarly, again = false) {
-  const { name, what, shown, anew, right } = ADDED[which];
+  const { name, what, shown, anew, right, first = newSeedKey } = ADDED[which];
   if (again && !anew) throw new Error(`${what} is not replaced here; nothing was made`);
   const why = early(name);
   if (why) throw new Error(`${why}; nothing was made`);
@@ -212,7 +215,7 @@ export async function add(which, run = aws, early = tooEarly, again = false) {
   if (there && !again && right && !right(held[name])) throw new Error(`${CONTAINER} has a ${name} that wasn't made here: run \`${which} anew\`, then \`load\`; nothing was made`);
   if (there && !again) return `${CONTAINER} already has ${what}; nothing was made${half(held[name])}`;
   if (!there && again) throw new Error(`${CONTAINER} has no value to replace: run this without \`anew\`; nothing was made`);
-  const key = anew ? anew(run, held[name]) : newSeedKey();
+  const key = anew ? anew(run, held[name]) : first();
   const put = run(
     ["put-secret-value", ...AT, "--version-stages", NEXT, "--secret-string", "file:///dev/stdin", "--query", "VersionId", "--output", "text"],
     JSON.stringify({ ...held, [name]: key }),
@@ -228,7 +231,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const [, , which, anew, more] = process.argv;
     const fits = which === undefined || (which === "load" && anew === undefined) || (Object.hasOwn(ADDED, which) && (anew === undefined || (anew === "anew" && ADDED[which].anew)));
-    if (!fits || more !== undefined) throw new Error("usage: family-identity-stage-key.mjs [app-token | copies | checks [anew] | review [anew] | load]");
+    if (!fits || more !== undefined) throw new Error("usage: family-identity-stage-key.mjs [app-token | copies | visitors | checks [anew] | review [anew] | load]");
     console.log(await (which === undefined ? make() : which === "load" ? load() : add(which, aws, tooEarly, anew === "anew")));
   } catch (error) {
     console.error(error.message);
