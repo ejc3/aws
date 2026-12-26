@@ -131,7 +131,7 @@ class Together(unittest.TestCase):
         # Whatever staging's key is, its store and place aren't in this plan.
         texts[PARTS[1]], n = re.subn(r"(?m)^(      enabled   = )(?:true|false)\b", r"\1false", texts[PARTS[1]])
         assert n == 1
-        for setting, off in {} if stands else {"copies": "false", "place": "false", "armed": "false", "key__enabled": "false", "key__practised": "null", "key__rules_on": "false", "top__family_production_copier": "null"}.items():
+        for setting, off in {} if stands else {"copies": "false", "place": "false", "armed": "false", "key__enabled": "false", "key__practised": "null", "key__rules_on": "false", "key__by_hand": "null", "top__family_production_copier": "null"}.items():
             changes.setdefault(setting, off)  # each step is tried from off, whatever is on by now
         for setting, value in changes.items():
             where, name = setting.split("__") if "__" in setting else ("restores", setting)
