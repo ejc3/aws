@@ -18,6 +18,8 @@
 #                nextjs-ct, ejc3       mini-ssh-access-nextjs-ejc3              nextjs-ct-user-data.tf
 #   ci-mac       fcvm-arm, ubuntu      mac-vm-ci-ssh-access-fcvm                dev-user-data.tf (fcvm_mac_ssh_clients)
 #                nextjs-ct, ejc3       mac-vm-ci-ssh-access-nextjs-ejc3         nextjs-ct-user-data.tf
+#   macrun-06    fcvm-arm, ubuntu      macrun-06-ssh-access-fcvm                dev-user-data.tf (fcvm_mac_ssh_clients)
+#   macrun-17    nextjs-ct, ejc3       macrun-06-ssh-access-nextjs-ejc3         nextjs-ct-user-data.tf (17 the same)
 #   skevh-mac    nextjs-ct, skevh      mac-vm-skevh-ssh-access-nextjs-skevh     nextjs-ct-user-data.tf
 # (mini is the Mac mini host, mini-ssh.tf; ci-mac and skevh-mac are the Tart VMs on it, mac-vms.tf.)
 #
@@ -85,6 +87,21 @@ locals {
       user           = "ejcampbell"
       host_key_alias = "air"
       host_key       = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH6WPhY+fY3rXS9ax+hrdB6VUDEOzjEhG4GYT15FCtS2"
+      make_key       = true
+    }
+    # The leased MacRun Macs (macrun-ssh.tf), CI runners: each host key read on that Mac by a CI job, 2026-12-26; "" leaves it out of every client.
+    macrun-06 = {
+      hostname       = "macrun-06-ssh.cc-games.dev"
+      user           = "runner"
+      host_key_alias = "macrun-06"
+      host_key       = ""
+      make_key       = true
+    }
+    macrun-17 = {
+      hostname       = "macrun-17-ssh.cc-games.dev"
+      user           = "runner"
+      host_key_alias = "macrun-17"
+      host_key       = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFPAeHujin49lGH16TTtZTlgSS31RNVrP1bUPy2WE9gv"
       make_key       = true
     }
     # Colin's Windows PC: OpenSSH Server's host key (C:\ProgramData\ssh\ssh_host_ed25519_key.pub, read on the PC).
@@ -328,6 +345,13 @@ MAC_ALIAS=air
 MAC_SECRET=air-ssh-access-fcvm
 ${local.mac_ssh_client_setup}
 %{endif~}
+%{for n in keys(local.macrun_ssh_units)~}
+%{if contains(local.mac_ssh_pinned, "macrun-${n}")~}
+MAC_ALIAS=macrun-${n}
+MAC_SECRET=macrun-${n}-ssh-access-fcvm
+${local.mac_ssh_client_setup}
+%{endif~}
+%{endfor~}
 MAC_ALIAS=mini
 MAC_SECRET=mini-ssh-access-fcvm
 ${local.mac_ssh_client_setup}

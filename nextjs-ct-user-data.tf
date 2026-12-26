@@ -342,6 +342,8 @@ locals {
       air        = "air-ssh-access-nextjs-ejc3"
       mini       = "mini-ssh-access-nextjs-ejc3"
       ci-mac     = "mac-vm-ci-ssh-access-nextjs-ejc3"
+      macrun-06  = "macrun-06-ssh-access-nextjs-ejc3"
+      macrun-17  = "macrun-17-ssh-access-nextjs-ejc3"
     }
     colton = { colton-mac = "colton-mac-ssh-access-nextjs-colton" }
     colin  = { colin-pc = "colin-pc-ssh-access-nextjs-colin", colin-mac = "colin-mac-ssh-access-nextjs-colin" }

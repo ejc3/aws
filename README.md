@@ -3563,6 +3563,18 @@ to every member's by the owner's one pattern). Bring-up is Colin's steps 1 to 7 
 from `ports claim air`; step 7 installs `scripts/mac/air-AGENTS.md`, the owner's laptop instructions (builds go to the
 mini; no scratch drive and no attached phone, unlike `mac`).
 
+### SSH to the leased MacRun Macs: `ssh macrun-06`, `ssh macrun-17`
+
+The two rented CI Macs (`macrun-unit-06`, `macrun-unit-17`; `GITHUB-RUNNERS.md`), built like the Air's above (owner,
+2026-12-26): Cloudflare Access in front of each one's Remote Login at `macrun-NN-ssh.cc-games.dev` (`macrun-ssh.tf`), a
+connector LaunchAgent on the Mac, and the `mac-ssh-client.tf` installer with alias `macrun-NN` (user `runner`). Clients,
+each with its own token, are the owner's only: fcvm-arm `ubuntu` and the owner's container. The jumpbox keeps its own way,
+over Tailscale (`scripts/macrun-setup.sh`).
+
+Bring-up, per Mac, from the jumpbox: read its host key on the Mac (`/etc/ssh/ssh_host_ed25519_key.pub`) into
+`local.mac_ssh_macs`, apply, then `scripts/mac-ssh-connector-setup.sh macrun-NN --lan runner@<its Tailscale address>`.
+They are CI runners first: look, and clean up what a finished job left, but nothing heavy while a job runs.
+
 ### SSH to Colin's PC, and its screen: `ssh colin-pc`, Windows-MCP
 
 Colton's Mac's shape on a Windows PC (owner, 2026-10-20): Cloudflare Access in front of the PC's OpenSSH Server at

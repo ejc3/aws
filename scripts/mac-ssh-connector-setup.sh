@@ -56,7 +56,7 @@ CFD_VERSION=2026.9.3
 CFD_SHA256_DARWIN_ARM64_TGZ=587c2cfb1c230fe36c7fa7727da78be459dae028cabe8c001291999350f07095
 CFD_SHA256_DARWIN_ARM64_BIN=5472c1a01c84bc31b3021056a73b4e5774ddddefc572124ea8fdf6c340639f32
 
-usage() { echo "usage: mac-ssh-connector-setup.sh ALIAS [--bootstrap-port PORT | --lan SSH_DEST]   (ALIAS: mac, air, colton-mac, colin-mac, mini)" >&2; exit 2; }
+usage() { echo "usage: mac-ssh-connector-setup.sh ALIAS [--bootstrap-port PORT | --lan SSH_DEST]   (ALIAS: mac, air, colton-mac, colin-mac, mini, macrun-06, macrun-17)" >&2; exit 2; }
 ALIAS=${1:-}
 shift || true
 BOOTSTRAP_PORT=""
@@ -111,6 +111,14 @@ case "$ALIAS" in
     LABEL=com.ccgames.mini-ssh.cloudflared
     TOKEN_FILE=.cloudflared/mini-ssh.token
     LOG_FILE=Library/Logs/mini-ssh-cloudflared.log
+    ;;
+  # The leased MacRun Macs (macrun-ssh.tf). The first run goes straight to the Mac: --lan runner@<its Tailscale address>.
+  macrun-06 | macrun-17)
+    TUNNEL_SECRET=$ALIAS-ssh-tunnel-token
+    CLIENTS="fcvm:ubuntu nextjs:ejc3"
+    LABEL=com.ccgames.$ALIAS-ssh.cloudflared
+    TOKEN_FILE=.cloudflared/$ALIAS-ssh.token
+    LOG_FILE=Library/Logs/$ALIAS-ssh-cloudflared.log
     ;;
   # The Tart VMs on the mini (mac-vms.tf), set up INSIDE the guest through `tart exec` on the host, so --lan names the
   # host. The guest's admin has passwordless sudo (the Cirrus Labs image), so step 2 needs nobody at the VM. One tunnel
