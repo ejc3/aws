@@ -2526,7 +2526,7 @@ sent to an agent or written in a message.
 ## Family production's key service
 
 `family-prod-identity.tf` prepares the first production step of Family's identity service, the Worker `family-identity`
-(dolphin-labs-hq/dolphin-labs#8192). Both of its switches are off, and with them off a plan shows no change. dolphin-labs
+(dolphin-labs-hq/dolphin-labs#8192). Its switches are off and its list of paths is empty, and like that a plan shows no change. dolphin-labs
 releases the Worker's code. **The owner says yes to each step before it is applied.** "The same for every step", under "Family
 production: switching it on, in order", holds here too.
 
@@ -2596,6 +2596,21 @@ switch off by itself makes the plan fail.
   everything it holds, and the spare key.
 - **From stage `keys` on the Worker is never deleted.** Its storage is the directory of every account, household and wrapped
   key. To stop the service, a release shuts it.
+
+**Who calls it from production.** `family_prod_identity_callers_enabled`, after step 4, makes a service token for Family's
+production API server (`family-prod-server-directory`) and one for its website (`family-prod-website-directory`), both admitted to
+the whole host, and keeps the halves of each as `FAMILY_DIRECTORY_ACCESS_ID` and `FAMILY_DIRECTORY_ACCESS_SECRET` in a secret here
+that only administration reads: `family-prod/directory-access` and `workers-prod/family-web/terraform`. Then, on the primary
+jumpbox, in the applied checkout: `scripts/family-prod-directory-access.sh server` puts the server's into
+`constellation/prod/family-directory-access` in Family's production account, which Family's stack makes (if it isn't there, the
+script says so and stores nothing), and `scripts/family-prod-directory-access.sh website` gives the website's to the Worker
+`family-web`, which has to be up. The change watch reports that second load, since it isn't a release. Both tokens last a year,
+and every plan warns in the last 60 days.
+
+**The phone app's addresses.** `family_prod_identity_app_paths` is empty. Each path named there, as `v1/app/example-name`, gets
+an Access application of its own with no sign-in. Access also matches whatever is under a path, so name only an address with
+nothing beneath it. A path that isn't one part under `v1/app/`, or that isn't on `family_prod_identity_agreed_paths` (what the owner has
+said yes to for production, empty now), stops the plan. A caller's token passes Cloudflare's sign-in and nothing more.
 
 ## Family production backup and recovery
 
