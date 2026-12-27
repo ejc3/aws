@@ -38,7 +38,7 @@ resource "aws_iam_role_policy_attachment" "dolphin_labs_family_testflight_prod_r
 }
 
 locals {
-  family_production_build = "off"
+  family_production_build = "on"
 
   # The addresses that dolphin-labs apps/family/apple/check-server.sh takes for a production build, and no others.
   family_testflight_prod_variables = {
