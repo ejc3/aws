@@ -10,15 +10,21 @@
 #   memory    8 GiB per vCPU: memory-bound work
 #   storage   8 GiB per vCPU plus large local NVMe (/mnt/nvme, gone with the box): local-disk-bound work
 #   kvm       bare metal, for /dev/kvm (fcvm, firecracker); the owner's slots only, never a member's
+#   kvm-amd   bare metal AMD (x86_64), for /dev/kvm on AMD (SVM, nested page tables); the owner's only
 #   kvm-net   bare metal with 300 Gbit/s of network (kvm-96 has 40): VMs whose data arrives over it; the owner's only
 #   kvm-gpu   bare metal with NVIDIA GPUs bound to vfio-pci, for GPU passthrough into fcvm microVMs; the owner's only
 #
 # Compute, general, memory and storage sizes are 32, 48, 96 and 192 vCPU. No Graviton c, m or r type has 24 vCPU
-# (there is no 6xlarge), so 32 is the smallest. Everything is Graviton (arm64), the launch templates' AMI, except kvm-gpu-96.
+# (there is no 6xlarge), so 32 is the smallest. Everything is Graviton (arm64), the launch templates' AMI, except kvm-amd-96 and kvm-gpu-96.
 # A fallback AZ that does not offer a type skips it (us-west-1 has no i8g, i8ge or i4g and no 9th-generation types).
 #
 # The CPU KVM sizes are 64, 96 and 192 vCPU. The 64-vCPU Graviton3 metal types and r8g.metal-24xl are EBS-only;
 # all four are offered in the home AZ (us-east-2c) and 13 fallback AZs (checked 2026-11-28).
+#
+# kvm-amd-96 is c8a.metal-24xl, then m8a.metal-24xl: AMD EPYC, x86_64, 96 vCPU, 192 and 384 GiB, EBS only. us-east-2a/b/c,
+# us-east-1 and us-west-2 offer both, us-west-1 neither (checked 2026-12-27). It launches like the other x86 type below, with
+# the site's x86_64 image, and has no GPU step and no reboot: KVM on AMD needs nothing on the kernel command line. It counts
+# against the Standard spot quota, as the Graviton flavors do, and like them falls back to other AZs only with --fallback.
 #
 # kvm-gpu-64 is g5g.metal alone: 64 vCPU, 128 GiB, two NVIDIA T4G, and the only Graviton metal type with a GPU. It is not
 # offered in us-east-2 at all (us-west-2a/b/c and us-east-1a-d offer it, checked 2026-10-22), so it launches only at a
@@ -28,8 +34,8 @@
 # a kvm-gpu-64 but not a kvm-gpu-96, and us-west-1 offers only g4dn.metal.
 #
 # kvm-gpu-96 is g4dn.metal alone: 96 vCPU, 384 GiB, eight NVIDIA T4 and 1.8 TB of local NVMe, x86_64 (Intel), offered in
-# us-east-2a/b/c (checked 2026-10-22), so it launches at home on the persistent volume. It is the one x86 type: the
-# templates boot arm64, so `pbox` launches it with --image-id set to the site's x86_64 build of the same Ubuntu image
+# us-east-2a/b/c (checked 2026-10-22), so it launches at home on the persistent volume. It is x86, as kvm-amd-96 is: the
+# templates boot arm64, so `pbox` launches an x86 type with --image-id set to the site's x86_64 build of the same Ubuntu image
 # (var.parallel_box_ami_ohio_x86 at home, each fallback site's x86 image elsewhere), published in /infra/parallel-box and
 # pinned by exact ARN in parallel-box-control and parallel-box-fallback. Intel needs intel_iommu=on for VFIO, so its first
 # boot puts that on the kernel command line and reboots once (pbox_gpu_iommu_reboot below).
@@ -62,6 +68,7 @@ locals {
     "kvm-96"      = ["c8g.metal-24xl", "c8gd.metal-24xl", "m8g.metal-24xl", "m8gd.metal-24xl", "r8g.metal-24xl"]
     "kvm-192"     = ["c8g.metal-48xl", "c8gd.metal-48xl", "c9g.metal-48xl", "c9gd.metal-48xl", "m8g.metal-48xl", "m8gd.metal-48xl"]
     "kvm-net-96"  = ["c8gn.metal-24xl"]
+    "kvm-amd-96"  = ["c8a.metal-24xl", "m8a.metal-24xl"]
     "kvm-gpu-64"  = ["g5g.metal"]
     "kvm-gpu-96"  = ["g4dn.metal"]
   }

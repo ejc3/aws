@@ -389,9 +389,10 @@ the old volumes, the move snapshots, the launch templates and the security group
 only copy (`prevent_destroy`). `scripts/parallel-box.sh` reads the region from `/infra/parallel-box`, published from
 `local.parallel_box_region`. `pbox up N FLAVOR` needs a flavor (`pbox-flavors.tf`: compute, general, memory or storage at 32,
 48, 96 or 192 vCPU, kvm-64/kvm-96/kvm-192, kvm-gpu-64, a g5g.metal with its two T4G GPUs on vfio-pci for passthrough, which
-only the fallback sites offer (a GPU flavor implies `--fallback`: every region that offers the type), or kvm-gpu-96, an x86 g4dn.metal with eight T4, at home: the one x86
-type, launched with `--image-id` set to the site's x86_64 build of the same Ubuntu image (published in `/infra/parallel-box`,
-pinned by exact ARN in both launch grants), whose first boot adds `intel_iommu=on iommu=pt` and reboots once
+only the fallback sites offer (a GPU flavor implies `--fallback`: every region that offers the type), kvm-amd-96, a c8a.metal-24xl or m8a.metal-24xl (AMD,
+x86_64, no GPU step and no reboot, Standard spot quota), or kvm-gpu-96, an x86 g4dn.metal with eight T4, at home. An x86
+type is launched with `--image-id` set to the site's x86_64 build of the same Ubuntu image (published in `/infra/parallel-box`,
+pinned by exact ARN in both launch grants); the GPU one's first boot adds `intel_iommu=on iommu=pt` and reboots once
 (`pbox_gpu_iommu_reboot`, marker `/var/lib/pbox-iommu-reboot`); both GPU flavors against the G spot quota, 96 vCPU in us-east-2,
 us-west-2 and us-east-1; a quota refusal names its limit and value, and pbox cancels that region's spot requests still open or active
 after their instance is gone (`ec2:CancelSpotInstanceRequests` in `pbox-flavor-types`, never the persistent boxes') and retries once; the script's FLAVORS and the IAM deny `pbox-flavor-types` follow that one menu, and a
