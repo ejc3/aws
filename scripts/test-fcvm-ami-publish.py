@@ -4464,12 +4464,58 @@ class ProdPublisherTests(unittest.TestCase):
                 raise MODULE.Busy("held")
         with mock.patch.object(MODULE, "ProdPublisher", Held):
             self.assertEqual(MODULE.prod_handler({"action": "promote-prod", "receipt": self.receipt}, None), {"status": "busy"})
-        # Any other failure is still a failed release.
+        # Any other failure is still a failed release, naming the exception class (and AWS operation/code) without details.
         class Broken:
             def prod_event(self, event):
-                raise KeyError("x")
-        with mock.patch.object(MODULE, "ProdPublisher", Broken), self.assertRaisesRegex(RuntimeError, "prod image release failed"):
+                raise KeyError("secret-request-detail")
+        with mock.patch.object(MODULE, "ProdPublisher", Broken), self.assertRaises(RuntimeError) as raised:
             MODULE.prod_handler({"action": "promote-prod", "receipt": self.receipt}, None)
+        self.assertEqual(str(raised.exception),
+                         "prod image release failed (KeyError); inspect the bounded publication journal")
+        self.assertNotIn("secret-request-detail", str(raised.exception))
+
+        class FakeClientError(Exception):
+            def __init__(self, code, message, operation_name):
+                super().__init__(message)
+                self.response = {"Error": {"Code": code, "Message": message}}
+                self.operation_name = operation_name
+
+        class AwsBroken:
+            def prod_event(self, event):
+                raise FakeClientError("Throttling", "account 123456789012 rate exceeded", "GetMetricData")
+            def gate(self, event):
+                raise FakeClientError("AccessDeniedException", "arn:aws:iam::123456789012:role/secret", "PutParameter")
+            def run(self, event):
+                raise FakeClientError("InternalError", "internal secret", "ModifyLaunchTemplate")
+
+        with mock.patch.object(MODULE, "ProdPublisher", AwsBroken), self.assertRaises(RuntimeError) as raised:
+            MODULE.prod_handler({"action": "promote-prod", "receipt": self.receipt}, None)
+        self.assertEqual(
+            str(raised.exception),
+            "prod image release failed (FakeClientError: GetMetricData: Throttling); inspect the bounded publication journal",
+        )
+        self.assertNotIn("123456789012", str(raised.exception))
+        self.assertNotIn("rate exceeded", str(raised.exception))
+
+        with mock.patch.object(MODULE, "Publisher", AwsBroken), self.assertRaises(RuntimeError) as raised:
+            MODULE.gate_handler({"action": "status"}, None)
+        self.assertEqual(
+            str(raised.exception),
+            "release gate failed (FakeClientError: PutParameter: AccessDeniedException); inspect the bounded publication journal",
+        )
+        self.assertNotIn("123456789012", str(raised.exception))
+
+        with mock.patch.object(MODULE, "Publisher", AwsBroken), self.assertRaises(RuntimeError) as raised:
+            MODULE.lambda_handler({"action": "publish"}, None)
+        self.assertEqual(
+            str(raised.exception),
+            "validated image publication failed (FakeClientError: ModifyLaunchTemplate: InternalError); inspect the bounded publication journal",
+        )
+        self.assertNotIn("internal secret", str(raised.exception))
+
+        # Unsafe/non-token characters in code or operation are dropped rather than echoed.
+        bad = FakeClientError("Bad Code With Spaces", "secret", "Op/With/Slash")
+        self.assertEqual(MODULE.safe_failure_detail(bad), "FakeClientError")
 
     def test_an_orphaned_publisher_lock_is_refused_for_an_administrator_not_busy(self):
         # publication_lock keeps its lock when recovery fails, and a timeout or a lost put_item response leaves one too.
