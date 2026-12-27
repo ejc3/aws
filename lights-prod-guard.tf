@@ -98,6 +98,16 @@ locals {
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = [local.lights_prod_guard_admin, local.lights_prod_guard_job, local.lights_prod_guard_scheduler] } }
       },
       {
+        Sid      = "OnlyAdministrationWiresTheJob"
+        Effect   = "Deny"
+        Action   = ["lambda:CreateEventSourceMapping", "lambda:UpdateEventSourceMapping"]
+        Resource = "*"
+        Condition = {
+          ArnLike      = { "lambda:FunctionArn" = ["arn:aws:lambda:${local.lights_prod_guard_here}:function:lights-erasure-prod", "arn:aws:lambda:${local.lights_prod_guard_here}:function:lights-erasure-prod:*"] }
+          ArnNotEquals = { "aws:PrincipalArn" = local.lights_prod_guard_admin }
+        }
+      },
+      {
         Sid      = "TheAccountStaysUnderThesePolicies"
         Effect   = "Deny"
         Action   = "organizations:LeaveOrganization"

@@ -37,20 +37,33 @@ def policy(name):
     got = []
     for part in re.split(r"\n      \{\n", fill(body))[1:]:
         one = lambda key: re.findall(r'"([^"]+)"', re.search(r"(?ms)^\s+%s\s+= (\[.*?\]|\"[^\"]*\")" % key, part).group(1))
+        op = re.search(r'(\w+)\s*=\s*\{\s*"aws:PrincipalArn"\s*=', part)
         exempt = re.search(r'"aws:PrincipalArn" = (\[.*?\]|"[^"]*")', part)
+        fn_arn = re.search(r'"lambda:FunctionArn" = (\[.*?\]|"[^"]*")', part)
         got.append({
             "sid": one("Sid")[0], "effect": one("Effect")[0],
-            "action": one("Action") if re.search(r"(?m)^\s+Action ", part) else None,
+            "action": one("Action") if re.search(r"(?m)^\s+Action\s*=", part) else None,
             "but": one("NotAction") if "NotAction" in part else [],
             "resource": one("Resource"),
+            "op": op.group(1) if op else None,
             "exempt": re.findall(r'"([^"]+)"', exempt.group(1)) if exempt else [],
+            "fn_arn": re.findall(r'"([^"]+)"', fn_arn.group(1)) if fn_arn else [],
         })
     return got
 
 
-def denied(statements, who, action, resource):
+def denied(statements, who, action, resource, fn_arn=None):
     hit = lambda patterns, value: any(fnmatch.fnmatchcase(value, p) for p in patterns)
-    return any(s["effect"] == "Deny" and who not in s["exempt"] and hit(s["resource"], resource)
+    def principal_hit(s):
+        if s["op"] is None:
+            return True
+        if s["op"] == "ArnNotEquals":
+            return who not in s["exempt"]
+        if s["op"] == "ArnEquals":
+            return who in s["exempt"]
+        return False
+    return any(s["effect"] == "Deny" and principal_hit(s) and hit(s["resource"], resource)
+               and (not s["fn_arn"] or (fn_arn is not None and hit(s["fn_arn"], fn_arn)))
                and (hit(s["action"], action) if s["action"] else not hit(s["but"], action)) for s in statements)
 
 
@@ -84,6 +97,14 @@ class GuardTests(unittest.TestCase):
                 self.assertTrue(denied(SCP, who, action, on), (who, action, on))
             self.assertFalse(denied(SCP, ADMIN, action, on), (action, on))
         self.assertTrue(denied(SCP, APPLIER, "organizations:LeaveOrganization", "arn:aws:organizations::1:account/x"))
+        for action in ("lambda:CreateEventSourceMapping", "lambda:UpdateEventSourceMapping"):
+            for who in (APPLIER, ROOT_USER):
+                self.assertTrue(denied(SCP, who, action, "*", fn_arn=FUNCTION), (who, action))
+            self.assertFalse(denied(SCP, ADMIN, action, "*", fn_arn=FUNCTION), action)
+            self.assertFalse(denied(SCP, APPLIER, action, "*", fn_arn=FUNCTION.replace("prod", "stage")), action)
+        for s in RCP + SCP:
+            if s["exempt"]:
+                self.assertEqual(s["op"], "ArnNotEquals", s["sid"])
 
     def test_administration_the_site_and_the_job_still_work(self):
         photos, sequences, ledger = FILES
@@ -114,7 +135,7 @@ class GuardTests(unittest.TestCase):
             self.assertRegex(CODE, r"%s\s+= aws_organizations_policy\.lights_prod_%s\.id" % (name, name))
         squeezed = lambda text: re.sub(r"[ \t]+", " ", text)
         wait = "depends_on = [aws_organizations_policy_attachment.lights_prod_guard]"
-        self.assertEqual((squeezed(ERASURE).count(wait), squeezed(ARCHIVES).count(wait)), (3, 2))
+        self.assertEqual((squeezed(ERASURE).count(wait), squeezed(ARCHIVES).count(wait)), (7, 2))
         # The names written out here are the names the resources get.
         for text, name in ((ARCHIVES, 'bucket = "lights-gear-photos-archive-prod-${'), (ARCHIVES, 'bucket = "lights-own-shows-archive-prod-${'),
                            (ERASURE, 'bucket   = "lights-erasures-${each.key}-${'), (ARCHIVES, 'name     = "lights-photos-worker-prod"'),

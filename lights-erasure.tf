@@ -363,6 +363,7 @@ resource "aws_cloudwatch_log_group" "lights_erasure" {
   for_each          = local.lights_erasure_sites
   name              = "/aws/lambda/${local.lights_erasure_name[each.key]}"
   retention_in_days = 400
+  depends_on        = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
 }
 
 data "archive_file" "lights_erasure" {
@@ -444,7 +445,8 @@ resource "aws_iam_role" "lights_erasure_scheduler" {
       Condition = { StringEquals = { "aws:SourceAccount" = local.constellation_account_id } }
     }]
   })
-  tags = { Name = "${local.lights_erasure_name[each.key]}-scheduler", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  tags       = { Name = "${local.lights_erasure_name[each.key]}-scheduler", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  depends_on = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
 }
 
 resource "aws_iam_role_policy" "lights_erasure_scheduler" {
@@ -559,6 +561,7 @@ resource "aws_cloudwatch_metric_alarm" "lights_erasure" {
   evaluation_periods  = each.value.periods
   treat_missing_data  = each.value.missing
   alarm_actions       = [data.aws_sns_topic.constellation_alerts.arn]
+  depends_on          = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
 }
 
 resource "aws_cloudwatch_metric_alarm" "lights_erasure_errors" {
@@ -576,6 +579,7 @@ resource "aws_cloudwatch_metric_alarm" "lights_erasure_errors" {
   evaluation_periods  = 1
   treat_missing_data  = "notBreaching"
   alarm_actions       = [data.aws_sns_topic.constellation_alerts.arn]
+  depends_on          = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
 }
 
 output "lights_erasure" {
