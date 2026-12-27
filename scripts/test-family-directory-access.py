@@ -184,6 +184,9 @@ class Script(unittest.TestCase):
         self.assertEqual(self.run_it(**{name: "x" for name in ("ACCOUNT", "ID", "SECRET", "TOKEN", "line")})[0], 0)
 
 
+KEYS = ("ab" * 32, "cd" * 32)
+
+
 class Loader(unittest.TestCase):
     """scripts/workers-stage-secrets.sh family, run for real against stand-ins: what the website's Worker gets."""
 
@@ -192,21 +195,27 @@ import os, sys
 from pathlib import Path
 where = sys.argv[sys.argv.index("--secret-id") + 1]
 open(Path(os.environ["HERE"]) / "asked", "a").write(where + "\\n")
+if where != "workers-stage/family-identity" and "STATES" in os.environ: open(Path(os.environ["HERE"]) / "handed", "w").write("on")
 if where == "workers-stage/family/terraform" and os.environ["HELD"]: print(os.environ["HELD"])
 elif where == "cloudflare-workers-deploy-token": print("example-deploy-token")
+elif where == "workers-stage/family-identity" and os.environ.get("DIRECTORY") == "DENIED": sys.exit("An error occurred (AccessDeniedException)")
+elif where == "workers-stage/family-identity" and os.environ.get("DIRECTORY"): print(os.environ["DIRECTORY"])
 else: sys.exit("An error occurred (ResourceNotFoundException)")
 """
 
-    def load(self, held):
+    def load(self, held, directory=""):
         with tempfile.TemporaryDirectory() as tmp:
             here = Path(tmp)
             (here / "aws").write_text(self.SITE_AWS)
             (here / "npx").write_text('#!/bin/sh\necho "$*" > "$HERE/args"\ncat > "$HERE/worker"\necho "Successfully created"\n')
             for name in ("aws", "npx"):
                 (here / name).chmod(0o700)
-            env = {"HERE": tmp, "HOME": tmp, "PATH": f"{tmp}:{os.environ['PATH']}", "HELD": held if isinstance(held, str) else json.dumps(held)}
+            env = {"HERE": tmp, "HOME": tmp, "PATH": f"{tmp}:{os.environ['PATH']}", "HELD": held if isinstance(held, str) else json.dumps(held),
+                   "DIRECTORY": directory if isinstance(directory, str) else json.dumps(directory), "STATES": "exported"}
             r = subprocess.run(["bash", str(ROOT / "scripts/workers-stage-secrets.sh"), "family"], capture_output=True, text=True, env=env, timeout=60)
-            self.assertFalse(any(half[:10] in r.stdout + r.stderr for half in HALVES.values()), "a half was shown")
+            self.assertFalse(any(half[:10] in r.stdout + r.stderr for half in (*HALVES.values(), *KEYS)), "a half or a key was shown")
+            self.assertNotIn(KEYS[0], (here / "args").read_text() if (here / "args").exists() else "")
+            self.assertFalse((here / "handed").exists(), "what the directory's container holds was handed on, by a name the caller exported")
             given = json.loads((here / "worker").read_text()) if (here / "worker").exists() else None
             self.assertEqual(r.returncode == 0, given is not None, r.stderr)
             if given is not None:
@@ -214,7 +223,20 @@ else: sys.exit("An error occurred (ResourceNotFoundException)")
             return given, set((here / "asked").read_text().split())
 
     def test_the_worker_gets_the_token_and_nothing_else(self):
-        self.assertEqual(self.load(HALVES), (HALVES, {"workers-stage/family/terraform", "cloudflare-workers-deploy-token"}))
+        asked = {"workers-stage/family/terraform", "workers-stage/family-identity", "cloudflare-workers-deploy-token"}
+        self.assertEqual(self.load(HALVES), (HALVES, asked))
+        # the directory's container is there, and has no such key yet
+        self.assertEqual(self.load(HALVES, {"AWS_FEDERATION_SIGNING_KEYS": "x"}), (HALVES, asked))
+
+    def test_with_the_directorys_visitor_key_the_worker_gets_that_too_and_nothing_else_of_it(self):
+        held = {"AWS_FEDERATION_SIGNING_KEYS": "example-signing-key", "VISITOR_KEYS": KEYS[0], "CHECK_ACCOUNTS": "example"}
+        self.assertEqual(self.load(HALVES, held)[0], {**HALVES, "FAMILY_DIRECTORY_VISITOR_KEY": KEYS[0]})
+        # of two the first is the newer: the directory knows both, and the website signs with one
+        self.assertEqual(self.load(HALVES, {**held, "VISITOR_KEYS": ",".join(KEYS)})[0], {**HALVES, "FAMILY_DIRECTORY_VISITOR_KEY": KEYS[0]})
+
+    def test_a_key_that_is_none_or_a_container_that_cannot_be_read_loads_nothing(self):
+        for bad in ("DENIED", "not json", "[]", *({"VISITOR_KEYS": v} for v in ("", "x", KEYS[0][1:], KEYS[0].upper(), ",".join((*KEYS, KEYS[0])), 5, ["a"]))):
+            self.assertIsNone(self.load(HALVES, bad)[0], str(bad)[:20])
 
     def test_half_a_token_or_anything_beside_it_loads_nothing(self):
         one, two = HALVES.items()
