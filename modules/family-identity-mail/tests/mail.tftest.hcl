@@ -68,6 +68,19 @@ run "whom_the_sandbox_lets_it_mail_is_one_more_right_and_still_one_address" {
   }
 }
 
+run "confirmed_people_are_single_addresses_and_still_one_sender" {
+  command = plan
+  variables { confirmed_people = true }
+  assert {
+    condition = jsondecode(aws_iam_role_policy.mail.policy).Statement[0] == jsondecode(jsonencode({
+      Sid       = "SendFromTheOneAddress", Effect = "Allow", Action = "ses:SendEmail"
+      Resource  = ["arn:aws:ses:us-west-1:111122223333:identity/mail.example.com", "arn:aws:ses:us-west-1:111122223333:identity/*@*"]
+      Condition = { StringEquals = { "ses:FromAddress" = "sign-in@mail.example.com" } }
+    }))
+    error_message = "Only single addresses, and only from the one sender."
+  }
+}
+
 run "any_recipient_identity_is_refused" {
   command = plan
   variables { recipient_identity_arns = ["arn:aws:ses:us-west-1:111122223333:identity/*"] }
