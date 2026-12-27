@@ -132,7 +132,7 @@ class ContainerTests(unittest.TestCase):
         values = dict(re.findall(r"(?m)^    ([A-Z_]+)\s+= (.+)$", ver))
         self.assertEqual(set(values), {"ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL",
                                        "ACCESS_TOKEN_URL", "ACCESS_JWKS_URL", "ACCESS_ISSUER", "LIGHTS_SITE",
-                                       "LIGHTS_SERVICE_SECRET"})
+                                       "LIGHTS_SERVICE_SECRET", "APPLE_SERVICES_ID"})
         for name, value in values.items():
             # A reference, or a string built only from references: never a literal value.
             self.assertRegex(value, r'^(local|cloudflare_|random_password)\S*$|^"\$\{local\.lights_mcp_oidc_base\}/\w+"$|^"https://\$\{local\.lights_stage_hostname\}"$', name)
@@ -140,6 +140,10 @@ class ContainerTests(unittest.TestCase):
         self.assertEqual(values["LIGHTS_SERVICE_SECRET"], "random_password.constellation_lights_service.result")
         self.assertIn("LIGHTS_SERVICE_SECRET = random_password.constellation_lights_service.result", VISION)
         self.assertEqual(values["LIGHTS_SITE"], '"https://${local.lights_stage_hostname}"')
+        # Sign in with Apple's Services ID: public, written once, and never the app's own id.
+        self.assertEqual(values["APPLE_SERVICES_ID"], "local.lights_apple_services_id")
+        self.assertRegex(TF, r'(?m)^  lights_apple_services_id = "dev\.dolphinlabs\.lights\.web"$')
+        self.assertNotIn("APPLE_TEST_ISSUER", code(TF))
         required = set(re.search(r'if sys.argv\[1\] == "lights-mcp":.*?required = \{(.*?)\}', LOADER, re.S).group(1)
                        .replace('"', "").replace("\n", " ").replace(" ", "").split(","))
         self.assertEqual(required, set(values))
