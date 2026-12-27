@@ -4565,6 +4565,9 @@ tries only those with at least that much memory (`kvm-96`: `c8gd.metal-24xl` has
 `kvm-192`: 384, 384 and 768). `pbox up N kvm-96 --local-nvme --min-memory 384` tries `m8gd.metal-24xl` alone. A floor no
 type meets launches nothing, and an occupied slot with a smaller type is left alone, as above.
 
+`kvm-net-96` is a `c8gn.metal-24xl`: 96 vCPU, 192 GiB and 300 Gbit/s of network, where the `kvm-96` types have 40. Use it
+only for work bound by the network, such as starting VMs whose snapshots are in S3.
+
 `kvm-gpu-64` is a `g5g.metal` (Graviton2, 64 vCPU, 128 GiB, two NVIDIA T4G) for GPU passthrough into fcvm microVMs:
 `/dev/kvm`, the SMMU on, `vfio-pci` loaded at boot, and every NVIDIA function bound to `vfio-pci` by a persistent
 `driverctl` override (no NVIDIA driver on the host). `ubuntu` may open `/dev/vfio/*` (group `kvm`) and has an unlimited

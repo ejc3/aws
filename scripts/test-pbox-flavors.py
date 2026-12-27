@@ -85,7 +85,7 @@ class Menu(unittest.TestCase):
             self.assertEqual([n for n in names if n.startswith(shape + "-")],
                              [f"{shape}-{s}" for s in (32, 48, 96, 192)])
         self.assertEqual([n for n in names if n.startswith("kvm-")],
-                         ["kvm-64", "kvm-96", "kvm-192", "kvm-gpu-64", "kvm-gpu-96"])
+                         ["kvm-64", "kvm-96", "kvm-192", "kvm-net-96", "kvm-gpu-64", "kvm-gpu-96"])
 
     def test_no_flavor_is_under_24_vcpu_and_every_type_has_the_flavors_size(self):
         for f, (vcpu, mem, _, _, types) in script_menu().items():
@@ -98,8 +98,9 @@ class Menu(unittest.TestCase):
     def test_every_type_but_the_x86_gpu_one_is_graviton_and_each_is_in_exactly_one_flavor(self):
         seen = {}
         for f, (_, _, _, _, types) in script_menu().items():
-            # spot capacity varies by type: never one alone, but for the GPU metal types, one per flavor
-            if not f.startswith("kvm-gpu-"):
+            # spot capacity varies by type: never one alone, but for the GPU and the 300 Gbit/s metal types, one per
+            # flavor (c8gn.metal-24xl is the only Graviton metal type of that size and network in us-east-2)
+            if not f.startswith(("kvm-gpu-", "kvm-net-")):
                 self.assertGreaterEqual(len(types), 2, f)
             for t in types:
                 # Graviton names: family letter(s), generation, "g", options -- the templates' AMI is arm64
