@@ -34,11 +34,11 @@ else:
 
 
 class Wiring(unittest.TestCase):
-    def test_no_plan_needs_a_private_value_and_both_are_off(self):
+    def test_no_plan_needs_a_private_value_and_both_are_on(self):
         # applies run from a fresh worktree, which has no terraform.tfvars
         for account, name in (("prod", "family-production-alerts.tf"), ("backup", "family-production-backup.tf")):
             text = (ROOT / name).read_text()
-            self.assertRegex(text, rf'variable "family_{account}_alerts_enabled" \{{\n  type\s+= bool\n  default\s+= false')
+            self.assertRegex(text, rf'variable "family_{account}_alerts_enabled" \{{\n  type\s+= bool\n  default\s+= true')
             self.assertNotRegex(text, r"family_\w+_alert_(email|telegram_secret_arn)")
             call = re.search(rf'module "family_{account}_alerts" \{{\n(.*?)^\}}', text, re.M | re.S)[1]
             self.assertRegex(call, r"email_endpoint\s+= local\.browser_manager_owner\b")

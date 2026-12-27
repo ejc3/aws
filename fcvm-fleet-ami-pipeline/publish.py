@@ -2863,6 +2863,25 @@ class ProdRendersPublisher(ProdPublisher):
         return {"status": "promoted", **receipt}
 
 
+SAFE_ERROR_TOKEN = re.compile(r"\A[A-Za-z0-9._-]{1,80}\Z")
+
+
+def safe_failure_detail(error):
+    """Name the exception class and, for an AWS error, its operation and code, with no message or request detail."""
+    name = type(error).__name__
+    kind = name if SAFE_ERROR_TOKEN.fullmatch(name) else "Exception"
+    response = getattr(error, "response", None)
+    err = response.get("Error") if isinstance(response, dict) else None
+    code = err.get("Code") if isinstance(err, dict) else None
+    operation = getattr(error, "operation_name", None)
+    parts = [kind]
+    if isinstance(operation, str) and SAFE_ERROR_TOKEN.fullmatch(operation):
+        parts.append(operation)
+    if isinstance(code, str) and SAFE_ERROR_TOKEN.fullmatch(code):
+        parts.append(code)
+    return ": ".join(parts)
+
+
 def prod_handler(event, context):
     """The prod image release function: the pair's actions (ProdPublisher) and the renders track's (ProdRendersPublisher)."""
     try:
@@ -2874,8 +2893,10 @@ def prod_handler(event, context):
     except Busy:
         # Nothing ran: ejc3/fcvm prod_release.py asks again, as it does the coordinator release.
         return {"status": "busy"}
-    except Exception:
-        raise RuntimeError("prod image release failed; inspect the bounded publication journal") from None
+    except Exception as error:
+        raise RuntimeError(
+            f"prod image release failed ({safe_failure_detail(error)}); inspect the bounded publication journal"
+        ) from None
 
 
 def gate_handler(event, context):
@@ -2888,8 +2909,10 @@ def gate_handler(event, context):
     except Busy:
         # Terraform or another publisher holds the backend lock; nothing ran (#1411).
         return {"status": "busy"}
-    except Exception:
-        raise RuntimeError("release gate failed; inspect the bounded publication journal") from None
+    except Exception as error:
+        raise RuntimeError(
+            f"release gate failed ({safe_failure_detail(error)}); inspect the bounded publication journal"
+        ) from None
 
 
 def lambda_handler(event, context):
@@ -2897,6 +2920,8 @@ def lambda_handler(event, context):
         if event == {"action": "check-copy-sdk"}:
             return copy_sdk_status()
         return Publisher().run(event)
-    except Exception:
-        # SDK errors may contain request details. Only a static failure escapes.
-        raise RuntimeError("validated image publication failed; inspect the bounded publication journal") from None
+    except Exception as error:
+        # SDK errors may contain request details; expose only the class and AWS operation/code tokens.
+        raise RuntimeError(
+            f"validated image publication failed ({safe_failure_detail(error)}); inspect the bounded publication journal"
+        ) from None

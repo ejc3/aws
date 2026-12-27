@@ -53,6 +53,22 @@ variable "only_to" {
   }
 }
 
+variable "recipient_identity_arns" {
+  type        = list(string)
+  default     = []
+  description = "In Amazon's sandbox SES also asks for the right on the verified identity of whom it mails. Mail comes from the sender's address all the same."
+  validation {
+    condition     = alltrue([for arn in var.recipient_identity_arns : can(regex("^${split("identity/", var.sender.identity_arn)[0]}identity/[a-z0-9.-]+$", arn))])
+    error_message = "Each must be one SES domain identity beside the sender's own, without a wildcard."
+  }
+}
+
+variable "confirmed_people" {
+  type        = bool
+  default     = false
+  description = "The same for people: mail may go to every single address that this account has confirmed with Amazon. `*@*` is an address, never a whole domain."
+}
+
 variable "federation" {
   type = object({
     oidc_provider_arn = string
@@ -73,6 +89,7 @@ variable "federation" {
 data "aws_caller_identity" "current" {}
 
 locals {
+  people = var.confirmed_people ? ["${split("identity/", var.sender.identity_arn)[0]}identity/*@*"] : []
   issuer = split(":oidc-provider/", var.federation.oidc_provider_arn)[1]
 
   # As modules/family-key-broker's trust: the service's own federation token, for this audience and subject.
@@ -101,11 +118,11 @@ locals {
         Effect = "Allow"
         Action = "ses:SendEmail"
         # In Amazon's sandbox SES also asks for the right on the recipient's own verified identity. Nothing is sent FROM it: the address below.
-        Resource = compact([
+        Resource = concat(compact([
           var.sender.identity_arn,
           var.configuration_set_arn,
           var.only_to == null ? null : "${split("identity/", var.sender.identity_arn)[0]}identity/${var.only_to}",
-        ])
+        ]), var.recipient_identity_arns, local.people)
         # `ForAllValues` alone also holds where no recipient is stated, so `Null` stands beside it.
         Condition = merge(
           { StringEquals = { "ses:FromAddress" = var.sender.from } },

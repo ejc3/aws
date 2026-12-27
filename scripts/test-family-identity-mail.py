@@ -25,7 +25,7 @@ class Sending(unittest.TestCase):
     def test_it_begins_off_and_no_apply_turns_it_on_or_off(self):
         made = block('resource "aws_sesv2_configuration_set"', "family_identity_stage")
         self.assertRegex(made, r"sending_options \{\n\s+sending_enabled = false\n\s+\}")
-        self.assertRegex(made, r"ignore_changes = \[sending_options\]")  # that one field, and nothing else of the set
+        self.assertRegex(made, r"ignore_changes = \[sending_options, delivery_options\]")  # the switch and Amazon's own answer, nothing else
         self.assertNotIn("sending_enabled = true", TF)
 
     def test_it_is_a_set_of_its_own_and_the_only_one_the_role_may_use(self):

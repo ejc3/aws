@@ -160,6 +160,7 @@ storage-192  192  1536 45   2.00 i8g.48xlarge i8ge.48xlarge
 kvm-64       64   128+ -    0.70 c7g.metal m7g.metal r7g.metal
 kvm-96       96   192+ -    0.70 c8g.metal-24xl c8gd.metal-24xl m8g.metal-24xl m8gd.metal-24xl r8g.metal-24xl
 kvm-192      192  384+ -    1.20 c8g.metal-48xl c8gd.metal-48xl c9g.metal-48xl c9gd.metal-48xl m8g.metal-48xl m8gd.metal-48xl
+kvm-net-96   96   192  -    0.90 c8gn.metal-24xl
 kvm-gpu-64   64   128  -    0.60 g5g.metal
 kvm-gpu-96   96   384  -    4.12 g4dn.metal
 '
@@ -172,6 +173,7 @@ flavor_use() {
     memory)  echo "memory-bound work (big in-memory data, large links, caches): 8 GiB per vCPU" ;;
     storage) echo "local-disk-bound work: fast local NVMe at /mnt/nvme (gone with the box) and 8 GiB per vCPU" ;;
     kvm)     echo "hypervisors (fcvm, firecracker): bare metal with /dev/kvm; boots in many minutes; kvm-64 is diskless. Use --fallback to try other AZs with a fresh work volume; not for members" ;;
+    kvm-net) echo "kvm with 300 Gbit/s of network (kvm-96 has 40), for VMs whose data arrives over it; one type, so spot is often out" ;;
     kvm-gpu) echo "GPU passthrough into fcvm: kvm plus NVIDIA GPUs on vfio-pci. kvm-gpu-64: 2x T4G, arm64, not in the home AZ (its price is us-west-2's). kvm-gpu-96: 8x T4, x86_64, reboots once at first boot. Both search every fallback region on their own (an implied --fallback)" ;;
   esac
 }

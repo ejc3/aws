@@ -382,8 +382,8 @@ resource "aws_cloudtrail" "security" {
   dynamic "advanced_event_selector" {
     for_each = {
       for type, arns in {
-        "AWS::DynamoDB::Table"  = flatten([for key in module.family_recovery_key_stage : key.recorded.tables])
-        "AWS::Lambda::Function" = flatten([for key in module.family_recovery_key_stage : key.recorded.functions])
+        "AWS::DynamoDB::Table"  = flatten([for key in concat(values(module.family_recovery_key_stage), values(module.family_recovery_key_prod)) : key.recorded.tables])
+        "AWS::Lambda::Function" = flatten([for key in concat(values(module.family_recovery_key_stage), values(module.family_recovery_key_prod)) : key.recorded.functions])
       } : type => arns if length(arns) > 0
     }
     content {

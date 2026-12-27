@@ -32,7 +32,9 @@ resource "aws_sesv2_configuration_set" "family_identity_stage" {
   }
 
   lifecycle {
-    ignore_changes = [sending_options] # the switch
+    # sending_options is the switch. delivery_options as #1680: Amazon answers with ones nobody set, `max_delivery_seconds = 0`
+    # among them, and the provider takes no 0 (#1676). So a plan doesn't show one set by hand either.
+    ignore_changes = [sending_options, delivery_options]
   }
 }
 

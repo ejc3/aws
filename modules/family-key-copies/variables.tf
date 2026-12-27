@@ -40,17 +40,18 @@ variable "federation" {
     audience          = string
     subject           = string
   })
-  description = "How the identity service signs in as the copier: its federation provider in account_id, and the audience and subject of the copier's tokens. The subject is the copier's own, never the key broker's."
+  default     = null
+  description = "How the identity service signs in as the copier: its federation provider in account_id, and the audience and subject of the copier's tokens. The subject is the copier's own, never the key broker's. Null: the store, its rules and its watch stand, and nobody can write a copy yet. So a restore can be practised before the service is there."
   validation {
-    condition     = startswith(var.federation.oidc_provider_arn, "arn:aws:iam::${var.account_id}:oidc-provider/")
+    condition     = var.federation == null ? true : startswith(var.federation.oidc_provider_arn, "arn:aws:iam::${var.account_id}:oidc-provider/")
     error_message = "oidc_provider_arn must be a federation provider in account_id."
   }
   validation {
-    condition     = can(regex("^[A-Za-z0-9._:/-]{1,128}$", var.federation.audience))
+    condition     = var.federation == null ? true : can(regex("^[A-Za-z0-9._:/-]{1,128}$", var.federation.audience))
     error_message = "audience must be an exact value: no wildcards, spaces or empty string."
   }
   validation {
-    condition     = can(regex("^[A-Za-z0-9._/-]{1,120}:copier$", var.federation.subject))
+    condition     = var.federation == null ? true : can(regex("^[A-Za-z0-9._/-]{1,120}:copier$", var.federation.subject))
     error_message = "subject must be the copier's own, <worker>:copier, without wildcards."
   }
 }
@@ -68,4 +69,8 @@ variable "armed" {
   type        = bool
   default     = false
   description = "Whether the alarms tell anybody. Off for the first apply: the service writes nothing yet, and S3's first inventory takes up to two days."
+  validation {
+    condition     = !var.armed || var.federation != null
+    error_message = "Not armed before the service can write: the alarm that no daily copy comes would never end."
+  }
 }

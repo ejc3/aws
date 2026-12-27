@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "dolphin-labs-family-testflight.tf").read_text()
+PROD = (ROOT / "dolphin-labs-family-testflight-prod.tf").read_text()
 KEY = (ROOT / "dev-ai-services.tf").read_text()
 ACCOUNT = (ROOT / "family-account.tf").read_text()
 
@@ -16,8 +17,8 @@ def code(text):
     return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
 
 
-def block(kind, name):
-    return code(TF).split(f'resource "{kind}" "{name}" {{')[1].split("\n}")[0]
+def block(kind, name, text=TF):
+    return code(text).split(f'resource "{kind}" "{name}" {{')[1].split("\n}")[0]
 
 
 class FamilyTestflightRoleTests(unittest.TestCase):
@@ -73,6 +74,53 @@ class FamilyTestflightRoleTests(unittest.TestCase):
         self.assertNotIn("github_actions_environment_secret", code(TF))
         self.assertNotIn("aws_secretsmanager", code(TF))
         self.assertNotIn("REVIEW_CONTACT", TF)
+
+
+class FamilyProductionTestflightTests(unittest.TestCase):
+    """dolphin-labs-family-testflight-prod.tf: production's build has the same narrow role in an environment of its own."""
+
+    def test_the_role_is_stagings_but_for_its_environment(self):
+        mine = block("aws_iam_role", "dolphin_labs_family_testflight_prod", PROD)
+        self.assertIn(':environment:testflight-family-prod"', mine)
+        self.assertEqual(mine.replace("testflight-family-prod", "testflight-family").replace("family-testflight-prod", "family-testflight"),
+                         block("aws_iam_role", "dolphin_labs_family_testflight"))
+
+    def test_it_reads_the_one_key_whose_policy_admits_it_and_holds_no_secret(self):
+        c = code(PROD)
+        self.assertEqual(re.findall(r"policy_arn\s*=\s*(\S+)", c), ["aws_iam_policy.app_store_connect_read.arn"])
+        self.assertIn("aws_iam_role.dolphin_labs_family_testflight_prod.arn", code(KEY))
+        for other in ("aws_iam_role_policy ", "github_actions_environment_secret", "aws_secretsmanager", "StringLike"):
+            self.assertNotIn(other, c)
+
+    def test_the_environment_is_main_only(self):
+        env = block("github_repository_environment", "dolphin_labs_testflight_family_prod", PROD)
+        self.assertRegex(env, r'environment\s*= "testflight-family-prod"')
+        self.assertRegex(env, r"custom_branch_policies\s*= true")
+        policy = block("github_repository_environment_deployment_policy", "dolphin_labs_testflight_family_prod_main", PROD)
+        self.assertRegex(policy, r'branch_pattern\s*= "main"')
+
+    def test_its_addresses_are_productions_and_never_stagings(self):
+        variables = code(PROD).split("family_testflight_prod_variables = {")[1].split("}")[0]
+        said = dict(re.findall(r'^\s*(\w+)\s*= "([^"]+)"', variables, re.M))
+        self.assertEqual(said, {
+            "FAMILY_BUNDLE_ID": "dev.dolphinlabs.family",
+            "FAMILY_API": "https://family-api.dolphin-labs.dev",
+            "FAMILY_ZERO_URL": "https://family-live.dolphin-labs.dev",
+            "FAMILY_DIRECTORY": "https://family-identity.dolphin-labs.dev",
+            "FAMILY_FIRST_SYSTEM": "test",
+        })
+        # The testers' build has the test system too, under names of its own: nothing else here is staging's.
+        self.assertEqual(re.findall(r"(\w+)\s*= local\.family_stage_url", code(PROD)), ["FAMILY_TEST_API", "FAMILY_TEST_ZERO_URL"])
+        self.assertNotIn("-stage", code(PROD))
+        self.assertNotIn("FAMILY_DIRECTORY", code(TF))
+
+    def test_the_switch_is_a_word_of_its_own_and_comes_last(self):
+        self.assertRegex(code(PROD), r'(?m)^  family_production_build = "(on|off)"$')
+        switch = block("github_actions_variable", "dolphin_labs_family_production_build", PROD)
+        self.assertRegex(switch, r'variable_name = "FAMILY_PRODUCTION_BUILD"')
+        self.assertRegex(switch, r"value\s*= local\.family_production_build")
+        for needed in ("github_actions_environment_variable.", "deployment_policy.", "aws_iam_role_policy_attachment."):
+            self.assertIn(needed, switch)
 
 
 if __name__ == "__main__":

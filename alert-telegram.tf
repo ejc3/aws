@@ -41,7 +41,7 @@ resource "aws_secretsmanager_secret_policy" "alert_telegram" {
       Principal = "*"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.alert_telegram.arn
-      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.alert_telegram.arn]) } }
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.alert_telegram.arn], aws_iam_role.family_prod_change_watch[*].arn) } }
     }]
   })
 }

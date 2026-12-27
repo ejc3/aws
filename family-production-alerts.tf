@@ -1,7 +1,7 @@
 # A6 owns production's family-alerts ingress. Consumers enable after W2 applies A6.
 variable "family_prod_alerts_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Create the approved Family production alarm paths."
 }
 

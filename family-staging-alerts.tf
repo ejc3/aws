@@ -95,6 +95,13 @@ resource "aws_sesv2_configuration_set" "family_staging" {
   count                  = var.family_staging_alerts_enabled ? 1 : 0
   provider               = aws.family
   configuration_set_name = "family-staging-sign-in"
+
+  # Amazon answers with delivery options nobody set, `max_delivery_seconds = 0` among them, and the provider takes no 0
+  # (300 or more). Without this every plan wants to clear them, with three resources behind it, and no apply does (#1676).
+  # So a plan doesn't show it either if somebody sets one by hand.
+  lifecycle {
+    ignore_changes = [delivery_options]
+  }
 }
 
 resource "aws_sesv2_configuration_set_event_destination" "family_staging" {

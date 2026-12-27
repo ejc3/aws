@@ -2,7 +2,7 @@
 docs/family/RESTORE-RUNNER.md, "The recovery key"). It can't make an approval: it has no right to write one.
 
 For "trial" and "restore" it goes on only while the organization's rules are on: the statement says so, and it has itself just
-been refused one harmless change. "practice" takes another role, which can open nothing real.
+been refused one harmless change. "practice" and "rehearsal" take another role, which can open nothing real.
 
 A restore's task calls it: {"purpose": "trial", "code": "ABCDEFGH", "caller": {...}}
 It answers {"status": "ok", "session": {...}}, or one of none, spent, ended, wrong, refused.
@@ -25,7 +25,7 @@ LASTS = approver.LASTS
 # a task older than this gets no first session
 OLDEST = 4 * 3600
 POLICY_MAX = 2048
-END = "@END@"
+END, PAIR = "@END@", "@PAIR@"
 # among the headers the task signs: the SHA-256 of what it asks for, so that nobody can put another code to its question
 REQUEST_HEADER = "x-family-restore-request"
 # the signature's headers and ours: nothing else is taken, and ours are under the signature
@@ -125,9 +125,17 @@ def looked_at(clients, settings, task, approval, name, program):
         raise Refused(f"the task's definition is not the reviewed program's: {wrong}")
 
 
-def policy_for(purpose, end, folder):
+def number_of(approval):
+    """The new pair's number, as the owner approved it: digits and nothing else, since it goes into the session's policy."""
+    said = approval["pair"]["N"]
+    if not re.fullmatch(r"[1-9][0-9]{0,5}", said) or int(said) < 2:
+        raise Refused("the new pair's number does not read")
+    return said
+
+
+def policy_for(purpose, end, folder, pair):
     try:
-        text = (folder / f"session-{purpose}.json").read_text().replace(END, iso(end))
+        text = (folder / f"session-{purpose}.json").read_text().replace(END, iso(end)).replace(PAIR, pair)
     except OSError:
         raise Refused("there is no session policy for this purpose") from None
     if len(text) > POLICY_MAX:
@@ -149,15 +157,15 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
         arn = caller_task(event["caller"], purpose, function_arn, now)
     except caller.Refused as no:
         raise Refused(f"who is calling: {no}") from None
-    # practice opens nothing real, so it doesn't ask about the rules; anything else only while they are on
+    # the made-up ones open nothing real, so they don't ask about the rules; anything else only while they are on
     since = None
-    if purpose == "practice":
+    if purpose in approver.MADE_UP:
         if not settings.get("practice_role"):
             raise Refused("there is no role to practise with")
     else:
         since = rules(clients, settings, now)
         if since is None:
-            raise Refused("while the rules are off only practice is handed out")
+            raise Refused("while the rules are off only made-up copies are opened")
 
     # the one record for this task and purpose: there is nothing older to fall back to
     approval = clients.dynamodb.get_item(TableName=settings["approvals"], ConsistentRead=True, Key={
@@ -180,7 +188,7 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
 
     task = described(clients, settings, arn)
     name, program = program_of(settings, task["taskDefinitionArn"], purpose)
-    if approval["program"]["S"] != name or approval["environment"]["S"] != settings["environment"]:
+    if approval["program"]["S"] != name or approval["environment"]["S"] != approver.environment_of(name, settings):
         raise Refused("the approval is for another program or environment")
     looked_at(clients, settings, task, approval, name, program)
 
@@ -197,9 +205,9 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
         if not made:
             raise Refused("this program was accepted before the rules were on")
     if purpose == "trial":
-        made = [(at, e) for at, e in made if now - at >= approver.WAIT]
+        made = [(at, e) for at, e in made if now - at >= settings["trial_waits"]]
         if not made:
-            raise Refused("this program was accepted less than 24 hours ago")
+            raise Refused(f"this program was accepted less than {settings['trial_waits'] // 3600} hours ago")
     accepted = made[-1][1]
 
     if not hmac.compare_digest(approver.hashed(code, number), approval["code"]["S"]):
@@ -208,9 +216,9 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
         clients.publish(f"Family recovery key ({settings['environment']}): a WRONG CODE from {arn}. That approval is spent.")
         raise Answer("wrong", number)
 
-    # practice has a line of its own: it must neither age a task's first real session nor hold up another's
-    kind = "practice#" if purpose == "practice" else ""
-    restore = f"restore#{kind}{settings['environment']}#{approval['restore']['S']}"
+    # each made-up one has a line of its own: it must neither age a task's first real session nor hold up another's
+    kind = f"{purpose}#" if purpose in approver.MADE_UP else ""
+    restore = f"restore#{kind}{approval['environment']['S']}#{approval['restore']['S']}"
     before = used(clients, settings, restore)
     if before and before["task"]["S"] != arn and int(before["ends"]["N"]) > now:
         raise Refused(f"another task of this restore holds a session: stop it first ({before['task']['S']})")
@@ -220,17 +228,17 @@ def hand_out(event, function_arn, settings, clients, now, caller_task, folder):
             raise Refused("the task is too old for a first session: start a new one")
 
     end = int(now) + SESSION
-    policy = policy_for(purpose, end, folder)
+    policy = policy_for(purpose, end, folder, number_of(approval))
     # the last thing before the message and the write: the rules are on now, not only when the statement was written
-    if purpose != "practice" and check.rules_hold(clients.logs, {
+    if purpose not in approver.MADE_UP and check.rules_hold(clients.logs, {
             "LOG_GROUP": settings["log_group"], "KEPT_DAYS": settings["kept_days"]}) is not True:
         raise Refused("the organization's rules do not hold: the change they refuse went through")
     # told before anything is written: a use that nobody hears of doesn't happen
-    clients.publish(f"Family recovery key ({settings['environment']}): the session is being handed out.\n"
-                    f"restore: {approval['restore']['S']}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}")
+    clients.publish(f"{approver.headline(purpose, settings)}: the session is being handed out.\n"
+                    f"environment: {approval['environment']['S']}\nrestore: {approval['restore']['S']}\npurpose: {purpose}\ntask: {arn}\nuntil: {iso(end)}")
     write(clients, settings, approval, about, accepted, number, arn, restore, before, question, now, end)
     name_ = f"approval-{number}"
-    role = settings["practice_role"] if purpose == "practice" else settings["role"]
+    role = settings["practice_role"] if purpose in approver.MADE_UP else settings["role"]
     # AWS's records then say which restore each use was for, and by which approval (scripts/family-recovery-key-say.py)
     session = clients.sts.assume_role(RoleArn=role, RoleSessionName=f"restore-{approval['restore']['S']}", SourceIdentity=name_,
                                       DurationSeconds=SESSION, Policy=policy)["Credentials"]

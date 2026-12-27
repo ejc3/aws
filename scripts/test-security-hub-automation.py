@@ -85,6 +85,8 @@ DEFAULT_GROUPS = {
     "dolphin_west1_default": ("aws.dolphin", "data.aws_vpc.dolphin_west1_default.id"),
     "dolphin_build": ("aws.dolphin", "each.value"),
     "family_weekly_restore": ("aws.family_backup", "module.family_weekly_restore[0].vpc_id"),
+    "family_restore_stage": ("aws.family", "each.value.restores.vpc"),
+    "family_restore_prod": ("aws.family_backup", "each.value.restores.vpc"),
 }
 
 
@@ -293,7 +295,8 @@ class SecurityHubAutomation(unittest.TestCase):
                                                    '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/rundown-collector"' % DOLPHIN,
                                                    '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-costume-stage"' % DOLPHIN,
                                                    '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-landing"' % DOLPHIN,
-                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-landing-shadow"' % DOLPHIN], [], 9),
+                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-landing-shadow"' % DOLPHIN,
+                                                   '"arn:aws:ecs:us-west-1:${%s}:service/dolphin/dolphin-ci-controller"' % DOLPHIN], [], 9),
             "dolphin-config-custom-recorder-role-by-design": (["Config.1"], "", [], [], 10),
             "dolphin-labs-webhook-public-url-by-design": (["Lambda.1"], "EQUALS",
                                                           ['"arn:aws:lambda:us-west-1:${%s}:function:dolphin-labs-webhook"' % DOLPHIN],

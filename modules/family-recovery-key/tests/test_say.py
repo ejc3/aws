@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import types
 import unittest
 
@@ -239,7 +240,34 @@ class SayTests(unittest.TestCase):
         self.aws.opened(NOW + timedelta(minutes=10))
         self.assertEqual(self.aws.run("opened", "#1234", "r_1", now=NOW + timedelta(hours=1))[0], 0)
         self.assertEqual(self.aws.read("opened"), {"v": 1, "environment": "stage", "account": "111122223333", "key": KEY["arn"], "opened": "2027-01-05T12:30:00Z",
-                                                   "opened_in": "ejc3/aws#1234", "rules_since": "2027-01-05T12:00:00Z", "written_at": "2027-01-05T13:00:00Z"})
+                                                   "opened_in": "ejc3/aws#1234", "rules_since": "2027-01-05T12:00:00Z", "written_at": "2027-01-05T13:00:00Z", "program": "0" * 40, "loosened": []})
+
+    def test_what_is_still_looser_stands_in_the_statement(self):
+        self.aws.run("rules", "on")
+        self.aws.read_whole("r_1", SET(10), False)
+        self.aws.opened(NOW + timedelta(minutes=10))
+        for loosened in (["a trial doesn't wait a day"], []):
+            self.assertEqual(self.aws.run("opened", "#1234", "r_1", text=json.dumps({"stage": {**KEY, "loosened": loosened}}), now=NOW + timedelta(hours=1))[0], 0)
+            self.assertEqual(self.aws.read("opened")["loosened"], loosened)
+        self.assertNotEqual(self.aws.run("opened", "#1234", "r_1", text=json.dumps({"stage": {name: value for name, value in KEY.items() if name != "loosened"}}), now=NOW + timedelta(hours=1))[0], 0)
+
+    def test_productions_is_read_by_the_name_that_terraform_gives_it(self):
+        named = re.findall(r"^    (\w+) = try\(merge\(module\.family_recovery_key_", (ROOT / "family-recovery-key.tf").read_text(), re.M)
+        self.assertEqual(named, ["stage", "prod"])
+        asked = []
+        say.main(["family-prod", "rules", "off"], json.dumps({"prod": KEY}), lambda key: asked.append(key) or {}, lambda: NOW)
+        self.assertEqual(asked, [KEY])
+
+    def test_a_program_that_names_no_whole_version_is_said_as_none(self):
+        self.aws.run("rules", "on")
+        self.aws.read_whole("r_1", SET(10), False)
+        self.aws.opened(NOW + timedelta(minutes=10))
+        place = "restore-reports/r_1/opening"
+        whole = json.loads(self.aws.objects[place])
+        for commit in ("0" * 39, "0" * 41, "main", "", None, 5, "A" * 40, "0" * 40 + "\n"):
+            self.aws.objects[place] = json.dumps({**whole, "commit": commit})
+            self.assertEqual(self.aws.run("opened", "#1234", "r_1", now=NOW + timedelta(hours=1))[0], 0, commit)
+            self.assertIsNone(self.aws.read("opened")["program"], commit)
 
     def test_one_that_was_let_go_of_stays_in_the_record_for_the_oldest_list_the_watcher_takes(self):
         self.aws.run("rules", "on")
@@ -329,7 +357,7 @@ class SayTests(unittest.TestCase):
     def test_a_reading_that_was_not_whole_counts_for_nothing(self):
         for changed, words in (({"opened": "older", "passedOver": 1, "why": ["wrong-hash"], "set": None}, "doesn't count: older (wrong-hash)"), ({"opened": "keys-missing"}, "doesn't count: keys-missing"),
                                ({"opened": "none", "why": ["does-not-open", "part-missing"]}, "doesn't count: none (does-not-open, part-missing)"), ({"opened": "older", "why": ["entry-does-not-open", "example-secret"]}, "older (entry-does-not-open)"),
-                               ({"purpose": "practice"}, "it was practice"), ({"opened": "fine"}, "doesn't read"), ({"v": 2}, "doesn't read"), ({"restore": "r_2"}, "doesn't read"), ({"approval": None}, "doesn't read"),
+                               ({"purpose": "practice"}, "nothing real was opened"), ({"opened": "fine"}, "doesn't read"), ({"v": 2}, "doesn't read"), ({"restore": "r_2"}, "doesn't read"), ({"approval": None}, "doesn't read"),
                                ({"approval": "x"}, "doesn't read"), ({"passedOver": 1}, "doesn't read"), ({"why": ["wrong-hash"]}, "doesn't read"), ({"set": "copies/x"}, "doesn't read"), ({"set": None}, "doesn't read"), ({"why": 5}, "doesn't read"), ({"why": None}, "doesn't read"), ({"why": {}}, "doesn't read"), ({"why": [[1]]}, "doesn't read")):
             with self.subTest(changed=changed):
                 self.setUp()

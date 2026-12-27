@@ -1,7 +1,7 @@
 # lights-erasure.tf
 #
 # Delete My Data in Lights leaves nothing in the S3 archives by day 30 (#1440; dolphin-labs docs/lights/LIGHTS.md, "Erasing
-# the archives"). The archives (lights-gear-photos.tf, lights-own-shows.tf) are versioned, and the site's own key can only
+# the archives"). The archives (lights-gear-photos.tf, lights-own-shows.tf, lights-prod-archives.tf) are versioned, and the site's own key can only
 # mark an object deleted. A lifecycle rule removes what is marked, but AWS promises no day for it, and a copy the site lost
 # track of was never marked. So:
 #
@@ -22,6 +22,8 @@
 # versions, and only for a record that key cannot forge. The signing key sits in the Worker's container with its other
 # secrets, so whoever controls the whole Worker could forge one: the 3 days and the 25 give time to see it.
 #
+# Production's half is also guarded from the constellation account's own administrator (lights-prod-guard.tf). Staging's is not.
+#
 # The code is lights-erasure/index.mjs, built in dolphin-labs (apps/lights/erasure, `pnpm --filter @lights/erasure bundle`)
 # at commit 100b03f5e8, and changes only by a pull request here: no CI role may update it, since whoever can change it can
 # empty the archives. scripts/test-lights-erasure.py holds the file to its sha256.
@@ -35,10 +37,16 @@
 #      before step 1, staging refuses new photos and sequences until the secrets come; nothing is lost.)
 #   3. The one-time check for copies left by deletions carried out before this, and the proof on staging: dolphin-labs
 #      docs/lights/LIGHTS.md, "Erasing the archives".
-#   4. dry_run = false. Production only after that proof.
+#   4. Staging: dry_run = false.
+#   5. Production: its entry comes with its archives (lights-prod-archives.tf), dry_run = true. After the apply and a site
+#      deploy, scripts/workers-prod-secrets.sh lights. /api/health must say photos, sequences and the ledger are on, owed 0.
+#      Run the loader within six hours of the apply: until then the site says nothing of what it owes, and the second run
+#      alarms (lights-erasure-prod-unread). lights-erasure-prod-not-run alarms at creation and clears after the first run.
+#      Then dry_run = false, after staging's steps 3 and 4 and before Lights is public: while it only looks, no version is
+#      removed.
 #
 # Changing the signing key: only while no record is in erasures/ and /api/health says owed: 0 (the job believes one public
-# key). terraform apply -replace='tls_private_key.lights_erasure["stage"]', then the loader.
+# key). terraform apply -replace='tls_private_key.lights_erasure["<stage or prod>"]', then that site's loader.
 #
 # Spend: cents a month.
 locals {
@@ -51,15 +59,25 @@ locals {
       health  = "https://${local.lights_stage_hostname}/api/health"
       dry_run = false
     }
+    prod = {
+      site    = "production"
+      photos  = aws_s3_bucket.lights_prod_archives["gear-photos"]
+      own     = aws_s3_bucket.lights_prod_archives["own-shows"]
+      user    = aws_iam_user.lights_prod_archives.name
+      health  = "https://${local.lights_prod_hostname}/api/health"
+      dry_run = false
+    }
   }
   lights_erasure_name   = { for k, s in local.lights_erasure_sites : k => "lights-erasure-${k}" }
   lights_erasure_sha256 = "b31e14c0253a12ff3e4a5e2e4af699198660a8dfc70f81595dd2101de139c90c"
 
-  # What lights-vision.tf merges into the staging Worker's container: the ledger's name, and the key its records are signed
-  # with (PKCS#8 in base64: the PEM's own body).
-  lights_erasure_stage_secrets = {
-    LIGHTS_ERASURE_LEDGER      = aws_s3_bucket.lights_erasure["stage"].bucket
-    LIGHTS_ERASURE_SIGNING_KEY = replace(replace(tls_private_key.lights_erasure["stage"].private_key_pem_pkcs8, "/-----[A-Z ]+-----/", ""), "/\\s/", "")
+  # What each site's own container gets: the ledger's name, and the key its records are signed with (PKCS#8 in base64: the
+  # PEM's own body). lights-vision.tf merges staging's, lights-prod.tf production's.
+  lights_erasure_secrets = {
+    for k, key in tls_private_key.lights_erasure : k => {
+      LIGHTS_ERASURE_LEDGER      = aws_s3_bucket.lights_erasure[k].bucket
+      LIGHTS_ERASURE_SIGNING_KEY = replace(replace(key.private_key_pem_pkcs8, "/-----[A-Z ]+-----/", ""), "/\\s/", "")
+    }
   }
 
   # The public half as the job reads it: the raw 32 bytes in base64. An Ed25519 public key in PEM is a fixed 12-byte header
@@ -82,10 +100,11 @@ locals {
 
 # ------------------------------------------------------------------------------------------------ the ledger
 resource "aws_s3_bucket" "lights_erasure" {
-  provider = aws.constellation
-  for_each = local.lights_erasure_sites
-  bucket   = "lights-erasures-${each.key}-${local.constellation_account_id}"
-  tags     = { Name = "lights-erasures-${each.key}", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  provider   = aws.constellation
+  for_each   = local.lights_erasure_sites
+  bucket     = "lights-erasures-${each.key}-${local.constellation_account_id}"
+  tags       = { Name = "lights-erasures-${each.key}", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  depends_on = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
   lifecycle {
     prevent_destroy = true
   }
@@ -260,7 +279,8 @@ resource "aws_iam_role" "lights_erasure" {
       Action    = "sts:AssumeRole"
     }]
   })
-  tags = { Name = local.lights_erasure_name[each.key], Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  tags       = { Name = local.lights_erasure_name[each.key], Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  depends_on = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
 }
 
 # It can read no photo and no sequence, and write to neither archive.
@@ -343,6 +363,7 @@ resource "aws_cloudwatch_log_group" "lights_erasure" {
   for_each          = local.lights_erasure_sites
   name              = "/aws/lambda/${local.lights_erasure_name[each.key]}"
   retention_in_days = 400
+  depends_on        = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
 }
 
 data "archive_file" "lights_erasure" {
@@ -424,7 +445,8 @@ resource "aws_iam_role" "lights_erasure_scheduler" {
       Condition = { StringEquals = { "aws:SourceAccount" = local.constellation_account_id } }
     }]
   })
-  tags = { Name = "${local.lights_erasure_name[each.key]}-scheduler", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  tags       = { Name = "${local.lights_erasure_name[each.key]}-scheduler", Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  depends_on = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
 }
 
 resource "aws_iam_role_policy" "lights_erasure_scheduler" {
@@ -457,11 +479,14 @@ resource "aws_scheduler_schedule" "lights_erasure" {
       maximum_event_age_in_seconds = 3600
     }
   }
+
+  # The first run may come at once: it needs leave to start the job, and the job its token.
+  depends_on = [aws_iam_role_policy.lights_erasure_scheduler, aws_secretsmanager_secret_version.lights_erasure_access]
 }
 
 # ------------------------------------------------------------------------------------------------ asking the site what it owes
 # /api/health is behind Access. The job has a token of its own, read from a secret only it and administration can read, on
-# the site's host application (constellation-stage-smoke.tf). Not a path application for /api/health alone: that answer
+# the site's host application (constellation-stage-smoke.tf, lights-prod.tf). Not a path application for /api/health alone: that answer
 # checks its own token's audience (accessCheck), which is the host application's.
 resource "cloudflare_zero_trust_access_service_token" "lights_erasure" {
   for_each   = local.lights_erasure_sites
@@ -485,6 +510,27 @@ resource "aws_secretsmanager_secret" "lights_erasure_access" {
   name        = "${local.lights_erasure_name[each.key]}/access"
   description = "Cloudflare Access service token the Lights erasure job asks /api/health with (ejc3/aws lights-erasure.tf)"
   tags        = { Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
+  depends_on  = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
+}
+
+# Its own policy, on both sites. Staging's holds against the account's everyday roles, not against its administrator, who
+# could take it away; production's cannot be taken away from inside the account (lights-prod-guard.tf).
+resource "aws_secretsmanager_secret_policy" "lights_erasure_access" {
+  provider   = aws.constellation
+  for_each   = local.lights_erasure_sites
+  secret_arn = aws_secretsmanager_secret.lights_erasure_access[each.key].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationAndThisSitesJobRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+      Resource  = aws_secretsmanager_secret.lights_erasure_access[each.key].arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.lights_gear_photos_archive_admins, [aws_iam_role.lights_erasure[each.key].arn]) } }
+    }]
+  })
+  block_public_policy = true
 }
 
 resource "aws_secretsmanager_secret_version" "lights_erasure_access" {
@@ -495,6 +541,7 @@ resource "aws_secretsmanager_secret_version" "lights_erasure_access" {
     client_id     = cloudflare_zero_trust_access_service_token.lights_erasure[each.key].client_id
     client_secret = cloudflare_zero_trust_access_service_token.lights_erasure[each.key].client_secret
   })
+  depends_on = [aws_secretsmanager_secret_policy.lights_erasure_access]
 }
 
 # ------------------------------------------------------------------------------------------------ alarms
@@ -514,6 +561,7 @@ resource "aws_cloudwatch_metric_alarm" "lights_erasure" {
   evaluation_periods  = each.value.periods
   treat_missing_data  = each.value.missing
   alarm_actions       = [data.aws_sns_topic.constellation_alerts.arn]
+  depends_on          = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
 }
 
 resource "aws_cloudwatch_metric_alarm" "lights_erasure_errors" {
@@ -531,6 +579,7 @@ resource "aws_cloudwatch_metric_alarm" "lights_erasure_errors" {
   evaluation_periods  = 1
   treat_missing_data  = "notBreaching"
   alarm_actions       = [data.aws_sns_topic.constellation_alerts.arn]
+  depends_on          = [aws_organizations_policy_attachment.lights_prod_guard] # guarded before it is made (lights-prod-guard.tf)
 }
 
 output "lights_erasure" {

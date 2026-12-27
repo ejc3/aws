@@ -8,7 +8,7 @@
 variable "enable_firecracker_instance" {
   description = "Enable standalone Firecracker development instance"
   type        = bool
-  default     = true # Enabled - instance is imported
+  default     = false # Retired in Phase 3 (#1628); fcvm-metal-arm runs in us-east-2 (ohio-dev.tf)
 }
 
 variable "firecracker_instance_type" {
@@ -74,12 +74,12 @@ variable "firecracker_availability_zone" {
 variable "firecracker_move_from_instance_id" {
   description = "Instance whose root disk the box is built from after a move; empty boots var.firecracker_ami"
   type        = string
-  default     = "i-0a51afaaa2e6cc460" # set only for a move; see steps 2 and 4 above. Moving from the stopped c7gd.metal in 1c (no spot capacity for it since 2026-10-06 02:11 UTC) to an r8gd.metal-24xl in 1a
+  default     = ""
 }
 
-# Security group for Firecracker dev instance
+# Security group for Firecracker dev instance (retained while jumpbox.tf and retired ENIs reference [0])
 resource "aws_security_group" "firecracker_dev" {
-  count       = var.enable_firecracker_instance ? 1 : 0
+  count       = 1
   name_prefix = "${var.project_name}-firecracker-dev-sg-"
   description = "Security group for Firecracker development instance"
   vpc_id      = local.vpc_id
@@ -150,8 +150,7 @@ resource "aws_network_interface" "firecracker_dev" {
 
   lifecycle {
     create_before_destroy = true
-    # Keep the recovered primary interface until a later migration explicitly removes this guard.
-    prevent_destroy = true
+    # prevent_destroy moved to aws_network_interface.firecracker_dev_ohio (ohio-dev.tf) in Phase 3 (#1628).
   }
 }
 
@@ -333,9 +332,7 @@ resource "aws_instance" "firecracker_dev" {
     # Build the replacement before destroying the old box, so a move refused for spot
     # capacity leaves the old box intact.
     create_before_destroy = true
-    # The donor now carries the only live copy of the recovered root. Any later
-    # replacement must deliberately remove this guard after proving a backup.
-    prevent_destroy = true
+    # prevent_destroy moved to aws_instance.firecracker_dev_ohio (ohio-dev.tf) in Phase 3 (#1628).
     precondition {
       condition     = !contains(values(local.firecracker_retired_primary_eni_ids), aws_network_interface.firecracker_dev[0].id)
       error_message = "Move the verified donor ENI to the canonical state address before planning the adopted instance."

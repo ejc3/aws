@@ -872,6 +872,8 @@ class MacTests(unittest.TestCase):
                       '      air        = "air-ssh-access-nextjs-ejc3"\n'
                       '      mini       = "mini-ssh-access-nextjs-ejc3"\n'
                       '      ci-mac     = "mac-vm-ci-ssh-access-nextjs-ejc3"\n'
+                      '      macrun-06  = "macrun-06-ssh-access-nextjs-ejc3"\n'
+                      '      macrun-17  = "macrun-17-ssh-access-nextjs-ejc3"\n'
                       '    }\n', clients)
         self.assertIn('colton = { colton-mac = "colton-mac-ssh-access-nextjs-colton" }', clients)
         self.assertIn('colin  = { colin-pc = "colin-pc-ssh-access-nextjs-colin", colin-mac = "colin-mac-ssh-access-nextjs-colin" }', clients)

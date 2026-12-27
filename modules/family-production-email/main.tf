@@ -51,6 +51,12 @@ locals {
 resource "aws_sesv2_configuration_set" "family" {
   configuration_set_name = "family-prod-sign-in"
   tags                   = local.tags
+
+  # Amazon answers with delivery options nobody set (`max_delivery_seconds = 0`), which the provider
+  # rejects if written back. Matches `family-staging-alerts.tf` (#1676 / #1680) so plans stay clean.
+  lifecycle {
+    ignore_changes = [delivery_options]
+  }
 }
 
 resource "aws_sesv2_account_suppression_attributes" "family" {

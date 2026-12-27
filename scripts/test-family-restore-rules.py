@@ -32,14 +32,14 @@ CLUSTER = f"arn:aws:ecs:{HERE}:cluster/example-restores"
 TOPIC = f"arn:aws:sns:{HERE}:example-restores"
 INPUTS = {
     "name": "family-stage", "account_id": ACCOUNT, "region": "us-west-1", "apply_role": "ExampleApply", "person_role": "example-person", "cluster": "example-restores",
-    "tasks": {"example-keys": "example-keys-task", "example-data": "example-data-task"}, "execution_role": "example-execution",
+    "tasks": {"example-keys": "example-keys-task", "example-data": "example-data-task"}, "execution_role": "example-execution", "buckets": ["example-records", "example-evidence"],
     "alarm": {"rules": ["example-used"], "topic": "example-restores", "publishers": ["example-approver", "example-handout"]},
 }
 
 
-def render():
+def render(**more):
     body = re.search(r"^locals \{\n(.*?)^\}", MODULE, re.M | re.S)[1]
-    text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in INPUTS.items())
+    text = "".join(f"variable {json.dumps(k)} {{\n  default = {json.dumps(v)}\n}}\n" for k, v in {"starter": None, **INPUTS, **more}.items())
     with tempfile.TemporaryDirectory(prefix="family-restore-rules-test-") as tmp:
         Path(tmp, "main.tf").write_text(text + "locals {\n" + body + "}\n")
         out = subprocess.run(["terraform", "console", "-no-color"], input="local.rule\n", capture_output=True, text=True, cwd=tmp, check=True, timeout=60)
@@ -63,6 +63,45 @@ class Rules(unittest.TestCase):
     def test_it_only_refuses(self):
         self.assertEqual({s["Effect"] for s in self.rule["Statement"]}, {"Deny"})
         self.assertEqual(len({s["Sid"] for s in self.rule["Statement"]}), len(self.rule["Statement"]))
+
+    def test_the_rules_of_the_records_and_the_evidence_stay(self):
+        """When AWS deletes a record, and who may write one, is said once, when the bucket is made."""
+        for bucket in ("arn:aws:s3:::example-records", "arn:aws:s3:::example-evidence"):
+            for action in ("PutBucketPolicy", "DeleteBucketPolicy", "PutLifecycleConfiguration", "PutBucketObjectLockConfiguration", "PutBucketVersioning", "PutBucketPublicAccessBlock", "PutReplicationConfiguration", "DeleteBucket", "PutBucketAcl"):
+                self.only([], f"s3:{action}", bucket)
+            for action, resource in (("GetBucketPolicy", bucket), ("GetLifecycleConfiguration", bucket), ("ListBucket", bucket), ("PutObject", bucket + "/x"), ("GetObject", bucket + "/x")):
+                self.only(EVERYONE, f"s3:{action}", resource)  # that is the bucket's own to say
+        self.only(EVERYONE, "s3:PutBucketPolicy", "arn:aws:s3:::example-other")
+
+    def test_a_machine_starts_the_rehearsals_task_alone_and_only_while_it_is_named(self):
+        """For the days of a rehearsal, beside the owner's own sign-in. The rule is asked, so whatever the role's own policy says by then."""
+        starter, rehearsal = ROLE + "example-starter", f"arn:aws:ecs:{HERE}:task-definition/example-rehearsal"
+        tasks = {**INPUTS["tasks"], "example-rehearsal": "example-rehearsal-task"}
+        there = render(tasks=tasks, starter={"role": "example-starter", "task": "example-rehearsal", "container": "rehearsal"})
+        without = render(tasks=tasks)
+        self.assertEqual(self.rule, render())
+        inside, task = {"ecs:cluster": CLUSTER}, CLUSTER.replace(":cluster/", ":task/") + "/x"
+        ask = lambda rule, who, action, resource, **extra: decide(rule, who, action, resource=resource, extra=extra) == "Deny"
+        to_a_task = {"iam:PassedToService": "ecs-tasks.amazonaws.com"}
+        for end in ("", ":3"):
+            self.assertFalse(ask(there, starter, "ecs:RunTask", rehearsal + end, **inside))
+            self.assertTrue(ask(without, starter, "ecs:RunTask", rehearsal + end, **inside))
+            self.assertFalse(ask(there, PERSON, "ecs:RunTask", rehearsal + end, **inside))
+        for other in (*DEFINITIONS, f"arn:aws:ecs:{HERE}:task-definition/anything:1"):
+            self.assertTrue(ask(there, starter, "ecs:RunTask", other, **inside), other)
+        self.assertFalse(ask(there, starter, "ecs:ExecuteCommand", task, **{"ecs:container-name": "rehearsal"}))
+        for named in ({"ecs:container-name": "restore"}, {}):
+            self.assertTrue(ask(there, starter, "ecs:ExecuteCommand", task, **named), named)
+        self.assertFalse(ask(there, PERSON, "ecs:ExecuteCommand", task, **{"ecs:container-name": "restore"}))
+        for role in ("example-rehearsal-task", "example-execution"):
+            self.assertFalse(ask(there, starter, "iam:PassRole", ROLE + role, **to_a_task), role)
+        for role in (*TASK_ROLES, ROLE + "anything"):
+            self.assertTrue(ask(there, starter, "iam:PassRole", role, **to_a_task), role)
+        for who in (APPLY, ADMIN, ROOT_USER, *TASK_ROLES):  # nobody else gains by it
+            for action, resource, extra in (("ecs:RunTask", rehearsal, inside), ("ecs:ExecuteCommand", task, {"ecs:container-name": "rehearsal"})):
+                self.assertTrue(ask(there, who, action, resource, **extra), (who, action))
+        self.assertTrue(ask(there, APPLY, "sts:AssumeRole", starter))
+        self.assertTrue(ask(there, starter, "ecs:RegisterTaskDefinition", rehearsal))
 
     def test_whoever_says_what_runs_never_starts_it(self):
         for definition in DEFINITIONS:
