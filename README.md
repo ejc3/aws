@@ -593,6 +593,17 @@ encryption in place. Then check from outside, signed out, that:
 2. `/google/callback` with a made-up `state`, and `/google/notifications` with a made-up token, are refused by the Worker, not by a login page;
 3. `/`, and any path under those three, never reach anything: a login page or the Worker's 404.
 
+### Family's connections on staging
+
+`family-connect-stage.tf` prepares `family-connect-stage.dolphin-labs.dev`, the staging host of the same Worker, for Dolphin Maps
+(dolphin-labs `docs/family/MAPS.md`). `/maps/callback` and `/maps/ended` skip Access, and the rest of the host stays behind it.
+`family_connect_stage_routed` is false: first deploy the Worker with `workers_dev` and `preview_urls` both `false` (Terraform also
+holds `cloudflare_workers_script_subdomain` off once routed), then turn `family_connect_stage_routed` on in a change of its own.
+Then check from outside, signed out, that:
+
+1. `/maps/callback` with a made-up `state`, and `/maps/ended` with a made-up signature, are refused by the Worker, not by a login page;
+2. `/`, and any path under those two, never reach anything: a login page or the Worker's 404.
+
 ### Family staging's test inbox
 
 A mailbox for the check that deletes real accounts on staging (`family-stage-test-inbox.tf`, `family-test-inbox/inbox.mjs`).
