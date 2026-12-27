@@ -70,7 +70,7 @@ variable "parallel_box_ami_ohio" {
   default     = "ami-09c4af6de8b9844f6" # ubuntu-noble-24.04-arm64-server-20261120
 }
 
-# The x86_64 build of the same Ubuntu image, for the one x86 flavor (kvm-gpu-96 = g4dn.metal, pbox-flavors.tf). The launch
+# The x86_64 build of the same Ubuntu image, for the x86 flavors (kvm-amd-96, kvm-gpu-96, pbox-flavors.tf). The launch
 # templates boot the arm64 image; `pbox up` passes this one with --image-id for an x86 type, and parallel-box-control allows
 # it by exact ARN. Bump it together with var.parallel_box_ami_ohio and pbox-fallback.tf's image names.
 variable "parallel_box_ami_ohio_x86" {

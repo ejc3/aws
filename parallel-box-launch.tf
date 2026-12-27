@@ -61,7 +61,7 @@ locals {
   # the boxes moved from us-west-2 on 2026-10-05 (30% cheaper for the 192-core spot pool); the us-west-2 site, its volumes and
   # its templates are retired. The map form stays so a second site is an entry here, not a rewrite of the IAM below.
   # ami is the templates' arm64 image; ami_x86 the x86_64 build of it, which `pbox up` passes with --image-id for an x86
-  # flavor (kvm-gpu-96, pbox-flavors.tf). Both are allowed by exact ARN below. security_group_id is the SSH group the
+  # flavor (kvm-amd-96, kvm-gpu-96, pbox-flavors.tf). Both are allowed by exact ARN below. security_group_id is the SSH group the
   # templates attach; open_security_group_id the all-open group `pbox up --open` adds to it (ohio-pbox.tf), also allowed
   # by exact ARN, so an --open launch can name it in its network interface.
   parallel_box_sites = {

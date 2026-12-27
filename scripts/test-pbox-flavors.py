@@ -29,7 +29,7 @@ MODULE = (ROOT / "modules" / "pbox-fallback-site" / "main.tf").read_text()
 # vCPU of each size suffix the flavors use; a plain .metal is the whole host, so it is per type
 SIZE_VCPU = {"8xlarge": 32, "12xlarge": 48, "24xlarge": 96, "48xlarge": 192, "metal-24xl": 96, "metal-48xl": 192}
 METAL_VCPU = {"c7g.metal": 64, "m7g.metal": 64, "r7g.metal": 64, "g5g.metal": 64, "g4dn.metal": 96}
-X86_TYPES = {"g4dn.metal"}  # the one x86_64 type; every other is Graviton
+X86_TYPES = {"c8a.metal-24xl", "m8a.metal-24xl", "g4dn.metal"}  # the x86_64 types; every other is Graviton
 
 
 def type_vcpu(t):
@@ -85,7 +85,7 @@ class Menu(unittest.TestCase):
             self.assertEqual([n for n in names if n.startswith(shape + "-")],
                              [f"{shape}-{s}" for s in (32, 48, 96, 192)])
         self.assertEqual([n for n in names if n.startswith("kvm-")],
-                         ["kvm-64", "kvm-96", "kvm-192", "kvm-net-96", "kvm-gpu-64", "kvm-gpu-96"])
+                         ["kvm-64", "kvm-96", "kvm-192", "kvm-net-96", "kvm-amd-96", "kvm-gpu-64", "kvm-gpu-96"])
 
     def test_no_flavor_is_under_24_vcpu_and_every_type_has_the_flavors_size(self):
         for f, (vcpu, mem, _, _, types) in script_menu().items():
@@ -95,7 +95,7 @@ class Menu(unittest.TestCase):
                 for t in types:
                     self.assertEqual(type_vcpu(t), int(vcpu), t)
 
-    def test_every_type_but_the_x86_gpu_one_is_graviton_and_each_is_in_exactly_one_flavor(self):
+    def test_every_type_but_the_x86_ones_is_graviton_and_each_is_in_exactly_one_flavor(self):
         seen = {}
         for f, (_, _, _, _, types) in script_menu().items():
             # spot capacity varies by type: never one alone, but for the GPU and the 300 Gbit/s metal types, one per
@@ -111,10 +111,11 @@ class Menu(unittest.TestCase):
                 self.assertNotIn(t, seen, "%s is in %s and %s" % (t, seen.get(t), f))
                 seen[t] = f
         self.assertNotIn("i7ie", " ".join(seen))  # x86
-        # the only x86 type is the x86 GPU flavor, alone
-        self.assertEqual({t: seen[t] for t in X86_TYPES}, {"g4dn.metal": "kvm-gpu-96"})
+        # the x86 types: the AMD flavor's two, and the x86 GPU flavor's one
+        self.assertEqual({t: seen[t] for t in X86_TYPES},
+                         {"c8a.metal-24xl": "kvm-amd-96", "m8a.metal-24xl": "kvm-amd-96", "g4dn.metal": "kvm-gpu-96"})
 
-    def test_the_scripts_type_arch_says_x86_64_only_for_the_x86_type(self):
+    def test_the_scripts_type_arch_says_x86_64_only_for_the_x86_types(self):
         types = [t for v in script_menu().values() for t in v[4]]
         arch = script_type_arch(types)
         self.assertEqual({t for t, a in arch.items() if a == "x86_64"}, X86_TYPES)
@@ -1069,6 +1070,15 @@ class ScriptRuns(unittest.TestCase):
         r = subprocess.run(["bash", str(SCRIPT), "up", "2", "kvm-gpu-96"], capture_output=True, text=True, timeout=120, env=env)
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("no x86_64 image for us-west-2", r.stderr)
+
+    def test_the_amd_flavor_launches_at_home_with_the_x86_image_and_searches_no_other_region_unasked(self):
+        rc, _, err = self.pbox("up", "2", "kvm-amd-96")
+        self.assertEqual(rc, 3, err)  # no home capacity: no implied --fallback, unlike the GPU flavors
+        runs = [c for c in self.calls() if "run-instances" in c]
+        self.assertEqual([c[c.index("--instance-type") + 1] for c in runs], ["c8a.metal-24xl", "m8a.metal-24xl"])
+        for c in runs:
+            self.assertEqual(c[c.index("--image-id") + 1], "ami-0x86home")
+            self.assertIn("LaunchTemplateName=parallel-box-2,Version=$Latest", c)
 
     def test_the_flavor_option_and_the_positional_flavor_are_the_same(self):
         self.pbox("up", "2", "--flavor", "storage-48")

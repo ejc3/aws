@@ -4562,6 +4562,7 @@ pbox capacity 3 kvm-64     # score Spot locations for a 64-core KVM host without
 pbox up 3 kvm-64 --regions us-east-1,us-west-2  # try home first, then these regions with disposable storage
 pbox up 3 kvm-96 --local-nvme   # require disposable local NVMe for a KVM workload
 pbox up 3 kvm-192 --local-nvme  # the same on 192 vCPU
+pbox up 3 kvm-amd-96   # bare metal AMD EPYC, x86_64 (below)
 pbox up 3 kvm-96 --local-nvme --min-memory 384  # of those, only the types with at least 384 GiB
 pbox up 3 kvm-192 --open   # the same, open to the internet with a public IPv6 /80 for fcvm VMs (below)
 pbox up 3 kvm-gpu-96 --on-demand   # buy this one launch on-demand, not spot (about 3x the price; below)
@@ -4607,6 +4608,12 @@ type meets launches nothing, and an occupied slot with a smaller type is left al
 `kvm-net-96` is a `c8gn.metal-24xl`: 96 vCPU, 192 GiB and 300 Gbit/s of network, where the `kvm-96` types have 40. Use it
 only for work bound by the network, such as starting VMs whose snapshots are in S3.
 
+`kvm-amd-96` is a `c8a.metal-24xl` (AMD EPYC, x86_64, 96 vCPU, 192 GiB, EBS only), then an `m8a.metal-24xl` (384 GiB):
+about $1.77/hr spot in us-east-2c and $5.17 on-demand for the c8a ($5.84 for the m8a, checked 2026-12-27). Use it to run
+or measure KVM on AMD, or on x86 without a GPU. us-east-2, us-east-1 and us-west-2 offer both types; us-west-1 offers
+neither. Its spot placement score in the home AZ was 1 of 10 when added, so expect to need `--fallback`. Like
+`kvm-gpu-96` below, it launches with the x86_64 build of the image; it has no GPU step and does not reboot.
+
 `kvm-gpu-64` is a `g5g.metal` (Graviton2, 64 vCPU, 128 GiB, two NVIDIA T4G) for GPU passthrough into fcvm microVMs:
 `/dev/kvm`, the SMMU on, `vfio-pci` loaded at boot, and every NVIDIA function bound to `vfio-pci` by a persistent
 `driverctl` override (no NVIDIA driver on the host). `ubuntu` may open `/dev/vfio/*` (group `kvm`) and has an unlimited
@@ -4626,7 +4633,7 @@ after a terminate) and retries once, then moves on to the next region.
 
 `kvm-gpu-96` is a `g4dn.metal` (x86_64 Intel, 96 vCPU, 384 GiB, eight NVIDIA T4, 1.8 TB of local NVMe at `/mnt/nvme`, about
 $4/hr spot) set up the same way. us-east-2c offers it, so `pbox up 3 kvm-gpu-96` launches at home on the persistent work
-volume. It is the one x86 type: the launch templates boot arm64 Ubuntu, so `pbox` passes the x86_64 build of the same image
+volume. It is x86, as `kvm-amd-96` is: the launch templates boot arm64 Ubuntu, so `pbox` passes the x86_64 build of the same image
 with `--image-id` (`var.parallel_box_ami_ohio_x86` at home, each fallback site's by name, published in
 `/infra/parallel-box`; IAM allows each by exact ARN). Its first boot puts `intel_iommu=on iommu=pt` in a GRUB drop-in and
 reboots once, and `up` waits through that reboot before checking the GPUs.
