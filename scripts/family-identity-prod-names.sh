@@ -24,7 +24,7 @@ if [[ ${1:-} == forget ]]; then
   exit 0
 fi
 # A name that the caller had exported would hand its new value to every program below.
-unset first second own was salt mine addresses address count listed state stored seen began anyway_typed ACCOUNT ID SECRET TOKEN cf_token cf_account CLOUDFLARE_API_TOKEN
+unset first second own line said hashes was salt mine addresses address count listed state stored seen began anyway_typed ACCOUNT ID SECRET TOKEN cf_token cf_account CLOUDFLARE_API_TOKEN
 stop() { echo "$1" >&2; exit 1; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 held() { (cd "$here/.." && terraform output -raw "$1" </dev/null); }
@@ -216,6 +216,8 @@ else
   fi
   if [[ $state != absent ]]; then
     echo "on the list now: not recorded on this machine; after this: $count"
+    ask "Type yes to put it: "
+    [[ "$line" == yes ]] || stop "yes was not typed: nothing was put"
   elif ((count > 1)); then
     echo "Whoever on this list makes a household first takes the only place, for good."
     ask "Type yes to put it: "

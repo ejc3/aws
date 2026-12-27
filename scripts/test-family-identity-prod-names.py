@@ -159,7 +159,9 @@ class Names(unittest.TestCase):
         if own is None:
             own = line.split()[0] if line.split() else ""
         if stdin is None:
-            stdin = f"{line}\n{line if again is None else again}\n" + ("yes\n" if record else f"{own}\n" + ("yes\n" if answers[0] == ABSENT else ""))
+            ask_own = not record and len(line.split()) != 1
+            ask_yes = bool(record) or answers[0] != ABSENT or len(line.split()) > 1
+            stdin = f"{line}\n{line if again is None else again}\n" + (f"{own}\n" if ask_own else "") + ("yes\n" if ask_yes else "")
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "bin").mkdir()
@@ -447,6 +449,22 @@ class Names(unittest.TestCase):
             self.assertEqual((done.aws, done.record), ([], None))
         self.assertIn("takes the only place, for good", done.out)
         self.assertNotIn("the only place", self.run_script((ANN,)).out)
+
+    def test_a_list_that_is_there_without_a_record_asks_for_a_yes(self):
+        for typed, prefix in (((ANN,), f"{ANN}\n{ANN}\n"), ((ANN, BEN), f"{ANN} {BEN}\n{ANN} {BEN}\n{ANN}\n")):
+            for word in ("", "y", "no"):
+                done = self.run_script(typed, answers=(THERE, STORED), stdin=f"{prefix}{word}\n")
+                self.nothing_put(done, "yes was not typed")
+                self.assertEqual((done.aws, done.record), ([], None))
+            done = self.run_script(typed, answers=(THERE, STORED), stdin=f"{prefix}yes\n")
+            self.assertEqual(done.returncode, 0, done.err)
+            self.assertIn("not recorded on this machine", done.out)
+            self.assertEqual(len(self.puts(done)), 1)
+
+    def test_inherited_exported_said_and_line_do_not_leak(self):
+        done = self.run_script(env={"said": "preset", "line": "preset", "hashes": "preset"})
+        self.assertEqual(done.returncode, 0, done.err)
+        self.assertEqual(len(self.puts(done)), 1)
 
     def test_forget_drops_the_record_and_nothing_else(self):
         done = self.run_script(record="1 " + "a" * 32 + " " + "b" * 64 + "\n", args=("forget",))
