@@ -25,9 +25,10 @@ WEB, PAGES = code("family-web-production.tf"), code("family-stage-public.tf")
 
 
 class WebTests(unittest.TestCase):
-    def test_only_trial_is_on(self):
-        self.assertRegex(WEB, r"family_web_production_trial\s+= true\n")
-        for switch in ("named", "open", "visitor_keys"):
+    def test_trial_and_named_are_on(self):
+        for switch in ("trial", "named"):
+            self.assertRegex(WEB, r"family_web_production_%s\s+= true\n" % switch)
+        for switch in ("open", "visitor_keys"):
             self.assertRegex(WEB, r"family_web_production_%s\s+= false\n" % switch)
 
     def test_the_trials_name_alone_takes_the_agents_pass_and_only_until_the_real_name(self):
