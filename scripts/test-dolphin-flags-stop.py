@@ -33,9 +33,12 @@ class StopKeyTests(unittest.TestCase):
                       block("aws_secretsmanager_secret_version", "dolphin_flags_stop"))
 
     def test_the_key_goes_to_its_worker_and_the_owners_container_and_nowhere_else(self):
-        self.assertEqual(ALL.count("random_password.dolphin_flags_stop["), 3)
-        self.assertEqual(TF.count('random_password.dolphin_flags_stop["production"]'), 1)
-        self.assertIn('random_password.dolphin_flags_stop["staging"]', FILES["dolphin-labs-stage-fantasy.tf"])
+        # One secret per environment in this (management) account alone: never copied into the Dolphin account
+        # (where fcvm-metal-arm can assume dolphin-terraform).
+        self.assertEqual(ALL.count("random_password.dolphin_flags_stop["), 1)
+        self.assertNotIn("aws.dolphin", TF)
+        self.assertNotIn("dolphin_maps_moderation_admins", TF)
+        self.assertNotIn("dolphin_flags_stop", FILES["dolphin-labs-stage-fantasy.tf"])
         self.assertNotIn("github_", TF)
         self.assertNotIn("dev_server", TF)
         self.assertNotIn('output "', TF)
@@ -44,11 +47,11 @@ class StopKeyTests(unittest.TestCase):
         policy = block("aws_secretsmanager_secret_policy", "dolphin_flags_stop")
         allow, deny = policy.split('Effect    = "Deny"')
         self.assertIn('Condition = { StringEquals = { "aws:userid" = local.stage_workers_owner_session_id } }', allow)
+        self.assertIn('Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]', deny)
         self.assertIn('ArnNotLike      = { "aws:PrincipalArn" = local.games_mp_admin_principals }', deny)
         self.assertIn('StringNotEquals = { "aws:userid" = local.stage_workers_owner_session_id }', deny)
-        for name in ("dolphin_flags_stop", "dolphin_flags_stop_prod"):
-            self.assertIn("depends_on = [aws_secretsmanager_secret_policy.%s]" % name,
-                          block("aws_secretsmanager_secret_version", name))
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.dolphin_flags_stop]",
+                      block("aws_secretsmanager_secret_version", "dolphin_flags_stop"))
 
     def test_each_read_from_a_dev_container_is_told(self):
         rule = block("aws_cloudwatch_event_rule", "dolphin_flags_stop_read")

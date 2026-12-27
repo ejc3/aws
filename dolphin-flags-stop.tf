@@ -18,9 +18,11 @@
 # One key an app and an environment, so none stops anything in another:
 #
 #   key                 checked by             loaded with
-#   sports/production   dolphin-labs-prod      scripts/workers-prod-secrets.sh dolphin-labs, from dolphin-labs/flags-stop
-#   sports/staging      dolphin-labs-stage     scripts/workers-stage-secrets.sh dolphin-labs, from
-#                                              workers-stage/dolphin-labs/terraform (dolphin-labs-stage-fantasy.tf)
+#   sports/production   dolphin-labs-prod      scripts/workers-prod-secrets.sh dolphin-labs, from dolphin-flags-stop/sports/production (this account)
+#   sports/staging      dolphin-labs-stage     scripts/workers-stage-secrets.sh dolphin-labs, from dolphin-flags-stop/sports/staging (this account)
+#
+# Kept strictly in this (management) account — never copied into the Dolphin account, where fcvm-metal-arm can assume
+# dolphin-terraform (AdministratorAccess).
 #
 # Who may read it: administration, and the owner's own container session (as workers-stage-agents/access, workers-stage.tf).
 # No other person's container, no metal box, no function and no workflow.
@@ -44,41 +46,7 @@ resource "random_password" "dolphin_flags_stop" {
   special  = false
 }
 
-# The Worker's copy in production, in the Dolphin account, for the loader. Staging's is in its container.
-resource "aws_secretsmanager_secret" "dolphin_flags_stop_prod" {
-  provider                = aws.dolphin
-  name                    = "dolphin-labs/flags-stop"
-  description             = "Dolphin site production: the key that can only stop a feature flag, JSON {FLAGS_STOP_SECRET} (dolphin-flags-stop.tf in ejc3/aws)"
-  recovery_window_in_days = 7
-}
-
-resource "aws_secretsmanager_secret_policy" "dolphin_flags_stop_prod" {
-  provider            = aws.dolphin
-  secret_arn          = aws_secretsmanager_secret.dolphin_flags_stop_prod.arn
-  block_public_policy = true
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Sid       = "OnlyAdministrationCanRead"
-      Effect    = "Deny"
-      Principal = "*"
-      Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
-      Resource  = "*"
-      Condition = { ArnNotLike = { "aws:PrincipalArn" = local.dolphin_maps_moderation_admins } }
-    }]
-  })
-}
-
-resource "aws_secretsmanager_secret_version" "dolphin_flags_stop_prod" {
-  provider      = aws.dolphin
-  secret_id     = aws_secretsmanager_secret.dolphin_flags_stop_prod.id
-  secret_string = jsonencode({ FLAGS_STOP_SECRET = random_password.dolphin_flags_stop["production"].result })
-
-  # Never in the container before it is closed to everyone but administration.
-  depends_on = [aws_secretsmanager_secret_policy.dolphin_flags_stop_prod]
-}
-
-# The owner's container's copy, one secret an environment.
+# The one copy per environment, in this (management) account, read by administration (the loaders) and the owner's container alone.
 resource "aws_secretsmanager_secret" "dolphin_flags_stop" {
   for_each                = local.dolphin_flags_stop_environments
   name                    = "${local.dolphin_flags_stop_prefix}/${each.key}"
@@ -107,7 +75,7 @@ resource "aws_secretsmanager_secret_policy" "dolphin_flags_stop" {
         Sid       = "OnlyAdministrationAndTheOwnerCanRead"
         Effect    = "Deny"
         Principal = "*"
-        Action    = "secretsmanager:GetSecretValue"
+        Action    = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
         Resource  = each.value.arn
         Condition = {
           ArnNotLike      = { "aws:PrincipalArn" = local.games_mp_admin_principals }

@@ -144,16 +144,18 @@ elif "workers-prod/" in a:
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
     print(p)
 elif any("--secret-id %s " % n in a for n in ("scrapingdog/api-key", "browserbase/credentials", "therundown/api-key",
-                                              "dolphin-labs/sync-touch", "dolphin-labs/sync-config",
-                                              "dolphin-labs/flags-stop")):
+                                              "dolphin-labs/sync-touch", "dolphin-labs/sync-config")):
     source = ("FAKE_SCRAPINGDOG" if "--secret-id scrapingdog/api-key " in a else
               "FAKE_THERUNDOWN" if "--secret-id therundown/api-key " in a else
               "FAKE_SYNCTOUCH" if "--secret-id dolphin-labs/sync-touch " in a else
-              "FAKE_SYNCCONFIG" if "--secret-id dolphin-labs/sync-config " in a else
-              "FAKE_FLAGSSTOP" if "--secret-id dolphin-labs/flags-stop " in a else "FAKE_BROWSERBASE")
+              "FAKE_SYNCCONFIG" if "--secret-id dolphin-labs/sync-config " in a else "FAKE_BROWSERBASE")
     if os.environ.get("AWS_ACCESS_KEY_ID") != "ASIAFAKEDOLPHIN" or source not in os.environ:
         sys.exit(254)
     print(os.environ[source])
+elif "--secret-id dolphin-flags-stop/sports/production " in a:
+    if os.environ.get("AWS_ACCESS_KEY_ID") == "ASIAFAKEDOLPHIN" or "FAKE_FLAGSSTOP" not in os.environ:
+        sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
+    print(os.environ["FAKE_FLAGSSTOP"])
 elif "dolphin-maps/musickit" in a or "dolphin-maps/apple-key" in a:
     p = os.environ.get("FAKE_MUSICKIT" if "musickit" in a else "FAKE_APPLE")
     if p is None:
@@ -219,9 +221,11 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("secret bulk --name dolphin-labs-prod", self.log.read_text())
         calls = self.aws_log.read_text()
         for name in ("browserbase/credentials", "scrapingdog/api-key", "therundown/api-key", "dolphin-labs/sync-touch",
-                     "dolphin-labs/sync-config", "dolphin-labs/flags-stop"):
+                     "dolphin-labs/sync-config"):
             read, = [line for line in calls.splitlines() if "--secret-id " + name + " " in line]
             self.assertIn("KEY=ASIAFAKEDOLPHIN PROFILE=-", read)
+        stop_read, = [line for line in calls.splitlines() if "--secret-id dolphin-flags-stop/sports/production " in line]
+        self.assertIn("KEY=- PROFILE=example-profile", stop_read)  # read in this (management) account, not Dolphin's
         self.assertNotIn("workers-stage/", calls)
         self.assertNotIn("workers-prod/", calls)
         for value in (*expected.values(), private_project):

@@ -26,7 +26,8 @@
 # dolphin-labs/sync-touch (dolphin-sync-touch.tf here), the value the Dolphin functions send, and the key of the sync's
 # switches (SYNC_CONFIG_SECRET: dolphin-labs #9449) from dolphin-labs/sync-config (dolphin-sync-config.tf here), which no
 # function holds, and the key that can only stop a feature flag (FLAGS_STOP_SECRET: dolphin-labs #11391) from
-# dolphin-labs/flags-stop (dolphin-flags-stop.tf here). Load just those bindings after the site deploys; Wrangler keeps all other bindings.
+# dolphin-flags-stop/sports/production in THIS account (dolphin-flags-stop.tf here, never copied into the Dolphin account).
+# Load just those bindings after the site deploys; Wrangler keeps all other bindings.
 #
 # lights-mcp (Worker lights-mcp-prod, lights-mcp-prod.tf) is Terraform's alone: workers-prod/lights-mcp/terraform and nothing
 # out of band. The load refuses it without every name the Worker's sign-in and site need, and with any other.
@@ -118,7 +119,12 @@ if [[ "$SITE" == dolphin-labs ]]; then
   therundown=$(read_container "therundown/api-key") || exit 1
   synctouch=$(read_container "dolphin-labs/sync-touch") || exit 1
   syncconfig=$(read_container "dolphin-labs/sync-config") || exit 1
-  flagsstop=$(read_container "dolphin-labs/flags-stop") || exit 1
+  # Read from THIS (management) account with the caller's own credentials, never from the Dolphin account.
+  flagsstop=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id dolphin-flags-stop/sports/production \
+    --query SecretString --output text) || {
+    echo "could not read dolphin-flags-stop/sports/production in this account (dolphin-flags-stop.tf)" >&2
+    exit 1
+  }
   OUT_OF_BAND=$(SCRAPINGDOG="$scrapingdog" BROWSERBASE="$browserbase" THERUNDOWN="$therundown" SYNCTOUCH="$synctouch" SYNCCONFIG="$syncconfig" FLAGSSTOP="$flagsstop" python3 -c '
 import json, os, sys
 try:

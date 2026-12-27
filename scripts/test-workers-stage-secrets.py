@@ -87,9 +87,7 @@ class FantasyAudTests(unittest.TestCase):
         names = re.findall(r"^\s+([A-Z][A-Z0-9_]*)\s+=\s+(.+)$", ver, re.M)
         self.assertEqual(names, [("FANTASY_ACCESS_AUD", "cloudflare_zero_trust_access_application.dolphin_labs_stage_check.aud"),
                                  # The key of the sync's switches (dolphin-sync-config.tf).
-                                 ("SYNC_CONFIG_SECRET", 'random_password.dolphin_sync_config["staging"].result'),
-                                 # The key that can only stop a feature flag (dolphin-flags-stop.tf).
-                                 ("FLAGS_STOP_SECRET", 'random_password.dolphin_flags_stop["staging"].result')])
+                                 ("SYNC_CONFIG_SECRET", 'random_password.dolphin_sync_config["staging"].result')])
         self.assertIn("depends_on = [aws_secretsmanager_secret_policy.dolphin_labs_stage_terraform]", ver)
         # Not the shared Worker-native application: hostname-level Access wins on the Worker's own hostname.
         self.assertNotIn("cloudflare_zero_trust_access_application.workers_stage.aud", code(FANTASY_TF))
@@ -145,6 +143,13 @@ elif "lights/tracking-api-key" in a:
     if p == "DENIED":
         sys.stderr.write("An error occurred (AccessDeniedException)\n"); sys.exit(254)
     print(p)
+elif "dolphin-flags-stop/sports/staging" in a:
+    p = os.environ.get("FAKE_FLAGS_STOP")
+    if os.environ.get("AWS_ACCESS_KEY_ID") == "ASIAFAKEDOLPHIN" or p is None:
+        sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
+    if p == "DENIED":
+        sys.stderr.write("An error occurred (AccessDeniedException)\n"); sys.exit(254)
+    print(p)
 elif "cloudflare-workers-deploy-token" in a:
     print("cfat_fake-deploy-token-value-for-the-test-0000000000")
 else:
@@ -179,19 +184,21 @@ class LoaderTests(unittest.TestCase):
     MANAGED = {"MODERATION_AWS_ACCESS_KEY_ID": "AKIAFAKEMODERATION01", "MODERATION_AWS_SECRET_ACCESS_KEY": "moderation-secret-0123",
                "MODERATION_AWS_REGION": "us-west-1", "MODERATION_TEXT_REGION": "us-west-2"}
 
-    FANTASY = {"FANTASY_ACCESS_AUD": "test-fantasy-audience", "SYNC_CONFIG_SECRET": "test-sync-config-key",
-               "FLAGS_STOP_SECRET": "test-flags-stop-key"}
+    FANTASY = {"FANTASY_ACCESS_AUD": "test-fantasy-audience", "SYNC_CONFIG_SECRET": "test-sync-config-key"}
+    FLAGS_STOP = {"FLAGS_STOP_SECRET": "test-flags-stop-key"}
     DEFAULT = object()
 
-    def run_loader(self, *args, stage_json=None, managed_json=DEFAULT, **extra_env):
+    def run_loader(self, *args, stage_json=None, managed_json=DEFAULT, flags_stop_json=DEFAULT, **extra_env):
         if managed_json is self.DEFAULT:
             managed_json = json.dumps(self.FANTASY if args[:1] == ("dolphin-labs",) else self.MANAGED)
+        if flags_stop_json is self.DEFAULT:
+            flags_stop_json = json.dumps(self.FLAGS_STOP) if args[:1] == ("dolphin-labs",) else None
         env = dict(os.environ, PATH="%s:%s" % (self.tmp, os.environ["PATH"]), NPX_LOG=str(self.log),
                    NPX_STDIN=str(self.stdin), NPX_ENV=str(self.env), AWS_LOG=str(self.aws_log), AWS_PROFILE="example-profile")
-        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "FAKE_ASSUME_FAILS", "FAKE_ASSUME_MALFORMED", "AWS_DEFAULT_PROFILE", "FAKE_BROWSERBASE", "FAKE_TRACKING"):
+        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "FAKE_ASSUME_FAILS", "FAKE_ASSUME_MALFORMED", "AWS_DEFAULT_PROFILE", "FAKE_BROWSERBASE", "FAKE_TRACKING", "FAKE_FLAGS_STOP"):
             env.pop(k, None)
         env.update(extra_env)
-        for name, value in (("FAKE_STAGE_JSON", stage_json), ("FAKE_MANAGED_JSON", managed_json)):
+        for name, value in (("FAKE_STAGE_JSON", stage_json), ("FAKE_MANAGED_JSON", managed_json), ("FAKE_FLAGS_STOP", flags_stop_json)):
             if value is not None:
                 env[name] = value
             else:
@@ -342,12 +349,15 @@ class LoaderTests(unittest.TestCase):
         payload = {"AUTH_SECRET": "dolphin-value-0123456789"}
         r, out = self.run_loader("dolphin-labs", stage_json=json.dumps(payload))
         self.assertEqual(r.returncode, 0, out)
-        self.assertEqual(json.loads(self.stdin.read_text()), {**payload, **self.FANTASY})
+        self.assertEqual(json.loads(self.stdin.read_text()), {**payload, **self.FANTASY, **self.FLAGS_STOP})
         reads = [c for c in self.aws_calls() if "--secret-id workers-stage/dolphin-labs/terraform " in c + " "]
         self.assertEqual(len(reads), 1, self.aws_calls())
         self.assertIn("KEY=ASIAFAKEDOLPHIN PROFILE=- DEFAULT=-", reads[0])  # read in the Dolphin account
+        stop_reads = [c for c in self.aws_calls() if "--secret-id dolphin-flags-stop/sports/staging " in c + " "]
+        self.assertEqual(len(stop_reads), 1, self.aws_calls())
+        self.assertIn("KEY=- PROFILE=example-profile", stop_reads[0])  # read in this (management) account, not Dolphin's
         self.assertIn("secret bulk --name dolphin-labs-stage", self.log.read_text())
-        for value in self.FANTASY.values():
+        for value in (*self.FANTASY.values(), *self.FLAGS_STOP.values()):
             self.assertNotIn(value, out)
         stage = SCRIPT.read_text()
         self.assertIn("dolphin-labs | dolphin-maps) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID MANAGED_CONTAINER=1 ;;", stage)
@@ -360,10 +370,27 @@ class LoaderTests(unittest.TestCase):
         r, out = self.run_loader("dolphin-labs", stage_json=json.dumps({"AUTH_SECRET": "x-0123456789"}),
                                  managed_json=json.dumps({"OTHER_NAME": "x-0123456789"}))
         self.assertNotEqual(r.returncode, 0, out)
-        self.assertIn("missing required names: FANTASY_ACCESS_AUD, FLAGS_STOP_SECRET, SYNC_CONFIG_SECRET", out)
+        self.assertIn("missing required names: FANTASY_ACCESS_AUD, SYNC_CONFIG_SECRET", out)
         r, out = self.run_loader("dolphin-labs", stage_json=json.dumps({"AUTH_SECRET": "x-0123456789"}), managed_json=None)
         self.assertEqual(r.returncode, 1, out)
         self.assertIn("workers-stage/dolphin-labs/terraform", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_dolphin_labs_refuses_missing_invalid_or_duplicate_flags_stop_secret(self):
+        payload = {"AUTH_SECRET": "x-0123456789"}
+        for bad in (None, "DENIED", "{broken", "{}", '{"FLAGS_STOP_SECRET":""}', '{"FLAGS_STOP_SECRET":"[SENSITIVE]"}',
+                    '{"FLAGS_STOP_SECRET":"ok","EXTRA":"no"}'):
+            with self.subTest(bad=bad):
+                r, out = self.run_loader("dolphin-labs", stage_json=json.dumps(payload), flags_stop_json=bad)
+                self.assertNotEqual(r.returncode, 0, out)
+                self.assertFalse(self.log.exists(), "wrangler must not run")
+        r, out = self.run_loader("dolphin-labs", stage_json=json.dumps({**payload, "FLAGS_STOP_SECRET": "dup"}))
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("FLAGS_STOP_SECRET is in both containers", out)
+        r, out = self.run_loader("dolphin-labs", stage_json=json.dumps(payload),
+                                 managed_json=json.dumps({**self.FANTASY, "FLAGS_STOP_SECRET": "dup"}))
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("FLAGS_STOP_SECRET is in both containers", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
     def test_dolphin_maps_refuses_a_name_in_both_and_a_missing_terraform_container(self):
