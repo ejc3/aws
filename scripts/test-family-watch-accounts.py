@@ -1326,8 +1326,12 @@ class Mail(Base):
         self.assertEqual(self.paused, [])
 
     def test_what_our_own_alarms_count_is_no_finding(self):
-        ours = re.search(r"matching_event_types = \[(.*?)\]", (ROOT / "family-staging-alerts.tf").read_text())[1]
-        self.assertLessEqual(set(re.findall(r'"(\w+)"', ours)), acc.REPORTS_ALLOWED)
+        checked = set()
+        for path in sorted(ROOT.glob("*.tf")):
+            for match in re.finditer(r"matching_event_types\s*=\s*\[(.*?)\]", path.read_text(), re.S):
+                checked.add(path.name)
+                self.assertLessEqual(set(re.findall(r'"(\w+)"', match[1])), acc.REPORTS_ALLOWED, path.name)
+        self.assertTrue({"family-staging-alerts.tf", "family-identity-mail.tf"}.issubset(checked))
 
     def test_the_older_way_of_reporting_on_mail(self):
         aws = Aws()

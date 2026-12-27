@@ -60,6 +60,16 @@ class AlarmTests(unittest.TestCase):
         self.assertIn("Service alarm", alert)
         self.assertNotIn("owner-local-detail", alert)
 
+    def test_staging_identity_mail_alarms_use_distinct_fixed_labels(self):
+        bounced = alarm_text(alarm_event(name="family-staging-identity-mail-bounced"), [INGRESS], PREFIX, "staging")
+        complained = alarm_text(alarm_event(name="family-staging-identity-mail-complained"), [INGRESS], PREFIX, "staging")
+        self.assertEqual(bounced, "Family staging · Identity service sign-in codes are bouncing · ALARM · 2026-01-02T03:05:06+00:00")
+        self.assertEqual(complained, "Family staging · An identity service mail was marked as unwanted · ALARM · 2026-01-02T03:05:06+00:00")
+        for alert in (bounced, complained):
+            self.assertNotIn("Service alarm", alert)
+            self.assertNotIn(PRIVATE, alert)
+            self.assertNotIn(ACCOUNT, alert)
+
     def test_each_alarm_of_the_app_says_what_is_wrong_in_both_environments(self):
         # dolphin-labs apps/family/infra/modules/app/alarms.tf names them, and this repository can't read that one: a new alarm there is
         # added here too, and to the list in its own test.

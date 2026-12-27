@@ -37,9 +37,9 @@ class Switches(unittest.TestCase):
         self.assertRegex((ROOT / "modules/family-alerts/main.tf").read_text(), r'resource "aws_iam_role" "channel" \{\n  for_each = local\.channels\n  name\s+= "family-alerts-\$\{each\.key\}"')
         self.assertIn("recovery_window_in_days = 0", TF)  # off and on again within a week
 
-    def test_the_identity_service_may_send_with_the_set_before_the_address_uses_it(self):
-        self.assertRegex((ROOT / "family-identity-mail.tf").read_text(),
-                         r"configuration_set_arn\s+= one\(aws_sesv2_configuration_set\.family_staging\[\*\]\.arn\)")
+    def test_the_identity_service_sends_with_a_set_of_its_own_and_never_with_this_one(self):
+        self.assertNotRegex((ROOT / "family-identity-mail.tf").read_text(),
+                            r"configuration_set_arn\s+= [^\n]*aws_sesv2_configuration_set\.family_staging\b")
 
 
 class Secret(unittest.TestCase):

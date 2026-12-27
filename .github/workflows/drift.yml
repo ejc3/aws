@@ -110,6 +110,9 @@ jobs:
       - name: "Family staging's two everyday roles: what each may do, and that everything else is refused (rendered policies, offline)"
         run: python3 -S -B scripts/test-family-stage-operator-roles.py
 
+      - name: "Family identity mail: to the test inbox alone, its own set, and the switch"
+        run: python3 -S -B scripts/test-family-identity-mail.py
+
       - name: "Family key broker: mocked plans of the production and staging shapes (no credentials)"
         run: |
           # The provider the root's lock file pinned, which the step above installed; nothing from the registry.
