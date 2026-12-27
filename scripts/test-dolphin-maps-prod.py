@@ -152,6 +152,10 @@ elif any("--secret-id %s " % n in a for n in ("scrapingdog/api-key", "browserbas
     if os.environ.get("AWS_ACCESS_KEY_ID") != "ASIAFAKEDOLPHIN" or source not in os.environ:
         sys.exit(254)
     print(os.environ[source])
+elif "--secret-id dolphin-flags-stop/sports/production " in a:
+    if os.environ.get("AWS_ACCESS_KEY_ID") == "ASIAFAKEDOLPHIN" or "FAKE_FLAGSSTOP" not in os.environ:
+        sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
+    print(os.environ["FAKE_FLAGSSTOP"])
 elif "dolphin-maps/musickit" in a or "dolphin-maps/apple-key" in a:
     p = os.environ.get("FAKE_MUSICKIT" if "musickit" in a else "FAKE_APPLE")
     if p is None:
@@ -196,12 +200,13 @@ class LoaderTests(unittest.TestCase):
         r = subprocess.run(["bash", str(SCRIPT), site], capture_output=True, text=True, env=env, timeout=60)
         return r, r.stdout + r.stderr
 
-    def test_the_site_gets_only_its_five_keys_from_the_dolphin_secrets(self):
+    def test_the_site_gets_only_its_six_keys_from_the_dolphin_secrets(self):
         # The two scorebook fetch keys, TheRundown's (dolphin-labs #2205), the sync's writers' bearer (dolphin-labs #5536,
-        # dolphin-sync-touch.tf) and the key of its switches (#9449, dolphin-sync-config.tf), each only its one field.
+        # dolphin-sync-touch.tf), the key of its switches (#9449, dolphin-sync-config.tf) and the key that can only stop a
+        # feature flag (#11391, dolphin-flags-stop.tf), each only its one field.
         expected = {"SCRAPINGDOG_API_KEY": "fake-dog-key-938", "BROWSERBASE_API_KEY": "fake-browser-key-938",
                     "THERUNDOWN_API_KEY": "fake-rundown-key-938", "SYNC_TOUCH_SECRET": "fake-touch-938",
-                    "SYNC_CONFIG_SECRET": "fake-config-938"}
+                    "SYNC_CONFIG_SECRET": "fake-config-938", "FLAGS_STOP_SECRET": "fake-stop-938"}
         private_project = "unused-private-project-938"
         r, out = self.run_loader(None, site="dolphin-labs",
                                  FAKE_SCRAPINGDOG=json.dumps({"SCRAPINGDOG_API_KEY": expected["SCRAPINGDOG_API_KEY"]}),
@@ -209,7 +214,8 @@ class LoaderTests(unittest.TestCase):
                                                              "BROWSERBASE_PROJECT_ID": private_project}),
                                  FAKE_THERUNDOWN=json.dumps({"THERUNDOWN_API_KEY": expected["THERUNDOWN_API_KEY"]}),
                                  FAKE_SYNCTOUCH=json.dumps({"SYNC_TOUCH_SECRET": expected["SYNC_TOUCH_SECRET"]}),
-                                 FAKE_SYNCCONFIG=json.dumps({"SYNC_CONFIG_SECRET": expected["SYNC_CONFIG_SECRET"]}))
+                                 FAKE_SYNCCONFIG=json.dumps({"SYNC_CONFIG_SECRET": expected["SYNC_CONFIG_SECRET"]}),
+                                 FAKE_FLAGSSTOP=json.dumps({"FLAGS_STOP_SECRET": expected["FLAGS_STOP_SECRET"]}))
         self.assertEqual(r.returncode, 0, out)
         self.assertEqual(json.loads(self.stdin.read_text()), expected)
         self.assertIn("secret bulk --name dolphin-labs-prod", self.log.read_text())
@@ -218,6 +224,8 @@ class LoaderTests(unittest.TestCase):
                      "dolphin-labs/sync-config"):
             read, = [line for line in calls.splitlines() if "--secret-id " + name + " " in line]
             self.assertIn("KEY=ASIAFAKEDOLPHIN PROFILE=-", read)
+        stop_read, = [line for line in calls.splitlines() if "--secret-id dolphin-flags-stop/sports/production " in line]
+        self.assertIn("KEY=- PROFILE=example-profile", stop_read)  # read in this (management) account, not Dolphin's
         self.assertNotIn("workers-stage/", calls)
         self.assertNotIn("workers-prod/", calls)
         for value in (*expected.values(), private_project):
@@ -228,7 +236,8 @@ class LoaderTests(unittest.TestCase):
                 "FAKE_BROWSERBASE": '{"BROWSERBASE_API_KEY":"fake-browser-key-938"}',
                 "FAKE_THERUNDOWN": '{"THERUNDOWN_API_KEY":"fake-rundown-key-938"}',
                 "FAKE_SYNCTOUCH": '{"SYNC_TOUCH_SECRET":"fake-touch-938"}',
-                "FAKE_SYNCCONFIG": '{"SYNC_CONFIG_SECRET":"fake-config-938"}'}
+                "FAKE_SYNCCONFIG": '{"SYNC_CONFIG_SECRET":"fake-config-938"}',
+                "FAKE_FLAGSSTOP": '{"FLAGS_STOP_SECRET":"fake-stop-938"}'}
         for field in good:
             for invalid in (None, "{broken-json", "{}", "[]", '{"BROWSERBASE_API_KEY":"[SENSITIVE]"}'):
                 with self.subTest(field=field, invalid=invalid):

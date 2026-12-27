@@ -3099,7 +3099,9 @@ Cloudflare's addresses instead of players'. Cloudflare's protections reach produ
   dolphin-labs `FANTASY_ACCESS_AUD`, which the fantasy draft room checks Access tokens against: the AUD tag of the
   hostname-level application on `dolphin-labs-stage.cc-games.workers.dev` (`dolphin-labs-stage-check.tf`; it takes precedence
   over the Worker-native gate), written from that application's `aud`, never a literal (`dolphin-labs-stage-fantasy.tf`), and
-  `SYNC_CONFIG_SECRET`, the key of its sync's switches (`dolphin-sync-config.tf`). None of these
+  `SYNC_CONFIG_SECRET`, the key of its sync's switches (`dolphin-sync-config.tf`). `FLAGS_STOP_SECRET`, the key that can
+  only stop a feature flag (`dolphin-flags-stop.tf`), is kept only in this account (`dolphin-flags-stop/sports/staging`,
+  not the Dolphin account) and read directly by the loader. None of these
   names goes in the out-of-band container, and dolphin-aws does not manage either `/terraform` container. Order: apply, then
   `scripts/workers-stage-secrets.sh dolphin-labs` after the site's deploy has finished (again if the application is re-created).
 - **AWS holds a record of every site's Vercel environment, too** (`vercel-env-secrets.tf`): `vercel-env/<site>/<target>`, one

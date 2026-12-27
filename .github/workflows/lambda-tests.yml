@@ -124,6 +124,8 @@ jobs:
         run: python3 -S -B scripts/test-dolphin-objects-secrets.py
       - name: The sync's switches have a key of their own in each environment, and the functions never get it
         run: python3 -S -B scripts/test-dolphin-sync-switch-keys.py
+      - name: The key that can only stop a feature flag is the owner's container's alone, and each read of it is told
+        run: python3 -S -B scripts/test-dolphin-flags-stop.py
       - name: dolphin-labs' merge queue batch branches are the queue App's alone
         run: python3 -S -B scripts/test-dolphin-labs-merge-queue-ruleset.py
       - name: Dolphin Labs staging check token is scoped to the canonical hostname and main-only deploy environment

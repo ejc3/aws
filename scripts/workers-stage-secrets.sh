@@ -9,7 +9,8 @@
 # administration; every other site's container is in this account. A site whose Worker also gets values Terraform makes
 # (dolphin-maps: the moderation key, dolphin-maps-moderation.tf; dolphin-labs: FANTASY_ACCESS_AUD, the Access audience of
 # its hostname, dolphin-labs-stage-fantasy.tf, and SYNC_CONFIG_SECRET, the key of its sync's switches,
-# dolphin-sync-config.tf) has a second container, workers-stage/SITE/terraform, beside it. Lights reads
+# dolphin-sync-config.tf) has a second container, workers-stage/SITE/terraform, beside it. dolphin-labs also reads
+# FLAGS_STOP_SECRET (dolphin-flags-stop.tf) directly from dolphin-flags-stop/sports/staging in this account. Lights reads
 # its Bedrock settings from that managed container and its two inventory bindings from the shared
 # browserbase/credentials in this account. A name in both refuses the whole load. The result is piped to `wrangler secret bulk`, so no
 # value is on a command line, in a file or in this script's output; only names are printed. Run it AFTER the site's own
@@ -175,9 +176,20 @@ if [[ "$SITE" == lights || "$SITE" == dolphin-maps ]]; then
   fi
 fi
 
+# The key that can only stop a Dolphin Sports feature flag (dolphin-flags-stop.tf): kept strictly in THIS account,
+# read with the caller's own credentials (never from the Dolphin account).
+FLAGS_STOP=""
+if [[ "$SITE" == dolphin-labs ]]; then
+  FLAGS_STOP=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id dolphin-flags-stop/sports/staging \
+    --query SecretString --output text) || {
+    echo "could not read dolphin-flags-stop/sports/staging in this account (dolphin-flags-stop.tf)" >&2
+    exit 1
+  }
+fi
+
 # Refuse anything that is not a plain {NAME: non-empty string} object, or that is Vercel's placeholder for a hidden value,
 # and a name in both containers; the merged object goes to stdout, names and refusals to stderr.
-JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" APPLE_KEY="$APPLE_KEY" python3 -c '
+JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" APPLE_KEY="$APPLE_KEY" FLAGS_STOP="$FLAGS_STOP" python3 -c '
 import json, os, re, sys
 merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
@@ -210,6 +222,20 @@ if sys.argv[1] == "dolphin-labs":
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
+    try:
+        fs = json.loads(os.environ.get("FLAGS_STOP") or "")
+    except ValueError:
+        sys.exit("dolphin-flags-stop/sports/staging: not JSON")
+    if not isinstance(fs, dict) or set(fs) != {"FLAGS_STOP_SECRET"}:
+        sys.exit("dolphin-flags-stop/sports/staging must hold exactly FLAGS_STOP_SECRET")
+    val = fs["FLAGS_STOP_SECRET"]
+    if not isinstance(val, str) or not val.strip():
+        sys.exit("empty value for FLAGS_STOP_SECRET")
+    if re.fullmatch(r"\[[A-Za-z _]{4,14}\]", val):
+        sys.exit("FLAGS_STOP_SECRET is a placeholder, not a value")
+    if "FLAGS_STOP_SECRET" in merged:
+        sys.exit("FLAGS_STOP_SECRET is in both containers: each name has one owner (dolphin-flags-stop.tf)")
+    merged["FLAGS_STOP_SECRET"] = val
 if sys.argv[1] == "lights":
     required = {"LIGHTS_AWS_ACCESS_KEY_ID", "LIGHTS_AWS_SECRET_ACCESS_KEY", "LIGHTS_BEDROCK_REGION", "LIGHTS_BEDROCK_MODEL", "LIGHTS_ADMIN_SECRET", "APPLE_BUNDLE_ID"}
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
@@ -302,7 +328,7 @@ if musickit:
 print("workers-stage/%s: loading %d names into %s: %s" % (sys.argv[1], len(merged), sys.argv[2], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$SITE" "$WORKER")
-unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY TRACKING
+unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY TRACKING FLAGS_STOP
 
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 CLOUDFLARE_API_TOKEN=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id cloudflare-workers-deploy-token --query SecretString --output text | tr -d '\n')
