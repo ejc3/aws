@@ -46,8 +46,9 @@ NOT_OURS = {"AcceleratorConfig", "CapacityProviderConfig", "DeadLetterConfig", "
 # Every other value, and every other field with whatever value, isn't the reviewed one's.
 ANY = None
 OF_THE_TOPIC = {
-    "ContentBasedDeduplication": ("false",), "DeliveryPolicy": ("",), "DisplayName": ("",), "EffectiveDeliveryPolicy": ANY, "FifoTopic": ("false",), "KmsMasterKeyId": ("",), "Owner": ANY,
-    "Policy": ANY, "SignatureVersion": ("1", "2"), "SubscriptionsConfirmed": ANY, "SubscriptionsDeleted": ANY, "SubscriptionsPending": ANY, "TopicArn": ANY, "TracingConfig": ("PassThrough",)}
+    "ApplicationSuccessFeedbackSampleRate": ("0",), "ContentBasedDeduplication": ("false",), "DeliveryPolicy": ("",), "DisplayName": ("",), "EffectiveDeliveryPolicy": ANY, "FifoTopic": ("false",),
+    "FirehoseSuccessFeedbackSampleRate": ("0",), "HTTPSuccessFeedbackSampleRate": ("0",), "KmsMasterKeyId": ("",), "LambdaSuccessFeedbackSampleRate": ("0",), "Owner": ANY,
+    "Policy": ANY, "SQSSuccessFeedbackSampleRate": ("0",), "SignatureVersion": ("1", "2"), "SubscriptionsConfirmed": ANY, "SubscriptionsDeleted": ANY, "SubscriptionsPending": ANY, "TopicArn": ANY, "TracingConfig": ("PassThrough",)}
 OF_A_SUBSCRIPTION = {
     "ConfirmationWasAuthenticated": ANY, "EffectiveDeliveryPolicy": ANY, "Endpoint": ANY, "FilterPolicy": ("", "{}"), "FilterPolicyScope": ("MessageAttributes",), "Owner": ANY, "PendingConfirmation": ANY,
     "Protocol": ANY, "RawMessageDelivery": ("false",), "SubscriptionArn": ANY, "SubscriptionPrincipal": ANY, "TopicArn": ANY}
@@ -161,6 +162,16 @@ def plain(statement):
             **{key: value for key, value in statement.items() if key.startswith("Not")}}
 
 
+def same_policy(held, reviewed_):
+    """Whether two IAM policy documents match semantically, tolerating AWS's single-element list normalization."""
+    if isinstance(held, dict) and isinstance(reviewed_, dict) and "Statement" in held and "Statement" in reviewed_:
+        stmts = lambda doc: doc["Statement"] if isinstance(doc["Statement"], list) else [doc["Statement"]]
+        extra = lambda doc: {k: v for k, v in doc.items() if k not in ("Version", "Statement")}
+        return (held.get("Version") == reviewed_.get("Version") and extra(held) == extra(reviewed_) and
+                sorted((plain(s) for s in stmts(held)), key=str) == sorted((plain(s) for s in stmts(reviewed_)), key=str))
+    return held == reviewed_
+
+
 def tokens(call, key, token="nextToken", **asked):
     more = {}
     while True:
@@ -204,9 +215,10 @@ def standing(aws, name):
                 found.append(f"a task outside the restores' cluster runs with a restore's role: {which}")
     if not hasattr(ecs, "list_daemon_task_definitions"):
         raise RuntimeError("the boto3 of this machine is too old to see ECS's daemons")
-    for one in tokens(ecs.list_daemon_task_definitions, "daemonTaskDefinitions", status="ALL"):
-        if ours in json.dumps(ecs.describe_daemon_task_definition(daemonTaskDefinition=one["arn"])["daemonTaskDefinition"], default=str):
-            found.append(f"a daemon may run with a restore's role: {one['arn'].rsplit('/', 1)[1]}")
+    for status in ("ACTIVE", "DELETE_IN_PROGRESS"):
+        for one in tokens(ecs.list_daemon_task_definitions, "daemonTaskDefinitions", status=status):
+            if ours in json.dumps(ecs.describe_daemon_task_definition(daemonTaskDefinition=one["arn"])["daemonTaskDefinition"], default=str):
+                found.append(f"a daemon may run with a restore's role: {one['arn'].rsplit('/', 1)[1]}")
     for one in tokens(aws["batch"].describe_job_definitions, "jobDefinitions", status="ACTIVE"):
         if ours in json.dumps(one, default=str):
             found.append(f"a batch job may run with a restore's role: {one['jobDefinitionArn'].rsplit('/', 1)[1]}")
@@ -285,9 +297,9 @@ def check(aws, name, key):
             found.append(f"{role}: has another policy than its own")
             continue
         held = aws["iam"].get_role(RoleName=role)["Role"]
-        if held["AssumeRolePolicyDocument"] != json.loads(reviewed_["trust"]):
+        if not same_policy(held["AssumeRolePolicyDocument"], json.loads(reviewed_["trust"])):
             found.append(f"{role}: may be taken by others than reviewed")
-        if aws["iam"].get_role_policy(RoleName=role, PolicyName=reviewed_["name"])["PolicyDocument"] != json.loads(reviewed_["policy"]):
+        if not same_policy(aws["iam"].get_role_policy(RoleName=role, PolicyName=reviewed_["name"])["PolicyDocument"], json.loads(reviewed_["policy"])):
             found.append(f"{role}: may do something else than reviewed")
         # A longer one is a sign that somebody took a session while the rules were off, which could still be going.
         if held["MaxSessionDuration"] != reviewed_["seconds"] or held.get("PermissionsBoundary"):
