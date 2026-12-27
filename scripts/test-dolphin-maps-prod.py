@@ -144,11 +144,13 @@ elif "workers-prod/" in a:
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
     print(p)
 elif any("--secret-id %s " % n in a for n in ("scrapingdog/api-key", "browserbase/credentials", "therundown/api-key",
-                                              "dolphin-labs/sync-touch", "dolphin-labs/sync-config")):
+                                              "dolphin-labs/sync-touch", "dolphin-labs/sync-config",
+                                              "dolphin-labs/flags-stop")):
     source = ("FAKE_SCRAPINGDOG" if "--secret-id scrapingdog/api-key " in a else
               "FAKE_THERUNDOWN" if "--secret-id therundown/api-key " in a else
               "FAKE_SYNCTOUCH" if "--secret-id dolphin-labs/sync-touch " in a else
-              "FAKE_SYNCCONFIG" if "--secret-id dolphin-labs/sync-config " in a else "FAKE_BROWSERBASE")
+              "FAKE_SYNCCONFIG" if "--secret-id dolphin-labs/sync-config " in a else
+              "FAKE_FLAGSSTOP" if "--secret-id dolphin-labs/flags-stop " in a else "FAKE_BROWSERBASE")
     if os.environ.get("AWS_ACCESS_KEY_ID") != "ASIAFAKEDOLPHIN" or source not in os.environ:
         sys.exit(254)
     print(os.environ[source])
@@ -196,12 +198,13 @@ class LoaderTests(unittest.TestCase):
         r = subprocess.run(["bash", str(SCRIPT), site], capture_output=True, text=True, env=env, timeout=60)
         return r, r.stdout + r.stderr
 
-    def test_the_site_gets_only_its_five_keys_from_the_dolphin_secrets(self):
+    def test_the_site_gets_only_its_six_keys_from_the_dolphin_secrets(self):
         # The two scorebook fetch keys, TheRundown's (dolphin-labs #2205), the sync's writers' bearer (dolphin-labs #5536,
-        # dolphin-sync-touch.tf) and the key of its switches (#9449, dolphin-sync-config.tf), each only its one field.
+        # dolphin-sync-touch.tf), the key of its switches (#9449, dolphin-sync-config.tf) and the key that can only stop a
+        # feature flag (#11391, dolphin-flags-stop.tf), each only its one field.
         expected = {"SCRAPINGDOG_API_KEY": "fake-dog-key-938", "BROWSERBASE_API_KEY": "fake-browser-key-938",
                     "THERUNDOWN_API_KEY": "fake-rundown-key-938", "SYNC_TOUCH_SECRET": "fake-touch-938",
-                    "SYNC_CONFIG_SECRET": "fake-config-938"}
+                    "SYNC_CONFIG_SECRET": "fake-config-938", "FLAGS_STOP_SECRET": "fake-stop-938"}
         private_project = "unused-private-project-938"
         r, out = self.run_loader(None, site="dolphin-labs",
                                  FAKE_SCRAPINGDOG=json.dumps({"SCRAPINGDOG_API_KEY": expected["SCRAPINGDOG_API_KEY"]}),
@@ -209,13 +212,14 @@ class LoaderTests(unittest.TestCase):
                                                              "BROWSERBASE_PROJECT_ID": private_project}),
                                  FAKE_THERUNDOWN=json.dumps({"THERUNDOWN_API_KEY": expected["THERUNDOWN_API_KEY"]}),
                                  FAKE_SYNCTOUCH=json.dumps({"SYNC_TOUCH_SECRET": expected["SYNC_TOUCH_SECRET"]}),
-                                 FAKE_SYNCCONFIG=json.dumps({"SYNC_CONFIG_SECRET": expected["SYNC_CONFIG_SECRET"]}))
+                                 FAKE_SYNCCONFIG=json.dumps({"SYNC_CONFIG_SECRET": expected["SYNC_CONFIG_SECRET"]}),
+                                 FAKE_FLAGSSTOP=json.dumps({"FLAGS_STOP_SECRET": expected["FLAGS_STOP_SECRET"]}))
         self.assertEqual(r.returncode, 0, out)
         self.assertEqual(json.loads(self.stdin.read_text()), expected)
         self.assertIn("secret bulk --name dolphin-labs-prod", self.log.read_text())
         calls = self.aws_log.read_text()
         for name in ("browserbase/credentials", "scrapingdog/api-key", "therundown/api-key", "dolphin-labs/sync-touch",
-                     "dolphin-labs/sync-config"):
+                     "dolphin-labs/sync-config", "dolphin-labs/flags-stop"):
             read, = [line for line in calls.splitlines() if "--secret-id " + name + " " in line]
             self.assertIn("KEY=ASIAFAKEDOLPHIN PROFILE=-", read)
         self.assertNotIn("workers-stage/", calls)
@@ -228,7 +232,8 @@ class LoaderTests(unittest.TestCase):
                 "FAKE_BROWSERBASE": '{"BROWSERBASE_API_KEY":"fake-browser-key-938"}',
                 "FAKE_THERUNDOWN": '{"THERUNDOWN_API_KEY":"fake-rundown-key-938"}',
                 "FAKE_SYNCTOUCH": '{"SYNC_TOUCH_SECRET":"fake-touch-938"}',
-                "FAKE_SYNCCONFIG": '{"SYNC_CONFIG_SECRET":"fake-config-938"}'}
+                "FAKE_SYNCCONFIG": '{"SYNC_CONFIG_SECRET":"fake-config-938"}',
+                "FAKE_FLAGSSTOP": '{"FLAGS_STOP_SECRET":"fake-stop-938"}'}
         for field in good:
             for invalid in (None, "{broken-json", "{}", "[]", '{"BROWSERBASE_API_KEY":"[SENSITIVE]"}'):
                 with self.subTest(field=field, invalid=invalid):

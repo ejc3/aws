@@ -25,7 +25,8 @@
 # account's therundown/api-key, the sync's writers' bearer (SYNC_TOUCH_SECRET: dolphin-labs #5536) from
 # dolphin-labs/sync-touch (dolphin-sync-touch.tf here), the value the Dolphin functions send, and the key of the sync's
 # switches (SYNC_CONFIG_SECRET: dolphin-labs #9449) from dolphin-labs/sync-config (dolphin-sync-config.tf here), which no
-# function holds. Load just those bindings after the site deploys; Wrangler keeps all other bindings.
+# function holds, and the key that can only stop a feature flag (FLAGS_STOP_SECRET: dolphin-labs #11391) from
+# dolphin-labs/flags-stop (dolphin-flags-stop.tf here). Load just those bindings after the site deploys; Wrangler keeps all other bindings.
 #
 # lights-mcp (Worker lights-mcp-prod, lights-mcp-prod.tf) is Terraform's alone: workers-prod/lights-mcp/terraform and nothing
 # out of band. The load refuses it without every name the Worker's sign-in and site need, and with any other.
@@ -51,7 +52,7 @@ case "$SITE" in
   dolphin-labs)
     SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID
     MANAGED_CONTAINER=""
-    OUT_OF_BAND_NAMES="BROWSERBASE_API_KEY SCRAPINGDOG_API_KEY SYNC_CONFIG_SECRET SYNC_TOUCH_SECRET THERUNDOWN_API_KEY"
+    OUT_OF_BAND_NAMES="BROWSERBASE_API_KEY FLAGS_STOP_SECRET SCRAPINGDOG_API_KEY SYNC_CONFIG_SECRET SYNC_TOUCH_SECRET THERUNDOWN_API_KEY"
     ;;
   dolphin-maps)
     SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID
@@ -108,26 +109,29 @@ read_container() {
   ) || { echo "$1 in account $SOURCE_ACCOUNT has no value yet: put one first (dolphin-labs-hq/dolphin-aws, secrets.tf; a /terraform container is written by an apply here)" >&2; return 1; }
 }
 if [[ "$SITE" == dolphin-labs ]]; then
-  # Each source can hold fields for other consumers. Only these five string values belong to the site: the two
+  # Each source can hold fields for other consumers. Only these six string values belong to the site: the two
   # scorebook fetch keys, TheRundown's, which its lines are read with (the site's RUNDOWN_ODDS var, wrangler.jsonc),
-  # the sync's writers' bearer, which the touch route checks, and the key of its switches, which the config route checks.
+  # the sync's writers' bearer, which the touch route checks, the key of its switches, which the config route checks, and
+  # the key that can only stop a feature flag.
   scrapingdog=$(read_container "scrapingdog/api-key") || exit 1
   browserbase=$(read_container "browserbase/credentials") || exit 1
   therundown=$(read_container "therundown/api-key") || exit 1
   synctouch=$(read_container "dolphin-labs/sync-touch") || exit 1
   syncconfig=$(read_container "dolphin-labs/sync-config") || exit 1
-  OUT_OF_BAND=$(SCRAPINGDOG="$scrapingdog" BROWSERBASE="$browserbase" THERUNDOWN="$therundown" SYNCTOUCH="$synctouch" SYNCCONFIG="$syncconfig" python3 -c '
+  flagsstop=$(read_container "dolphin-labs/flags-stop") || exit 1
+  OUT_OF_BAND=$(SCRAPINGDOG="$scrapingdog" BROWSERBASE="$browserbase" THERUNDOWN="$therundown" SYNCTOUCH="$synctouch" SYNCCONFIG="$syncconfig" FLAGSSTOP="$flagsstop" python3 -c '
 import json, os, sys
 try:
     out = {key + "_API_KEY": json.loads(os.environ[key])[key + "_API_KEY"]
            for key in ("SCRAPINGDOG", "BROWSERBASE", "THERUNDOWN")}
     out["SYNC_TOUCH_SECRET"] = json.loads(os.environ["SYNCTOUCH"])["SYNC_TOUCH_SECRET"]
     out["SYNC_CONFIG_SECRET"] = json.loads(os.environ["SYNCCONFIG"])["SYNC_CONFIG_SECRET"]
+    out["FLAGS_STOP_SECRET"] = json.loads(os.environ["FLAGSSTOP"])["FLAGS_STOP_SECRET"]
     print(json.dumps(out))
 except (ValueError, TypeError, KeyError):
-    sys.exit("missing or invalid Dolphin site credential (scrapingdog, browserbase, therundown, sync-touch or sync-config)")
+    sys.exit("missing or invalid Dolphin site credential (scrapingdog, browserbase, therundown, sync-touch, sync-config or flags-stop)")
 ') || exit 1
-  unset scrapingdog browserbase therundown synctouch syncconfig
+  unset scrapingdog browserbase therundown synctouch syncconfig flagsstop
 elif [[ "$SITE" == lights ]]; then
   # The shared credential may hold fields for other consumers: only the two Lights uses, values off the command line.
   browserbase=$(read_container "browserbase/credentials") || exit 1

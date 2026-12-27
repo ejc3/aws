@@ -256,6 +256,15 @@ resource "aws_sns_topic_policy" "cost_alerts" {
         Action    = "SNS:Publish"
         Resource  = aws_sns_topic.cost_alerts.arn
         Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.watchdog_alarms.arn } }
+      },
+      {
+        # Each read of the key that stops a Dolphin feature flag (dolphin-flags-stop.tf).
+        Sid       = "AllowFlagStopKeyReads"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = "SNS:Publish"
+        Resource  = aws_sns_topic.cost_alerts.arn
+        Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.dolphin_flags_stop_read.arn } }
       }
     ]
   })

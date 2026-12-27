@@ -87,7 +87,9 @@ class FantasyAudTests(unittest.TestCase):
         names = re.findall(r"^\s+([A-Z][A-Z0-9_]*)\s+=\s+(.+)$", ver, re.M)
         self.assertEqual(names, [("FANTASY_ACCESS_AUD", "cloudflare_zero_trust_access_application.dolphin_labs_stage_check.aud"),
                                  # The key of the sync's switches (dolphin-sync-config.tf).
-                                 ("SYNC_CONFIG_SECRET", 'random_password.dolphin_sync_config["staging"].result')])
+                                 ("SYNC_CONFIG_SECRET", 'random_password.dolphin_sync_config["staging"].result'),
+                                 # The key that can only stop a feature flag (dolphin-flags-stop.tf).
+                                 ("FLAGS_STOP_SECRET", 'random_password.dolphin_flags_stop["staging"].result')])
         self.assertIn("depends_on = [aws_secretsmanager_secret_policy.dolphin_labs_stage_terraform]", ver)
         # Not the shared Worker-native application: hostname-level Access wins on the Worker's own hostname.
         self.assertNotIn("cloudflare_zero_trust_access_application.workers_stage.aud", code(FANTASY_TF))
@@ -177,7 +179,8 @@ class LoaderTests(unittest.TestCase):
     MANAGED = {"MODERATION_AWS_ACCESS_KEY_ID": "AKIAFAKEMODERATION01", "MODERATION_AWS_SECRET_ACCESS_KEY": "moderation-secret-0123",
                "MODERATION_AWS_REGION": "us-west-1", "MODERATION_TEXT_REGION": "us-west-2"}
 
-    FANTASY = {"FANTASY_ACCESS_AUD": "test-fantasy-audience", "SYNC_CONFIG_SECRET": "test-sync-config-key"}
+    FANTASY = {"FANTASY_ACCESS_AUD": "test-fantasy-audience", "SYNC_CONFIG_SECRET": "test-sync-config-key",
+               "FLAGS_STOP_SECRET": "test-flags-stop-key"}
     DEFAULT = object()
 
     def run_loader(self, *args, stage_json=None, managed_json=DEFAULT, **extra_env):
@@ -357,7 +360,7 @@ class LoaderTests(unittest.TestCase):
         r, out = self.run_loader("dolphin-labs", stage_json=json.dumps({"AUTH_SECRET": "x-0123456789"}),
                                  managed_json=json.dumps({"OTHER_NAME": "x-0123456789"}))
         self.assertNotEqual(r.returncode, 0, out)
-        self.assertIn("missing required names: FANTASY_ACCESS_AUD, SYNC_CONFIG_SECRET", out)
+        self.assertIn("missing required names: FANTASY_ACCESS_AUD, FLAGS_STOP_SECRET, SYNC_CONFIG_SECRET", out)
         r, out = self.run_loader("dolphin-labs", stage_json=json.dumps({"AUTH_SECRET": "x-0123456789"}), managed_json=None)
         self.assertEqual(r.returncode, 1, out)
         self.assertIn("workers-stage/dolphin-labs/terraform", out)
