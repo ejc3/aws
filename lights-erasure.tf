@@ -65,7 +65,7 @@ locals {
       own     = aws_s3_bucket.lights_prod_archives["own-shows"]
       user    = aws_iam_user.lights_prod_archives.name
       health  = "https://${local.lights_prod_hostname}/api/health"
-      dry_run = true
+      dry_run = false
     }
   }
   lights_erasure_name   = { for k, s in local.lights_erasure_sites : k => "lights-erasure-${k}" }
