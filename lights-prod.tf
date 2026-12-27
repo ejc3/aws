@@ -31,11 +31,11 @@
 #              environment: every deploy then walks production as it walks staging (apps/lights-web/scripts/stage-smoke.mjs
 #              with SMOKE_SITE=production), reading /privacy and /support with no token, as App Review does.
 #
-# Off in production until their own production keys exist (each its own pull request, as on staging): photos of your gear
-# (a Rekognition user and an archive bucket), parcel tracking, and a house's
-# own sequences (their S3 archive and LIGHTS_OWN_ARCHIVE, as lights-own-shows.tf; the bucket alone keeps them off). The
-# Worker says each is off on /api/health. Receipts by email waits on
-# lights-receipts-prod.tf's second switch.
+# Photos of your gear and a house's own sequences have their archives and key in lights-prod-archives.tf.
+#
+# Off in production until its own production key exists (its own pull request, as on staging): parcel tracking, whose key
+# goes to one site at a time (scripts/lights-tracking-site.txt). The Worker says so on /api/health. Receipts by email
+# waits on lights-receipts-prod.tf's second switch.
 #
 # ORDER. The custom domain needs the Worker, and nothing may skip Access before the Worker can verify Access's own token
 # (lights-signin.tf's ORDER, for the same reason):
@@ -98,6 +98,10 @@ locals {
       LIGHTS_BEDROCK_REGION        = local.bedrock_haiku_region
       LIGHTS_BEDROCK_MODEL         = local.bedrock_haiku_profile
     },
+    # Photos of your gear and a house's own sequences: production's own archives and key (lights-prod-archives.tf).
+    local.lights_prod_archive_secrets,
+    # Deletions: production's own ledger and signing key (lights-erasure.tf).
+    local.lights_erasure_secrets["prod"],
     # The audience of the host's application, which exists from step 2.
     local.lights_prod_domain ? { ACCESS_AUD = cloudflare_zero_trust_access_application.lights_prod[0].aud } : {},
     # Receipts by email: production's own parser and address (lights-receipts-prod.tf).
@@ -164,9 +168,23 @@ resource "aws_secretsmanager_secret_version" "lights_prod" {
   secret_id     = aws_secretsmanager_secret.workers_prod["lights/terraform"].id
   secret_string = jsonencode(local.lights_prod_worker_env)
 
-  # A loader can read the new secret version as soon as it exists, and the receipts settings change nothing this version
-  # depends on by reference when they are routed. So it waits for the key's grant and the mail rule by name.
+  # A loader can read the new secret version as soon as it exists, even during a partial apply. So it waits for the
+  # archives, the ledger and the job that reads the ledger.
   depends_on = [
+    aws_iam_user_policy.lights_erasure_worker,
+    aws_iam_user_policy.lights_prod_archives,
+    aws_s3_bucket_lifecycle_configuration.lights_erasure,
+    aws_s3_bucket_lifecycle_configuration.lights_prod_archives,
+    aws_s3_bucket_ownership_controls.lights_erasure,
+    aws_s3_bucket_ownership_controls.lights_prod_archives,
+    aws_s3_bucket_policy.lights_erasure,
+    aws_s3_bucket_policy.lights_prod_archives,
+    aws_s3_bucket_server_side_encryption_configuration.lights_erasure,
+    aws_s3_bucket_server_side_encryption_configuration.lights_prod_archives,
+    aws_s3_bucket_versioning.lights_erasure,
+    aws_scheduler_schedule.lights_erasure,
+    # Receipts by email: its settings change nothing this version depends on by reference when they are routed, so it
+    # waits for the key's grant and the mail rule by name.
     aws_iam_user_policy.lights_vision_worker_prod_receipts,
     cloudflare_email_routing_rule.lights_receipts_prod,
   ]
@@ -248,7 +266,10 @@ resource "cloudflare_zero_trust_access_application" "lights_prod" {
       { id = cloudflare_zero_trust_access_policy.workers_stage_agents.id, precedence = 2 },
       { id = cloudflare_zero_trust_access_policy.lights_prod_smoke.id, precedence = 3 },
     ],
-    [for p in cloudflare_zero_trust_access_policy.lights_prod_public : { id = p.id, precedence = 4 }],
+    # The erasure job asks /api/health what the site still owes (lights-erasure.tf). Before the public policy, so the
+    # numbers run without a gap whether that one is there or not.
+    [{ id = cloudflare_zero_trust_access_policy.lights_erasure["prod"].id, precedence = 4 }],
+    [for p in cloudflare_zero_trust_access_policy.lights_prod_public : { id = p.id, precedence = 5 }],
   )
 
   depends_on = [cloudflare_workers_custom_domain.lights_prod]

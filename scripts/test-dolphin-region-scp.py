@@ -27,7 +27,8 @@ class DolphinRegionScpTests(unittest.TestCase):
         # policy whose type is not written out, may be in these files alone. A file is added here in the change that
         # brings its policy, with a test of its own that it names one account and only that account's resources.
         reviewed = {"security-organization.tf", "dolphin-costume-archive.tf", "modules/family-key-locks/main.tf",
-                    "modules/family-recovery-key/main.tf"}  # dolphin-costume-archive.tf: test-dolphin-costume.py
+                    "modules/family-recovery-key/main.tf", "lights-prod-guard.tf"}
+        # dolphin-costume-archive.tf: test-dolphin-costume.py; lights-prod-guard.tf: test-lights-prod-guard.py
         texts = {str(p.relative_to(ROOT)): p.read_text() for pattern in ("*.tf", "*.tf.json", "*.tfvars", "*.tfvars.json")
                  for p in ROOT.rglob(pattern) if ".terraform" not in p.parts}
         self.assertEqual({name for name, text in texts.items() if re.search("resource_control_policy", text, re.I)}, reviewed)

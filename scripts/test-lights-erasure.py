@@ -53,8 +53,8 @@ class SiteKeyTests(unittest.TestCase):
                     self.assertNotIn("ObjectVersion", m.group(), name)
 
     def test_the_signing_key_goes_only_to_its_own_sites_container(self):
-        readers = sorted(n for n, t in FILES.items() if "local.lights_erasure_stage_secrets" in code(t))
-        self.assertEqual(readers, ["lights-vision.tf"])
+        readers = sorted((n, k) for n, t in FILES.items() for k in re.findall(r"local\.lights_erasure_secrets(\S*?)[,)\s]", code(t)))
+        self.assertEqual(readers, [("lights-prod.tf", '["prod"]'), ("lights-vision.tf", '["stage"]')])
         holders = sorted(n for n, t in FILES.items() if "tls_private_key.lights_erasure" in code(t))
         self.assertEqual(holders, ["lights-erasure.tf"])
         self.assertEqual(code(TF).count("private_key_pem"), 1)
@@ -85,11 +85,15 @@ class JobTests(unittest.TestCase):
             self.assertNotIn("each.value.", got[sid])
 
     def test_the_archives_let_it_remove_versions_and_change_no_rule(self):
-        for name, bucket in (("lights-gear-photos.tf", "lights_gear_photos_archive"), ("lights-own-shows.tf", "lights_own_shows_archive")):
+        for name, bucket, site in (
+            ("lights-gear-photos.tf", "lights_gear_photos_archive", "stage"),
+            ("lights-own-shows.tf", "lights_own_shows_archive", "stage"),
+            ("lights-prod-archives.tf", "lights_prod_archives", "prod"),
+        ):
             got = statements(block('resource "aws_s3_bucket_policy"', bucket, FILES[name]))
             versions, rules = got["OnlyAdministrationAndTheErasureJobRemoveVersions"], got["OnlyAdministrationChangesTheRules"]
             self.assertEqual(actions(versions), ["s3:DeleteObjectVersion"])
-            self.assertIn('[aws_iam_role.lights_erasure["stage"].arn]', versions)
+            self.assertEqual(re.findall(r"aws_iam_role\.\S+", versions), ['aws_iam_role.lights_erasure["%s"].arn])' % site])
             self.assertNotIn("lights_erasure", rules)
             self.assertIn("s3:PutBucketVersioning", rules)
             self.assertIn("s3:PutLifecycleConfiguration", rules)
@@ -107,10 +111,45 @@ class JobTests(unittest.TestCase):
             for m in re.finditer(r'"lambda:UpdateFunctionCode".*', code(text)):
                 self.assertNotIn("lights_erasure", m.group(), name)
 
+    def test_only_administration_and_its_own_job_read_its_token(self):
+        pol = block('resource "aws_secretsmanager_secret_policy"', "lights_erasure_access")
+        self.assertIn("for_each   = local.lights_erasure_sites", pol)
+        self.assertEqual(re.findall(r'"(secretsmanager:\w+)"', pol), ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"])
+        self.assertRegex(pol, r'Effect\s+= "Deny"\s+Principal = "\*"')
+        self.assertIn('ArnNotLike = { "aws:PrincipalArn" = concat(local.lights_gear_photos_archive_admins, [aws_iam_role.lights_erasure[each.key].arn]) }', pol)
+        # The value is written only once the policy stands.
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.lights_erasure_access]",
+                      block('resource "aws_secretsmanager_secret_version"', "lights_erasure_access"))
+
+    def test_the_first_run_finds_what_it_needs(self):
+        self.assertIn("depends_on = [aws_iam_role_policy.lights_erasure_scheduler, aws_secretsmanager_secret_version.lights_erasure_access]",
+                      block('resource "aws_scheduler_schedule"'))
+
     def test_nothing_retries_or_opens_it(self):
         self.assertIn("maximum_retry_attempts       = 0", block('resource "aws_lambda_function_event_invoke_config"'))
         for kind in ("aws_lambda_function_url", "aws_lambda_permission"):
             self.assertNotIn('resource "%s"' % kind, TF)
+
+
+class SiteTests(unittest.TestCase):
+    """Two sites, and nothing of one named by the other."""
+
+    def test_each_site_has_its_own_archives_user_and_address(self):
+        sites = re.search(r"lights_erasure_sites = \{\n(.*?)\n  \}\n", TF, re.S).group(1)
+        got = {m.group(1): dict(re.findall(r"(\w+)\s+= (.+)", m.group(2))) for m in re.finditer(r"    (\w+) = \{\n(.*?)\n    \}", sites, re.S)}
+        self.assertEqual(sorted(got), ["prod", "stage"])
+        for field in ("site", "photos", "own", "user", "health"):
+            self.assertNotEqual(got["prod"][field], got["stage"][field], field)
+        for field in ("photos", "own", "user"):
+            self.assertIn("lights_prod_archives", got["prod"][field])
+            self.assertNotIn("prod", got["stage"][field])
+        self.assertIn("lights_prod_hostname", got["prod"]["health"])
+
+    def test_each_job_may_ask_its_own_site_and_no_other(self):
+        askers = sorted((n, k) for n, t in FILES.items() for k in re.findall(r'cloudflare_zero_trust_access_policy\.lights_erasure\["(\w+)"\]', code(t)))
+        self.assertEqual(askers, [("constellation-stage-smoke.tf", "stage"), ("lights-prod.tf", "prod")])
+        # And no reference in another form (a splat, a loop) says it again.
+        self.assertEqual(sum(code(t).count("cloudflare_zero_trust_access_policy.lights_erasure") for t in FILES.values()), 2)
 
 
 class LedgerTests(unittest.TestCase):
