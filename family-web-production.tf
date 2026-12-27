@@ -12,7 +12,7 @@
 
 locals {
   family_web_production_trial = true
-  family_web_production_named = false
+  family_web_production_named = true
   # The owner's go, in a change of its own.
   family_web_production_open = false
   # Set by hand in the change that turns `open` on: VISITOR_KEYS on the key service, visitor_address and family-visitor on
