@@ -2500,7 +2500,7 @@ README "Family staging's visitor key" has the order. Rules:
   staging behind the sign-in, the limits per visitor and per address are proven, and its check after a deploy expects it.
   `family_identity_stage_agreed_paths` lists what the owner has agreed to, and a precondition refuses the rest: inviting others, a fresh
   sign-in for something serious and wall screens among them. A longer list, and production, need their word first. Taking a name off `family_identity_stage_people_paths` is the way back.
-- **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY`, `COPIES_SIGNING_KEY`, `CHECK_ACCOUNTS` and `REVIEW_ADDRESS`, and nothing else.** The loader
+- **`workers-stage/family-identity` holds `AWS_FEDERATION_SIGNING_KEYS`, later `APP_TOKEN_KEY`, `COPIES_SIGNING_KEY`, `CHECK_ACCOUNTS`, `REVIEW_ADDRESS` and `TEST_ADDRESSES`, and nothing else.** The loader
   refuses any other name. Whoever holds the first can use staging's broker role, and whoever holds the second can pass for anybody at
   staging's Family. The third is what a restore knows the service's own copies by. All exist in the container and the Worker only.
 - **`CHECK_ACCOUNTS` and `REVIEW_ADDRESS` are for staging alone:** codes that never change, and two addresses whose code is shown. Production never gets either. Only the
