@@ -14,10 +14,10 @@ locals {
   family_web_production_trial = true
   family_web_production_named = true
   # The owner's go, in a change of its own.
-  family_web_production_open = false
+  family_web_production_open = true
   # Set by hand in the change that turns `open` on: VISITOR_KEYS on the key service, visitor_address and family-visitor on
   # the API, and the Worker's two visitor keys are in place: scripts/family-prod-visitor-keys.sh gives each to its two sides.
-  family_web_production_visitor_keys = false
+  family_web_production_visitor_keys = true
 
   family_web_production_worker = "family-web"
 }

@@ -25,11 +25,9 @@ WEB, PAGES = code("family-web-production.tf"), code("family-stage-public.tf")
 
 
 class WebTests(unittest.TestCase):
-    def test_trial_and_named_are_on(self):
-        for switch in ("trial", "named"):
+    def test_all_production_switches_are_on(self):
+        for switch in ("trial", "named", "open", "visitor_keys"):
             self.assertRegex(WEB, r"family_web_production_%s\s+= true\n" % switch)
-        for switch in ("open", "visitor_keys"):
-            self.assertRegex(WEB, r"family_web_production_%s\s+= false\n" % switch)
 
     def test_the_trials_name_alone_takes_the_agents_pass_and_only_until_the_real_name(self):
         app = re.search(r'^resource "cloudflare_zero_trust_access_application" "family_web_trial" \{\n(.*?)^\}', WEB, re.M | re.S)[1]
