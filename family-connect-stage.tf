@@ -43,13 +43,32 @@ resource "cloudflare_zero_trust_access_application" "family_connect_stage_host" 
   ]
 }
 
+# The Worker's own URLs, workers.dev and previews, held off once routed: Access covers the hostname above and not those.
+# dolphin-labs' deploy keeps them off as well; this puts back what a dashboard change or another holder of the deploy token turns on.
+import {
+  for_each = local.family_connect_stage_routed ? toset([local.family_connect_stage_worker]) : toset([])
+  to       = cloudflare_workers_script_subdomain.family_connect_stage[each.key]
+  id       = "${var.cloudflare_account_id}/${each.key}"
+}
+
+resource "cloudflare_workers_script_subdomain" "family_connect_stage" {
+  for_each         = local.family_connect_stage_routed ? toset([local.family_connect_stage_worker]) : toset([])
+  account_id       = var.cloudflare_account_id
+  script_name      = each.key
+  enabled          = false
+  previews_enabled = false
+}
+
 resource "cloudflare_workers_custom_domain" "family_connect_stage" {
   count      = local.family_connect_stage_routed ? 1 : 0
   account_id = var.cloudflare_account_id
   zone_id    = var.dolphin_zone_id
   hostname   = local.family_connect_stage_hostname
   service    = local.family_connect_stage_worker
-  depends_on = [cloudflare_zero_trust_access_application.family_connect_stage_host]
+  depends_on = [
+    cloudflare_zero_trust_access_application.family_connect_stage_host,
+    cloudflare_workers_script_subdomain.family_connect_stage,
+  ]
 }
 
 resource "cloudflare_zero_trust_access_policy" "family_connect_stage_public" {
