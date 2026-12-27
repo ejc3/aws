@@ -49,7 +49,7 @@ class Counting(unittest.TestCase):
     def test_the_first_complaint_and_two_bounces_in_an_hour_are_told(self):
         self.assertRegex(TF, r'complained = \{ metric = "Complaint", count = 1, minutes = 5,')
         self.assertRegex(TF, r'bounced\s+= \{ metric = "Bounce", count = 2, minutes = 60,')
-        self.assertIn('matching_event_types = ["SEND", "BOUNCE", "COMPLAINT"]', TF)
+        self.assertIn('matching_event_types = ["BOUNCE", "COMPLAINT"]', TF)
         alarm = block('resource "aws_cloudwatch_metric_alarm"', "family_identity_mail")
         self.assertIn("aws_sesv2_configuration_set.family_identity_stage", alarm)
         self.assertIn("alarm_actions       = [module.family_staging_alerts[0].ingress_topic_arn]", alarm)
@@ -70,7 +70,9 @@ class Switch(unittest.TestCase):
                                  r'\s+Resource = "arn:aws:iam::\$\{module\.family_account\.account_id\}:role/family-stage-identity-mail-switch"\n')
 
     def test_production_has_none(self):
-        for path in ROOT.glob("family-production*.tf"):
+        checked = sorted(ROOT.glob("family-*prod*.tf"))
+        self.assertIn(ROOT / "family-identity-prod.tf", checked)
+        for path in checked:
             self.assertNotIn("PutConfigurationSetSendingOptions", path.read_text(), path.name)
         self.assertNotIn("PutConfigurationSetSendingOptions", (ROOT / "modules/family-identity-mail/main.tf").read_text())
 

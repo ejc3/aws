@@ -45,8 +45,9 @@ resource "aws_sesv2_configuration_set_event_destination" "family_identity_stage"
   event_destination_name = "counts"
 
   event_destination {
-    enabled              = true
-    matching_event_types = ["SEND", "BOUNCE", "COMPLAINT"]
+    enabled = true
+    # Bounces and complaints alone: matches the alarms below and what family-watch-accounts.py allows.
+    matching_event_types = ["BOUNCE", "COMPLAINT"]
     # Counts by set only: no address and no message reaches CloudWatch.
     cloud_watch_destination {
       dimension_configuration {
