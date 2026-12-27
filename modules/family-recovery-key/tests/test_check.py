@@ -124,7 +124,7 @@ def standing(**changed):
         "describe_services": lambda cluster, services: {"services": [{"serviceName": one.rsplit("/", 1)[1], "taskDefinition": APP, "deployments": [{"taskDefinition": APP}]} for one in services]} if len(services) <= 10 else None,
         "list_tasks": listed("taskArns", family_stage_restores=[], family=["task/family/2"]),
         "describe_tasks": lambda cluster, tasks: {"tasks": [{"taskArn": one, "taskDefinitionArn": RESTORE if "restores" in one else APP} for one in tasks]},
-        "describe_task_definition": definition, "list_daemon_task_definitions": lambda status, nextToken=None: {"daemonTaskDefinitions": []},
+        "describe_task_definition": definition, "list_daemon_task_definitions": lambda status, nextToken=None: (_ for _ in ()).throw(ValueError("ALL needs LAST_REGISTERED")) if status == "ALL" else {"daemonTaskDefinitions": []},
         "describe_daemon_task_definition": {"daemonTaskDefinition": {}}, "describe_job_definitions": lambda status, nextToken=None: {"jobDefinitions": []}, **changed}
     return calls
 
@@ -309,7 +309,7 @@ class CheckTests(unittest.TestCase):
         # everything that AWS says where nothing was added
         whole = {"Owner": "111122223333", "TopicArn": TOPIC, "EffectiveDeliveryPolicy": '{"http": {}}'}
         self.assertEqual(run(aws(), other=beside(
-            get_topic_attributes=topic_policy(LETS_IN, KEEPS_OUT, **whole, DisplayName="", SubscriptionsConfirmed="2", SubscriptionsPending="0", SubscriptionsDeleted="0", TracingConfig="PassThrough", SignatureVersion="1", KmsMasterKeyId="", DeliveryPolicy="", FifoTopic="false", ContentBasedDeduplication="false"),
+            get_topic_attributes=topic_policy(LETS_IN, KEEPS_OUT, **whole, DisplayName="", SubscriptionsConfirmed="2", SubscriptionsPending="0", SubscriptionsDeleted="0", TracingConfig="PassThrough", SignatureVersion="1", KmsMasterKeyId="", DeliveryPolicy="", FifoTopic="false", ContentBasedDeduplication="false", ApplicationSuccessFeedbackSampleRate="0", FirehoseSuccessFeedbackSampleRate="0", HTTPSuccessFeedbackSampleRate="0", LambdaSuccessFeedbackSampleRate="0", SQSSuccessFeedbackSampleRate="0"),
             describe_rule=lambda Name: is_rule(Name, Arn="x", CreatedBy="111122223333", EventBusName="default", ResponseMetadata={"x": 1}),
             **kept(**whole, Protocol="email", Endpoint="x", SubscriptionArn="x", SubscriptionPrincipal="x", RawMessageDelivery="false", FilterPolicy="{}", FilterPolicyScope="MessageAttributes")))[0], 0)
         for name in ("list_subscriptions_by_topic", "get_subscription_attributes", "get_topic_attributes", "get_data_protection_policy", "list_targets_by_rule"):
@@ -417,6 +417,19 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^    \w+\s+= local\.\w+_policy$", main, re.M)), len(check.ROLES))
         for line in ('handler          = "${each.key}.handler"', 'runtime          = "python3.13"', "log_days = 365", 'architectures    = ["arm64"]', "memory_size      = 256", "timeout          = 60 "):
             self.assertIn(line, main)
+
+
+    def test_role_trust_tolerates_single_element_list_normalization_and_nonzero_feedback_is_found(self):
+        given = json.loads(GIVEN)
+        trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": ["arn:aws:iam::111122223333:role/jumpbox-admin-role"]}, "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"aws:RequestedRegion": "us-west-1"}}}]}
+        aws_trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::111122223333:role/jumpbox-admin-role"}, "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"aws:RequestedRegion": "us-west-1"}}}]}
+        given["restores"]["roles"]["family-stage-restore-person"]["trust"] = json.dumps(trust)
+        base_get_role = beside().get_role
+        norm_role = lambda RoleName: {"Role": {"AssumeRolePolicyDocument": aws_trust, "MaxSessionDuration": RESTORES[RoleName]["seconds"]}} if RoleName == "family-stage-restore-person" else base_get_role(RoleName)
+        self.assertEqual(run(aws(), "family-stage", json.dumps(given), other=beside(get_role=norm_role))[0], 0)
+        code, text = run(aws(), other=beside(get_topic_attributes=topic_policy(LETS_IN, KEEPS_OUT, LambdaSuccessFeedbackSampleRate="100")))
+        self.assertEqual(code, 1)
+        self.assertIn("LambdaSuccessFeedbackSampleRate", text)
 
 
 if __name__ == "__main__":
