@@ -189,6 +189,22 @@ class DolphinBootstrapTests(unittest.TestCase):
                 self.assertEqual(text.count("local.dolphin_account_id"), 4, path.name)
                 self.assertIn('Condition = { StringEquals = { "aws:ResourceAccount" = local.dolphin_account_id } }', text)
                 continue
+            if path.name in ("costume-accounts-stage-keys.tf", "costume-accounts-stage-mail.tf"):
+                # Costume's keys, lock tables and mail role are in the Dolphin account. The id says where they are, and names that
+                # account's own administration role and the tables for the trail. What the modules and mail guard make in the
+                # management account are the account rules, which only refuse.
+                text = path.read_text()
+                self.assertEqual(text.count("local.dolphin_account_id"), {"costume-accounts-stage-keys.tf": 4, "costume-accounts-stage-mail.tf": 5}[path.name], path.name)
+                self.assertNotIn("aws_organizations_account.dolphin", text, path.name)
+                self.assertNotRegex(re.sub(r'"aws:PrincipalArn"', "", text), r'Principal|sts:AssumeRole|"Allow"', path.name)
+                for kind, body in re.findall(r'^resource "(aws_\w+)" "\w+" \{\n(.*?)^\}', text, re.M | re.S):
+                    if kind == "aws_organizations_policy":
+                        self.assertIn('type        = "SERVICE_CONTROL_POLICY"', body, f"{path.name}: {kind}")
+                    elif kind == "aws_organizations_policy_attachment":
+                        self.assertIn("target_id = local.dolphin_account_id", body, f"{path.name}: {kind}")
+                    else:
+                        self.assertRegex(body, r"(?m)^  provider\s+= aws\.dolphin$", f"{path.name}: {kind}")
+                continue
             text = path.read_text()
             self.assertNotIn("aws_organizations_account.dolphin", text, path.name)
             self.assertNotIn("local.dolphin_account_id", text, path.name)

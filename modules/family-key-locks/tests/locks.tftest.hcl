@@ -91,3 +91,27 @@ run "another_accounts_federation_or_administrator_is_refused" {
   }
   expect_failures = [var.admin_role_arn, var.federation]
 }
+
+run "costumes_staging_has_tables_and_a_role_of_its_own" {
+  command = plan
+  variables {
+    name = "costume-stage"
+  }
+  assert {
+    condition = (aws_dynamodb_table.first.name == "costume-stage-key-locks" && aws_dynamodb_table.second.name == "costume-stage-key-locks" &&
+    aws_iam_role.locks.name == "costume-stage-key-locks")
+    error_message = "Costume's staging has its own two tables and role."
+  }
+  assert {
+    condition     = !strcontains("${local.guard_policy}${local.outsiders_policy}${local.role_policy}", "family-stage")
+    error_message = "Costume's rules name nothing of Family's."
+  }
+}
+
+run "another_apps_name_is_refused" {
+  command = plan
+  variables {
+    name = "costume-prod"
+  }
+  expect_failures = [var.name]
+}

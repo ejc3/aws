@@ -2852,6 +2852,23 @@ deleting a version, suspending versioning, a lifecycle rule and deleting the buc
 included. The one exception for a version is the role `costume-archive-purge` here, which a jumpbox takes for one person's data
 deletion. It stands in for S3's MFA delete, so neither turning the protection on nor a deletion needs the root account.
 
+### Costume Party's accounts on staging (costume-accounts-stage.tf, -keys.tf, -mail.tf)
+
+The Worker is dolphin-labs' (`services/identity`, `env.costume`). README "Costume Party's accounts on staging" has the order. It is set up as
+Family's staging identity is ("Family's staging identity hostname", "The Family key broker", "The locks on Family's keys"), and those rules
+hold here as well. Beside them:
+
+- **Nothing is shared with Family but code.** The three modules admit the name `costume-stage`, and what they make for Family doesn't change
+  with it. No key, role, table, account, address or secret of one app is ever given to the other.
+- **The switches go in order, and the keys' is for good.** `costume_accounts_stage_keys_enabled` can't be turned off: the plan would fail.
+- **The keys are in the Dolphin account,** which dolphin-aws administers as `dolphin-terraform`. The modules' account rules let only the role
+  that this repository applies with change the two roles and their federation provider, and let nobody delete or disable a key.
+- **`workers-stage/costume-accounts` holds `AWS_FEDERATION_SIGNING_KEYS` and `APP_TOKEN_KEY`, and nothing else.** The loader refuses any
+  other name, and a key that wasn't made for Costume.
+- **It mails nobody:** only Amazon's mailbox simulator, and that once its set's sending is turned on. A test inbox comes in a change of its own.
+- **Tests:** `scripts/test-costume-accounts-stage.py` and `scripts/test-costume-accounts-stage-key.mjs` in `lambda-tests.yml`, and
+  `costume-stage` cases in the three modules' mocked plans.
+
 ### The Dolphin Redis (dolphin-redis.tf here, redis.tf in dolphin-aws)
 
 dolphin-labs' Redis moved off the Vercel Marketplace (an Upstash store on the retired dolphin-labs Vercel team, which

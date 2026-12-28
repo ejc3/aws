@@ -1568,6 +1568,12 @@ class TrailSelectorTests(unittest.TestCase):
                 f"Family recovery key: {kind}": {"eventCategory": {"equals": ["Data"]}, "resources.type": {"equals": [kind]}, "resources.ARN": {"equals": [*arns, *more]}}
                 for kind, arns in (("AWS::DynamoDB::Table", self.TABLES), ("AWS::Lambda::Function", self.FUNCTIONS))})
 
+    def test_costumes_lock_tables_are_recorded_as_data_events(self):
+        for_each, fields = self.dynamic("Costume key locks")
+        self.assertEqual(for_each.strip(), "length(local.costume_key_lock_tables) > 0 ? [local.costume_key_lock_tables] : []")
+        self.assertEqual(fields, {"eventCategory": ("equals", '["Data"]'), "resources.type": ("equals", '["AWS::DynamoDB::Table"]'),
+                                  "resources.ARN": ("equals", "advanced_event_selector.value")})
+
     def test_a_restores_copies_and_records_are_recorded_as_data_events(self):
         for_each, fields = self.dynamic("Family restores: the copies and the records")
         self.assertEqual(for_each.strip(), "length(local.family_restore_records) > 0 ? [local.family_restore_records] : []")

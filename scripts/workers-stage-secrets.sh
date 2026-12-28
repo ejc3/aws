@@ -24,6 +24,7 @@
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
 # tokens and the copies of Family's keys are signed with, the checks' accounts and the two shown addresses; the load refuses any
 # other name.
+# costume-accounts (Worker costume-accounts-stage) holds two: its own federation signing key and its own app-token key.
 # family (Worker family-stage) gets its Access token for the directory from Terraform's container (family-directory-site.tf). The one key that
 # scripts/family-visitor-key.sh makes is loaded only when that script calls this (FAMILY_VISITOR_KEY_TOO), since the API has to know it first.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
@@ -272,8 +273,8 @@ if sys.argv[1] == "family":
 if sys.argv[1] == "family-identity":
     # The federation signing key, the others if they are there, and nothing else (family-identity-stage.tf). The deploy
     # of the service refuses any other name, and one here could open the service (SERVICE) or give it a wrapping key outside
-    # KMS (KEY_WRAP_KEY).
-    seed = (r"[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", "a name and an Ed25519 seed")
+    # KMS (KEY_WRAP_KEY). A key made for Costume Party is refused too.
+    seed = (r"(?!(?i:costume-))[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", "a name and an Ed25519 seed")
     check = r"[a-z]+-[a-z0-9]{32}@family-smoke\.invalid [2-9A-HJKMNP-TV-Z]{16}"
     # drawn, never typed or picked: the code of either is shown to whoever asks
     review = r"(?P<box>check\+[a-z0-9]{32})@family-test\.dolphin-labs\.dev (?P=box)-second@family-test\.dolphin-labs\.dev"
@@ -291,11 +292,27 @@ if sys.argv[1] == "family-identity":
             sys.exit("%s is not %s (scripts/family-identity-stage-key.mjs %s makes it)" % (name, what, word))
     try:
         keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
-        whole = bool(keys) and all(k["kid"] and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
+        whole = bool(keys) and all(
+            isinstance(k["kid"], str) and k["kid"] and not k["kid"].lower().startswith("costume-")
+            and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"]
+            for k in keys
+        )
     except (ValueError, TypeError, KeyError):
         whole = False
     if not whole:
         sys.exit("AWS_FEDERATION_SIGNING_KEYS is not a list of P-256 signing keys (scripts/family-identity-stage-key.mjs makes it)")
+if sys.argv[1] == "costume-accounts":
+    # Its two keys and nothing else (costume-accounts-stage.tf). One made for the accounts of Family is refused: its name says whose it is.
+    ours = r"costume-stage-[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    if set(merged) != {"AWS_FEDERATION_SIGNING_KEYS", "APP_TOKEN_KEY"}:
+        sys.exit("workers-stage/costume-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, and nothing else")
+    try:
+        keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
+        whole = bool(keys) and all(re.fullmatch(ours, k["kid"]) and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
+    except (ValueError, TypeError, KeyError):
+        whole = False
+    if not whole or not re.fullmatch(ours + ":[0-9a-f]{64}", merged["APP_TOKEN_KEY"]):
+        sys.exit("workers-stage/costume-accounts does not hold the two keys of Costume (scripts/costume-accounts-stage-key.mjs makes them)")
 if sys.argv[1] == "lights":
     # Refused on either site: from a container it would reach the site that does not hold tracking.
     if "LIGHTS_TRACKING_API_KEY" in merged:

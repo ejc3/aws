@@ -2,8 +2,8 @@ variable "name" {
   type        = string
   description = "The environment's prefix inside its own account: the role is <name>-key-broker and the key alias alias/<name>-key-broker."
   validation {
-    condition     = can(regex("^family-(stage|prod)$", var.name))
-    error_message = "name must be family-stage or family-prod."
+    condition     = can(regex("^(family-(stage|prod)|costume-stage)$", var.name))
+    error_message = "name must be family-stage, family-prod or costume-stage."
   }
 }
 
@@ -37,7 +37,7 @@ variable "replica_region" {
     error_message = "Production's key is multi-Region with a replica in the recovery Region (PRODUCTION.md B)."
   }
   validation {
-    condition     = var.name != "family-stage" || var.replica_region == null
+    condition     = !endswith(var.name, "-stage") || var.replica_region == null
     error_message = "Staging's key is never replicated: only production has a recovery Region."
   }
 }

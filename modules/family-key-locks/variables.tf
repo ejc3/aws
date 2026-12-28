@@ -2,8 +2,8 @@ variable "name" {
   type        = string
   description = "The environment's prefix inside its own account: the tables and the role are both <name>-key-locks."
   validation {
-    condition     = can(regex("^family-(stage|prod)$", var.name))
-    error_message = "name must be family-stage or family-prod."
+    condition     = can(regex("^(family-(stage|prod)|costume-stage)$", var.name))
+    error_message = "name must be family-stage, family-prod or costume-stage."
   }
 }
 

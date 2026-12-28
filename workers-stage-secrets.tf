@@ -8,6 +8,7 @@
 #   workers-stage/imagine   workers-stage/remote-claw   workers-stage/nest-step   workers-stage/colton-games
 #   workers-stage/family (one name, made by scripts/family-visitor-key.sh, off: local.family_visitor_key_enabled)
 #   workers-stage/family-identity (one to six names, made by scripts/family-identity-stage-key.mjs: family-identity-stage.tf)
+#   workers-stage/costume-accounts (two names, made by scripts/costume-accounts-stage-key.mjs: costume-accounts-stage.tf)
 #
 # Dolphin's sites (dolphin-labs, dolphin-films, dolphin-maps) keep theirs in the Dolphin account under the same names
 # (dolphin-labs-hq/dolphin-aws, secrets.tf; the first two moved 2026-10-11, step 1 of its docs/secrets-migration.md;
@@ -47,7 +48,7 @@
 # variable of type `sensitive`, so those cannot be copied from there: take them from the real source, or make new ones.
 
 locals {
-  workers_stage_secret_sites = toset(["colton-games", "family-identity", "imagine", "nest-step", "remote-claw"])
+  workers_stage_secret_sites = toset(["colton-games", "costume-accounts", "family-identity", "imagine", "nest-step", "remote-claw"])
 
   # Family's staging website: one name, FAMILY_VISITOR_KEY, which scripts/family-visitor-key.sh makes and also gives to Family's API
   # (README.md, "Family staging's visitor key"). Off, there is no container.

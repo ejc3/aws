@@ -461,3 +461,34 @@ run "a_replica_provider_in_the_wrong_region_is_refused" {
   }
   expect_failures = [aws_kms_replica_key.replica, aws_kms_replica_key.find]
 }
+
+# Costume Party's accounts on staging, the one other app: names of its own, and staging's rule.
+run "costumes_staging_has_names_of_its_own" {
+  command = plan
+  variables {
+    name            = "costume-stage"
+    replica_region  = null
+    alarm_topic_arn = null
+  }
+  assert {
+    condition = (aws_iam_role.broker.name == "costume-stage-key-broker" && aws_kms_alias.primary.name == "alias/costume-stage-key-broker" &&
+    length(aws_kms_replica_key.replica) == 0 && length(aws_kms_replica_key.find) == 0)
+    error_message = "Costume's staging has its own role and alias, and no replica."
+  }
+}
+
+run "costumes_staging_is_never_replicated" {
+  command = plan
+  variables {
+    name = "costume-stage"
+  }
+  expect_failures = [var.replica_region]
+}
+
+run "another_apps_name_is_refused" {
+  command = plan
+  variables {
+    name = "costume-prod"
+  }
+  expect_failures = [var.name]
+}

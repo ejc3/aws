@@ -6,8 +6,8 @@ variable "name" {
   type        = string
   description = "The environment's prefix inside its own account: the role is <name>-identity-mail."
   validation {
-    condition     = can(regex("^family-(stage|prod)$", var.name))
-    error_message = "name must be family-stage or family-prod."
+    condition     = can(regex("^(family-(stage|prod)|costume-stage)$", var.name))
+    error_message = "name must be family-stage, family-prod or costume-stage."
   }
 }
 
@@ -154,7 +154,7 @@ resource "aws_iam_role" "mail" {
   description          = "${var.name}: the identity service sends sign-in codes from one address (ejc3/aws modules/family-identity-mail)."
   max_session_duration = 3600
   assume_role_policy   = local.trust_policy
-  tags                 = { Name = "${var.name}-identity-mail", App = "family" }
+  tags                 = { Name = "${var.name}-identity-mail", App = split("-", var.name)[0] }
 
   lifecycle {
     precondition {
