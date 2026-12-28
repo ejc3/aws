@@ -163,6 +163,10 @@ jobs:
           node --test scripts/test-family-identity-stage-key.mjs
           node --test scripts/test-family-note-key.mjs
           python3 -S -B scripts/test-family-directory-access.py
+      - name: "Costume Party's accounts on staging: off by default, all of the hostname behind Access but the two federation documents, nothing of Family's, and two keys made once and never shown (costume-accounts-stage.tf)"
+        run: |
+          python3 -S -B scripts/test-costume-accounts-stage.py
+          node --test scripts/test-costume-accounts-stage-key.mjs
       - name: "Family staging MCP: both switches off by default, the family allowlist only, an administration-only container, no address or value in a file (family-mcp-stage.tf)"
         run: python3 -S -B scripts/test-family-mcp-stage.py
       - name: "Lights staging MCP: nothing routed yet, the family allowlist only, an administration-only container, no address or value in a file (lights-mcp-stage.tf)"

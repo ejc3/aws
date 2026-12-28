@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TF = (ROOT / "workers-stage-secrets.tf").read_text()
 SCRIPT = ROOT / "scripts" / "workers-stage-secrets.sh"
-SITES = ["colton-games", "family-identity", "imagine", "nest-step", "remote-claw"]
+SITES = ["colton-games", "costume-accounts", "family-identity", "imagine", "nest-step", "remote-claw"]
 # Kept in the Dolphin account (dolphin-labs-hq/dolphin-aws) and read there through OrganizationAccountAccessRole.
 DOLPHIN_SITES = ["dolphin-films", "dolphin-labs", "dolphin-maps"]
 DOLPHIN_ROLE = "arn:aws:iam::484888470752:role/OrganizationAccountAccessRole"
@@ -305,6 +305,35 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(json.loads(self.stdin.read_text()), whole)
         self.assertIn("secret bulk --name family-identity-stage", self.log.read_text())
         self.assertNotIn("private-part-0123456789", out)
+
+    def test_costume_accounts_takes_its_own_two_keys_and_nothing_else(self):
+        def signing(kid):
+            return json.dumps([{"kid": kid, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-0123456789"}}])
+        ours, familys, seed = "costume-stage-2026-01-02", "family-stage-2026-01-02", ":" + "ab" * 32
+        whole = {"AWS_FEDERATION_SIGNING_KEYS": signing(ours), "APP_TOKEN_KEY": ours + seed}
+        for bad, why in (
+            ({**whole, "SERVICE": "on"}, "nothing else"),
+            ({**whole, "KEY_WRAP_KEY": ours + seed}, "nothing else"),
+            ({"AWS_FEDERATION_SIGNING_KEYS": signing(ours)}, "nothing else"),
+            ({"APP_TOKEN_KEY": ours + seed}, "nothing else"),
+            ({**whole, "AWS_FEDERATION_SIGNING_KEYS": signing(familys)}, "does not hold the two keys of Costume"),
+            ({**whole, "AWS_FEDERATION_SIGNING_KEYS": "[]"}, "does not hold the two keys of Costume"),
+            ({**whole, "AWS_FEDERATION_SIGNING_KEYS": "not json"}, "does not hold the two keys of Costume"),
+            ({**whole, "APP_TOKEN_KEY": familys + seed}, "does not hold the two keys of Costume"),
+            ({**whole, "APP_TOKEN_KEY": ours + seed[:-1]}, "does not hold the two keys of Costume"),
+        ):
+            r, out = self.run_loader("costume-accounts", stage_json=json.dumps(bad))
+            self.assertNotEqual(r.returncode, 0, out)
+            self.assertIn(why, out)
+            for shown in ("abab", "private-part"):
+                self.assertNotIn(shown, out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+        r, out = self.run_loader("costume-accounts", stage_json=json.dumps(whole))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), whole)
+        self.assertIn("secret bulk --name costume-accounts-stage", self.log.read_text())
+        for shown in ("abab", "private-part"):
+            self.assertNotIn(shown, out)
 
     def test_the_site_argument_is_validated(self):
         for bad in ("../x", "Imagine", "a b", "x;rm", ""):

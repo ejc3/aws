@@ -194,3 +194,30 @@ run "a_provider_in_another_account_is_refused" {
   }
   expect_failures = [aws_iam_role.mail]
 }
+
+run "the_role_says_whose_it_is" {
+  command = plan
+  assert {
+    condition     = aws_iam_role.mail.name == "family-stage-identity-mail" && aws_iam_role.mail.tags == tomap({ Name = "family-stage-identity-mail", App = "family" })
+    error_message = "Family's role keeps its name and tags."
+  }
+}
+
+run "costumes_staging_has_a_role_of_its_own" {
+  command = plan
+  variables {
+    name = "costume-stage"
+  }
+  assert {
+    condition     = aws_iam_role.mail.name == "costume-stage-identity-mail" && aws_iam_role.mail.tags == tomap({ Name = "costume-stage-identity-mail", App = "costume" })
+    error_message = "Costume's role has its own name and tags."
+  }
+}
+
+run "another_apps_name_is_refused" {
+  command = plan
+  variables {
+    name = "costume-prod"
+  }
+  expect_failures = [var.name]
+}

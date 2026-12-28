@@ -358,6 +358,25 @@ resource "aws_cloudtrail" "security" {
       equals = local.family_key_lock_tables
     }
   }
+  # The same for Costume Party's lock tables (costume-accounts-stage-keys.tf), once there are any.
+  dynamic "advanced_event_selector" {
+    for_each = length(local.costume_key_lock_tables) > 0 ? [local.costume_key_lock_tables] : []
+    content {
+      name = "Costume key locks"
+      field_selector {
+        field  = "eventCategory"
+        equals = ["Data"]
+      }
+      field_selector {
+        field  = "resources.type"
+        equals = ["AWS::DynamoDB::Table"]
+      }
+      field_selector {
+        field  = "resources.ARN"
+        equals = advanced_event_selector.value
+      }
+    }
+  }
   # Every read and write of the copies of Family's keys and of a restore's record (family-restore-rules.tf), once there are any.
   dynamic "advanced_event_selector" {
     for_each = length(local.family_restore_records) > 0 ? [local.family_restore_records] : []

@@ -66,8 +66,8 @@ def look(client, table, account, say=print):
 
 
 def main(arguments):
-    if len(arguments) != 2 or not re.fullmatch(r"family-(stage|prod)", arguments[0]) or not re.fullmatch(r"arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+", arguments[1]):
-        print("usage: family-lock-tables-refuse.py <family-stage or family-prod> <the administering role's ARN>", file=sys.stderr)
+    if len(arguments) != 2 or not re.fullmatch(r"family-(stage|prod)|costume-stage", arguments[0]) or not re.fullmatch(r"arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+", arguments[1]):
+        print("usage: family-lock-tables-refuse.py <family-stage, family-prod or costume-stage> <the administering role's ARN>", file=sys.stderr)
         return 2
     import boto3
     taken = boto3.client("sts").assume_role(RoleArn=arguments[1], RoleSessionName="family-lock-tables-refuse")["Credentials"]

@@ -758,6 +758,39 @@ Then staging's key broker can be switched on ("Family key broker (A7)", above): 
 the federation provider. Replacing the signing key is not built: the key script leaves a container that has a value
 alone. Do not edit the value by hand, which would show the key. dolphin-labs#7664 tracks a command for it.
 
+### Costume Party's accounts on staging
+
+`costume-accounts-stage.tf` gives Costume Party's own accounts (dolphin-labs `services/identity`, `env.costume`; the plan is its
+`docs/ACCOUNTS.md` 11.2) what Family's staging identity has above, all of it Costume's own: the address
+`https://costume-accounts-stage.dolphin-labs.dev`, KMS keys and lock tables (`costume-accounts-stage-keys.tf`) and a mail role
+(`costume-accounts-stage-mail.tf`). The keys, tables and mail are in the Dolphin account, where Costume's server runs. Everything but the
+empty secret container `workers-stage/costume-accounts` waits for a switch. Each switch is a change of its default in
+`costume-accounts-stage.tf`, in a pull request of its own. In order, on the primary jumpbox:
+
+1. Apply. It makes the container. Then make the two signing keys. They are never shown:
+
+   ```bash
+   node scripts/costume-accounts-stage-key.mjs
+   ```
+
+2. Once dolphin-labs' first deploy has made the Worker `costume-accounts-stage`, load them:
+
+   ```bash
+   scripts/workers-stage-secrets.sh costume-accounts
+   ```
+
+3. Turn on `costume_accounts_stage_address_enabled` and apply. If the Worker does not exist yet, the import of its URL switches fails: wait for
+   the deploy and plan again. Then check it from outside with step 3 of "Family staging identity", with
+   `H=https://costume-accounts-stage.dolphin-labs.dev`: the two documents answer 200, and everything else goes to the sign-in.
+4. Turn on `costume_accounts_stage_keys_enabled` and apply. IAM reads the two documents then. **It can't be turned off again:** the keys, tables,
+   roles and account rules refuse deletion. A failed first try, and the checks after the apply, are as in "Family key broker (A7)" and
+   "Family key locks", with the names `costume-stage-key-broker` and `costume-stage-key-locks`, in the Dolphin account. Give dolphin-labs' `env.costume` the output
+   `costume_accounts_stage_keys`.
+5. Turn on `costume_accounts_stage_mail_enabled` and apply. Give `env.costume` the output `costume_accounts_stage_mail`. The set's sending is off. To
+   turn it on, in a session as the Dolphin account's administering role:
+   `aws sesv2 put-configuration-set-sending-options --region us-west-1 --configuration-set-name costume-stage-accounts --sending-enabled`
+   (`--no-sending-enabled` stops it again). It can mail Amazon's mailbox simulator and nobody else.
+
 ### Family's note key (staging)
 
 Family's staging API signs its notes to the identity service with a key of its own: what it has done itself about a household. The API
