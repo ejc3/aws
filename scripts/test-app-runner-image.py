@@ -750,7 +750,7 @@ class NodeWebImageScriptTests(unittest.TestCase):
 class GitRetryTests(unittest.TestCase):
     """install_git_retry's git against a real git server that accepts a fetch and then sends nothing."""
 
-    def clone_with_stalls(self, stalls, *args, stdin=None):
+    def clone_with_stalls(self, stalls, *args, pre_args=(), stdin=None, fd3_text=None):
         """A blob-less fetch, then a checkout whose blob download stalls `stalls` times. -> (result, fetches, files)"""
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(subprocess.run, ["rm", "-rf", str(tmp)])
@@ -818,8 +818,18 @@ class GitRetryTests(unittest.TestCase):
         wrapper = str(tmp / "bin" / "git")
         git("-c", "protocol.version=2", "fetch", "--filter=blob:none", "origin", "main", cwd=work,
             program=wrapper).check_returncode()
-        out = git("checkout", "--force", "FETCH_HEAD", *args, cwd=work, program=wrapper, stdin=stdin,
-                  GIT_HTTP_LOW_SPEED_TIME="2")
+        if fd3_text is not None:
+            fd3_path = tmp / "paths.txt"
+            fd3_path.write_text(fd3_text)
+            cmd = [wrapper, *pre_args, "checkout", "--force", "FETCH_HEAD", *args]
+            out = subprocess.run(
+                ["bash", "-c", '"$@" 3<"$FD3_FILE"', "bash", *cmd],
+                cwd=work, env={**env, "GIT_HTTP_LOW_SPEED_TIME": "2", "FD3_FILE": str(fd3_path)},
+                capture_output=True, text=True, timeout=120,
+            )
+        else:
+            out = git(*pre_args, "checkout", "--force", "FETCH_HEAD", *args, cwd=work, program=wrapper, stdin=stdin,
+                      GIT_HTTP_LOW_SPEED_TIME="2")
         return out, len(fetches), sorted(p.name for p in work.iterdir() if p.name != ".git")
 
     def test_a_checkout_whose_download_stalls_is_ended_and_tried_again(self):
@@ -832,9 +842,21 @@ class GitRetryTests(unittest.TestCase):
         self.assertEqual((out.returncode, fetches, files), (128, 4, []), out.stderr)
 
     def test_a_command_that_reads_stdin_is_ended_but_not_run_again(self):
-        out, fetches, files = self.clone_with_stalls(99, "--pathspec-from-file=-", stdin="file\n")
-        self.assertEqual(fetches, 2, out.stderr)
-        self.assertNotEqual(out.returncode, 0)
+        for flag in (("--pathspec-from-file=-",), ("--pathspec-from-file", "-")):
+            with self.subTest(flag=flag):
+                out, fetches, _ = self.clone_with_stalls(1, *flag, stdin="file\n")
+                self.assertEqual(fetches, 2, out.stderr)
+                self.assertNotEqual(out.returncode, 0)
+
+    def test_top_level_config_env_option_still_retries_a_stalled_checkout(self):
+        out, fetches, files = self.clone_with_stalls(
+            1, pre_args=("--config-env", "http.lowSpeedTime=GIT_HTTP_LOW_SPEED_TIME")
+        )
+        self.assertEqual((out.returncode, fetches, files), (0, 3, ["file"]), out.stderr)
+
+    def test_caller_descriptor_3_is_preserved_for_git(self):
+        out, fetches, files = self.clone_with_stalls(0, "--pathspec-from-file=/dev/fd/3", fd3_text="file\n")
+        self.assertEqual((out.returncode, fetches, files), (0, 2, ["file"]), out.stderr)
 
 
 class DolphinFcvmImageScriptTests(unittest.TestCase):

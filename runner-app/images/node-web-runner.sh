@@ -155,7 +155,7 @@ command= skip=
 for arg in "$@"; do
   if [ -n "$skip" ]; then skip=; continue; fi
   case $arg in
-    -c | -C | --git-dir | --work-tree | --namespace) skip=1 ;;
+    -c | -C | --git-dir | --work-tree | --namespace | --config-env | --attr-source) skip=1 ;;
     -*) ;;
     *) command=$arg; break ;;
   esac
@@ -164,18 +164,26 @@ case $command in
   fetch | checkout) ;;
   *) exec "$real" "$@" ;;
 esac
-export GIT_HTTP_LOW_SPEED_LIMIT=${GIT_HTTP_LOW_SPEED_LIMIT:-1000} GIT_HTTP_LOW_SPEED_TIME=${GIT_HTTP_LOW_SPEED_TIME:-30}
+export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}" GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-30}"
 log=$(mktemp) || exec "$real" "$@"
 trap 'rm -f "$log"' EXIT
-# A command that reads stdin cannot be run twice: the second run would read nothing.
-attempts=3
+# A command that reads stdin (or a caller-supplied fd) cannot be run twice: the second run would read nothing.
+attempts=3 prev=
 for arg in "$@"; do
-  case $arg in --stdin | --pathspec-from-file=-) attempts=1 ;; esac
+  case $arg in
+    --stdin | --pathspec-from-file=- | --pathspec-from-file=/dev/stdin | --pathspec-from-file=/dev/fd/*) attempts=1 ;;
+  esac
+  if [ "$prev" = --pathspec-from-file ]; then
+    case $arg in - | /dev/stdin | /dev/fd/*) attempts=1 ;; esac
+  fi
+  prev=$arg
 done
+exec {out_fd}>&1
 for ((attempt = 1; ; attempt++)); do
   # stdout goes straight through; stderr is passed on as it comes and kept to read why git failed.
-  { "$real" "$@" 2>&1 >&3 3>&- | tee "$log" >&2 3>&-; status=${PIPESTATUS[0]}; } 3>&1
-  if [ "$status" = 0 ] || [ "$attempt" = "$attempts" ] || ! grep -q 'Operation too slow' "$log"; then
+  { "$real" "$@" 2>&1 >&"$out_fd" {out_fd}>&- | tee "$log" >&2 {out_fd}>&-; status=${PIPESTATUS[0]}; }
+  if [ "$status" = 0 ] || [ "$attempt" = "$attempts" ] || ! grep -Fq 'Operation too slow' "$log"; then
+    exec {out_fd}>&-
     exit "$status"
   fi
   echo "git-retry: the download stalled; trying git $command again (attempt $((attempt + 1)) of $attempts)" >&2
