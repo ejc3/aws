@@ -167,12 +167,13 @@ class DolphinBootstrapTests(unittest.TestCase):
                 self.assertNotIn("arn:aws:iam::", text, path.name)
                 continue
             if path.name == "dolphin-region-scp.tf":
-                # The SCP restricts the Dolphin account; its id appears only in the two inference-profile ARNs its deny
-                # exempts (Haiku 5.5 and Sonnet 5.5, #1030), which grant the Dolphin account nothing here.
+                # The SCP restricts the Dolphin account; its id appears only in the three inference-profile ARNs its deny
+                # exempts (Haiku 5.5, Sonnet 5.5 and Sonnet 5.6, #1030, #1764), which grant the Dolphin account nothing here.
                 text = path.read_text()
-                self.assertEqual(text.count("aws_organizations_account.dolphin"), 2, path.name)
+                self.assertEqual(text.count("aws_organizations_account.dolphin"), 3, path.name)
                 self.assertIn('dolphin_haiku_profile_arn = "arn:aws:bedrock:us-west-2:${aws_organizations_account.dolphin.id}:inference-profile/', text)
                 self.assertIn('dolphin_sonnet_profile_arn = "arn:aws:bedrock:us-west-2:${aws_organizations_account.dolphin.id}:inference-profile/', text)
+                self.assertIn('dolphin_sonnet_56_profile_arn = "arn:aws:bedrock:us-west-2:${aws_organizations_account.dolphin.id}:inference-profile/', text)
                 self.assertNotIn("local.dolphin_account_id", text, path.name)
                 self.assertNotRegex(text, r'Principal|sts:AssumeRole|"Allow"', path.name)
                 continue
