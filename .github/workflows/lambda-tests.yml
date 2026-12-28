@@ -139,6 +139,8 @@ jobs:
         run: python3 -S -B scripts/test-family-stage-check.py
       - name: "Family staging's website files: a private bucket kept as written for 30 days, a token for its objects only, a signing key of its own (family-stage-files.tf)"
         run: python3 -S -B scripts/test-family-stage-files.py
+      - name: "The sports site's release files: a private bucket, a token for its objects only, a signing key of its own (dolphin-labs-site-files.tf)"
+        run: python3 -S -B scripts/test-dolphin-labs-site-files.py
       - name: "Family staging's checking account: administration only, main-only in dolphin-labs, its values in no file or output (family-stage-check-account.tf)"
         run: python3 -S -B scripts/test-family-stage-check-account.py
       - name: "Family staging's alarms: on, and the Telegram secret put together without anybody seeing it (family-staging-alerts.tf)"
