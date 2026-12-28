@@ -65,6 +65,9 @@ locals {
   # beat writer a monthly refresh adds with it (dolphin-labs #2073). Without it, every call routed to us-east-2 was
   # refused here (measured 2026-11-24 in CloudTrail: 16 of 16 Sonnet calls denied by this policy).
   dolphin_sonnet_profile_arn = "arn:aws:bedrock:us-west-2:${aws_organizations_account.dolphin.id}:inference-profile/us.anthropic.claude-sonnet-5-5"
+  # The US Sonnet 5.6 profile, routed the same way: dolphin-aws's news pass may read each news list with it
+  # (dolphin-labs #9848), and its x-handles role moves to it (dolphin-labs #9853).
+  dolphin_sonnet_56_profile_arn = "arn:aws:bedrock:us-west-2:${aws_organizations_account.dolphin.id}:inference-profile/us.anthropic.claude-sonnet-5-6"
   dolphin_region_scp = {
     Version = "2012-10-17"
     Statement = [
@@ -75,15 +78,15 @@ locals {
         Resource  = "*"
         Condition = {
           StringNotEquals = { "aws:RequestedRegion" = local.dolphin_security_regions }
-          # Two routed exceptions: the US cross-region inference profiles for Claude Haiku 5.5 and Sonnet 5.5, called in
-          # us-west-2. Each routes
+          # Three routed exceptions: the US cross-region inference profiles for Claude Haiku 5.5, Sonnet 5.5 and Sonnet
+          # 5.6, called in us-west-2. Each routes
           # each request to us-east-1, us-east-2 or us-west-2, and Bedrock checks the routed request in its destination,
           # so us-east-2 alone denied every call (measured 2026-10-20: 6 of 6 refused on the us-east-2 foundation model).
           # The key is set only on requests that came through one of those exact profiles, so nothing else outside the
           # three regions gains anything: a direct call in us-east-2, any other model or profile, and every other service
           # are still denied. dolphin-aws's news functions and its x-handles role are the callers. A negated condition
-          # with two values matches when the key equals neither.
-          ArnNotEquals = { "bedrock:InferenceProfileArn" = [local.dolphin_haiku_profile_arn, local.dolphin_sonnet_profile_arn] }
+          # with several values matches when the key equals none of them.
+          ArnNotEquals = { "bedrock:InferenceProfileArn" = [local.dolphin_haiku_profile_arn, local.dolphin_sonnet_profile_arn, local.dolphin_sonnet_56_profile_arn] }
         }
       },
       {
