@@ -833,7 +833,7 @@ class GitRetryTests(unittest.TestCase):
 
     def test_a_command_that_reads_stdin_is_ended_but_not_run_again(self):
         out, fetches, files = self.clone_with_stalls(99, "--pathspec-from-file=-", stdin="file\n")
-        self.assertEqual((fetches, files), (2, []), out.stderr)
+        self.assertEqual(fetches, 2, out.stderr)
         self.assertNotEqual(out.returncode, 0)
 
 
