@@ -35,6 +35,7 @@ RUSTUP_INIT_URL=${RUSTUP_INIT_URL:-https://sh.rustup.rs}
 RUNNER_PATH_FILE=${RUNNER_PATH_FILE:-/etc/github-app-runner/path}  # bootstrap.sh reads it, a directory a line
 SWIFT_MIRROR=${SWIFT_MIRROR:-https://download.swift.org}
 SWIFT_ROOT=${SWIFT_ROOT:-/opt}
+GIT_RETRY_DIR=${GIT_RETRY_DIR:-/opt/git-retry}
 # What swift.org's toolchain needs on Ubuntu 24.04 to build and link a package (its list, less what only lldb,
 # the REPL and C interop use).
 SWIFT_APT="binutils libc6-dev libcurl4t64 libgcc-13-dev libncurses6 libsqlite3-0 libstdc++-13-dev libxml2 libuuid1 zlib1g-dev"
@@ -142,6 +143,56 @@ install_swift() {
   on_path "$dir/usr/bin"
 }
 
+# A git ahead of /usr/bin/git on a job's PATH that ends a stalled download and tries it again (dolphin-labs#12090:
+# jobs sat in `git fetch`, or in the blob download inside `git checkout`, until their own limit). git's low-speed
+# limit ends a transfer under 1000 bytes/s for 30 s; only fetch and checkout get it, so a push is as before.
+install_git_retry() {
+  mkdir -p "$GIT_RETRY_DIR"
+  cat > "$GIT_RETRY_DIR/git" <<'WRAPPER'
+#!/bin/bash
+real=/usr/bin/git
+command= skip=
+for arg in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case $arg in
+    -c | -C | --git-dir | --work-tree | --namespace | --config-env | --attr-source) skip=1 ;;
+    -*) ;;
+    *) command=$arg; break ;;
+  esac
+done
+case $command in
+  fetch | checkout) ;;
+  *) exec "$real" "$@" ;;
+esac
+export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}" GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-30}"
+log=$(mktemp) || exec "$real" "$@"
+trap 'rm -f "$log"' EXIT
+# A command that reads stdin (or a caller-supplied fd) cannot be run twice: the second run would read nothing.
+attempts=3 prev=
+for arg in "$@"; do
+  case $arg in
+    --stdin | --pathspec-from-file=- | --pathspec-from-file=/dev/stdin | --pathspec-from-file=/dev/fd/*) attempts=1 ;;
+  esac
+  if [ "$prev" = --pathspec-from-file ]; then
+    case $arg in - | /dev/stdin | /dev/fd/*) attempts=1 ;; esac
+  fi
+  prev=$arg
+done
+exec {out_fd}>&1
+for ((attempt = 1; ; attempt++)); do
+  # stdout goes straight through; stderr is passed on as it comes and kept to read why git failed.
+  { "$real" "$@" 2>&1 >&"$out_fd" {out_fd}>&- | tee "$log" >&2 {out_fd}>&-; status=${PIPESTATUS[0]}; }
+  if [ "$status" = 0 ] || [ "$attempt" = "$attempts" ] || ! grep -Fq 'Operation too slow' "$log"; then
+    exec {out_fd}>&-
+    exit "$status"
+  fi
+  echo "git-retry: the download stalled; trying git $command again (attempt $((attempt + 1)) of $attempts)" >&2
+done
+WRAPPER
+  chmod 0755 "$GIT_RETRY_DIR/git"
+  on_path "$GIT_RETRY_DIR"
+}
+
 main() {
   : "${NODE_MAJOR:?}"
   if [ -n "${PLAYWRIGHT_VERSION:-}" ] || [ -n "${PLAYWRIGHT_BROWSERS:-}" ]; then
@@ -155,6 +206,7 @@ main() {
   fi
   TMPDIR=${TMPDIR:-/tmp}
   [ -z "${APT_PACKAGES:-}" ] || install_apt_packages
+  install_git_retry
   install_node
   [ -z "${PYTHON_VERSIONS:-}" ] || install_python
   [ -z "${PLAYWRIGHT_VERSION:-}" ] || install_playwright

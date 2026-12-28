@@ -7,6 +7,7 @@ local archives, and reads the Terraform for the boundaries. Nothing here touches
 import contextlib
 import gzip
 import hashlib
+import http.server
 import importlib.util
 import io
 import json
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import types
 import unittest
 import unittest.mock
@@ -743,6 +745,118 @@ class NodeWebImageScriptTests(unittest.TestCase):
 
     def test_a_script_several_images_share_is_packaged_once(self):
         self.assertIn("for_each = toset([for image in local.runner_app_images : image.script])", IMAGE_TF)
+
+
+class GitRetryTests(unittest.TestCase):
+    """install_git_retry's git against a real git server that accepts a fetch and then sends nothing."""
+
+    def clone_with_stalls(self, stalls, *args, pre_args=(), stdin=None, fd3_text=None):
+        """A blob-less fetch, then a checkout whose blob download stalls `stalls` times. -> (result, fetches, files)"""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(tmp)])
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp), "GIT_CONFIG_NOSYSTEM": "1"}
+
+        def git(*args, cwd, program="/usr/bin/git", stdin=None, **extra):
+            return subprocess.run([program, *args], cwd=cwd, env={**env, **extra}, input=stdin, capture_output=True, text=True,
+                                  timeout=120)  # the hang guard: without the limit the stalled checkout never ends
+
+        origin = tmp / "origin"
+        git("init", "-q", "-b", "main", str(origin), cwd=tmp).check_returncode()
+        (origin / "file").write_text("contents\n")
+        for setup in (["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
+                     ["config", "uploadpack.allowFilter", "true"], ["config", "uploadpack.allowAnySHA1InWant", "true"]):
+            git(*setup, cwd=origin).check_returncode()
+        script = (f"set -euo pipefail\nexport IMAGE_SCRIPT_FUNCTIONS_ONLY=1 GIT_RETRY_DIR={tmp}/bin "
+                  f"RUNNER_PATH_FILE={tmp}/path\nsource {NODE_WEB_SCRIPT}\ninstall_git_retry\n")
+        subprocess.run(["bash", "-c", script], check=True, timeout=60, env=env)
+        self.assertEqual((tmp / "path").read_text(), f"{tmp}/bin\n")
+        fetches, release = [], threading.Event()
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.answer(b"")
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                raw = gzip.decompress(body) if self.headers.get("Content-Encoding") == "gzip" else body
+                if b"command=fetch" in raw:
+                    fetches.append(None)
+                    if 1 < len(fetches) <= 1 + stalls:  # the first fetch brings the commit; then the blobs stall
+                        release.wait()
+                        return
+                self.answer(body)
+
+            def answer(self, body):
+                path, _, query = self.path.partition("?")
+                out = subprocess.run(["/usr/bin/git", "http-backend"], input=body, capture_output=True, env={
+                    **env, "GIT_PROJECT_ROOT": str(tmp), "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": path,
+                    "QUERY_STRING": query, "REQUEST_METHOD": self.command, "CONTENT_LENGTH": str(len(body)),
+                    "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                    "GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+                    "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", "")}).stdout
+                head, _, rest = out.partition(b"\r\n\r\n")
+                headers = dict(line.split(": ", 1) for line in head.decode().split("\r\n"))
+                self.send_response(int(headers.pop("Status", "200").split()[0]))
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(rest)))
+                self.end_headers()
+                self.wfile.write(rest)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(release.set)
+        work = tmp / "work"
+        git("init", "-q", str(work), cwd=tmp).check_returncode()
+        git("remote", "add", "origin", f"http://127.0.0.1:{server.server_port}/origin", cwd=work).check_returncode()
+        wrapper = str(tmp / "bin" / "git")
+        git("-c", "protocol.version=2", "fetch", "--filter=blob:none", "origin", "main", cwd=work,
+            program=wrapper).check_returncode()
+        if fd3_text is not None:
+            fd3_path = tmp / "paths.txt"
+            fd3_path.write_text(fd3_text)
+            cmd = [wrapper, *pre_args, "checkout", "--force", "FETCH_HEAD", *args]
+            out = subprocess.run(
+                ["bash", "-c", '"$@" 3<"$FD3_FILE"', "bash", *cmd],
+                cwd=work, env={**env, "GIT_HTTP_LOW_SPEED_TIME": "2", "FD3_FILE": str(fd3_path)},
+                capture_output=True, text=True, timeout=120,
+            )
+        else:
+            out = git(*pre_args, "checkout", "--force", "FETCH_HEAD", *args, cwd=work, program=wrapper, stdin=stdin,
+                      GIT_HTTP_LOW_SPEED_TIME="2")
+        return out, len(fetches), sorted(p.name for p in work.iterdir() if p.name != ".git")
+
+    def test_a_checkout_whose_download_stalls_is_ended_and_tried_again(self):
+        out, fetches, files = self.clone_with_stalls(1)
+        self.assertEqual((out.returncode, fetches, files), (0, 3, ["file"]), out.stderr)
+        self.assertIn("Operation too slow", out.stderr)
+
+    def test_a_download_that_always_stalls_ends_red_after_three_attempts(self):
+        out, fetches, files = self.clone_with_stalls(99)
+        self.assertEqual((out.returncode, fetches, files), (128, 4, []), out.stderr)
+
+    def test_a_command_that_reads_stdin_is_ended_but_not_run_again(self):
+        for flag in (("--pathspec-from-file=-",), ("--pathspec-from-file", "-")):
+            with self.subTest(flag=flag):
+                out, fetches, _ = self.clone_with_stalls(1, *flag, stdin="file\n")
+                self.assertEqual(fetches, 2, out.stderr)
+                self.assertNotEqual(out.returncode, 0)
+
+    def test_top_level_config_env_option_still_retries_a_stalled_checkout(self):
+        out, fetches, files = self.clone_with_stalls(
+            1, pre_args=("--config-env", "http.lowSpeedTime=GIT_HTTP_LOW_SPEED_TIME")
+        )
+        self.assertEqual((out.returncode, fetches, files), (0, 3, ["file"]), out.stderr)
+
+    def test_caller_descriptor_3_is_preserved_for_git(self):
+        out, fetches, files = self.clone_with_stalls(0, "--pathspec-from-file=/dev/fd/3", fd3_text="file\n")
+        self.assertEqual((out.returncode, fetches, files), (0, 2, ["file"]), out.stderr)
 
 
 class DolphinFcvmImageScriptTests(unittest.TestCase):
