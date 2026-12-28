@@ -750,22 +750,22 @@ class NodeWebImageScriptTests(unittest.TestCase):
 class GitRetryTests(unittest.TestCase):
     """install_git_retry's git against a real git server that accepts a fetch and then sends nothing."""
 
-    def clone_with_stalls(self, stalls):
+    def clone_with_stalls(self, stalls, *args, stdin=None):
         """A blob-less fetch, then a checkout whose blob download stalls `stalls` times. -> (result, fetches, files)"""
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(subprocess.run, ["rm", "-rf", str(tmp)])
         env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp), "GIT_CONFIG_NOSYSTEM": "1"}
 
-        def git(*args, cwd, program="/usr/bin/git", **extra):
-            return subprocess.run([program, *args], cwd=cwd, env={**env, **extra}, capture_output=True, text=True,
+        def git(*args, cwd, program="/usr/bin/git", stdin=None, **extra):
+            return subprocess.run([program, *args], cwd=cwd, env={**env, **extra}, input=stdin, capture_output=True, text=True,
                                   timeout=120)  # the hang guard: without the limit the stalled checkout never ends
 
         origin = tmp / "origin"
         git("init", "-q", "-b", "main", str(origin), cwd=tmp).check_returncode()
         (origin / "file").write_text("contents\n")
-        for args in (["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
+        for setup in (["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
                      ["config", "uploadpack.allowFilter", "true"], ["config", "uploadpack.allowAnySHA1InWant", "true"]):
-            git(*args, cwd=origin).check_returncode()
+            git(*setup, cwd=origin).check_returncode()
         script = (f"set -euo pipefail\nexport IMAGE_SCRIPT_FUNCTIONS_ONLY=1 GIT_RETRY_DIR={tmp}/bin "
                   f"RUNNER_PATH_FILE={tmp}/path\nsource {NODE_WEB_SCRIPT}\ninstall_git_retry\n")
         subprocess.run(["bash", "-c", script], check=True, timeout=60, env=env)
@@ -818,7 +818,8 @@ class GitRetryTests(unittest.TestCase):
         wrapper = str(tmp / "bin" / "git")
         git("-c", "protocol.version=2", "fetch", "--filter=blob:none", "origin", "main", cwd=work,
             program=wrapper).check_returncode()
-        out = git("checkout", "--force", "FETCH_HEAD", cwd=work, program=wrapper, GIT_HTTP_LOW_SPEED_TIME="2")
+        out = git("checkout", "--force", "FETCH_HEAD", *args, cwd=work, program=wrapper, stdin=stdin,
+                  GIT_HTTP_LOW_SPEED_TIME="2")
         return out, len(fetches), sorted(p.name for p in work.iterdir() if p.name != ".git")
 
     def test_a_checkout_whose_download_stalls_is_ended_and_tried_again(self):
@@ -829,6 +830,11 @@ class GitRetryTests(unittest.TestCase):
     def test_a_download_that_always_stalls_ends_red_after_three_attempts(self):
         out, fetches, files = self.clone_with_stalls(99)
         self.assertEqual((out.returncode, fetches, files), (128, 4, []), out.stderr)
+
+    def test_a_command_that_reads_stdin_is_ended_but_not_run_again(self):
+        out, fetches, files = self.clone_with_stalls(99, "--pathspec-from-file=-", stdin="file\n")
+        self.assertEqual((fetches, files), (2, []), out.stderr)
+        self.assertNotEqual(out.returncode, 0)
 
 
 class DolphinFcvmImageScriptTests(unittest.TestCase):

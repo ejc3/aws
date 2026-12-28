@@ -1596,7 +1596,10 @@ builds images of everything a repo's jobs install, and a repo opts in by naming 
   the runner's home with that toolchain, its components and targets, and `wasm-bindgen-cli` where it pins `WASM_BINDGEN_VERSION`,
   with `~/.cargo/bin` first on every job's `PATH` (as in `imagine-runner`); and, where an image pins `SWIFT_VERSION`
   with `SWIFT_SHA256` (dolphin-maps), swift.org's x86_64 Ubuntu toolchain of that release, checked against the hash, in
-  `/opt/swift-<version>` with its `usr/bin` on every job's `PATH`. Nothing else goes on `PATH`: the setup steps put the
+  `/opt/swift-<version>` with its `usr/bin` on every job's `PATH`. Every image also puts `/opt/git-retry` there, a `git`
+  ahead of `/usr/bin/git`: for `fetch` and `checkout` it sets git's low-speed limit (under 1000 bytes/s for 30 s ends the
+  transfer) and tries a stalled command up to three times, saying `git-retry:` in the job's log; every other command
+  (`clone`, `pull`, `submodule`, `push` among them) runs as it is. Nothing else goes on `PATH`: the setup steps put the
   tool-cache copies there. Each repo boots its image (`image = "<name>"` in its entry); the first builds
   were on 2026-10-17.
 - **The pipeline.** Lambda `github-app-runner-image` (`runner-app/image_builder.py`), the shape of fcvm's builder

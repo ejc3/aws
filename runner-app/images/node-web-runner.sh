@@ -145,7 +145,7 @@ install_swift() {
 
 # A git ahead of /usr/bin/git on a job's PATH that ends a stalled download and tries it again (dolphin-labs#12090:
 # jobs sat in `git fetch`, or in the blob download inside `git checkout`, until their own limit). git's low-speed
-# limit ends a transfer under 1000 bytes/s for 30 s; only fetch, checkout and clone get it, so a push is as before.
+# limit ends a transfer under 1000 bytes/s for 30 s; only fetch and checkout get it, so a push is as before.
 install_git_retry() {
   mkdir -p "$GIT_RETRY_DIR"
   cat > "$GIT_RETRY_DIR/git" <<'WRAPPER'
@@ -161,19 +161,24 @@ for arg in "$@"; do
   esac
 done
 case $command in
-  fetch | checkout | clone) ;;
+  fetch | checkout) ;;
   *) exec "$real" "$@" ;;
 esac
 export GIT_HTTP_LOW_SPEED_LIMIT=${GIT_HTTP_LOW_SPEED_LIMIT:-1000} GIT_HTTP_LOW_SPEED_TIME=${GIT_HTTP_LOW_SPEED_TIME:-30}
 log=$(mktemp) || exec "$real" "$@"
 trap 'rm -f "$log"' EXIT
-for attempt in 1 2 3; do
+# A command that reads stdin cannot be run twice: the second run would read nothing.
+attempts=3
+for arg in "$@"; do
+  case $arg in --stdin | --pathspec-from-file=-) attempts=1 ;; esac
+done
+for ((attempt = 1; ; attempt++)); do
   # stdout goes straight through; stderr is passed on as it comes and kept to read why git failed.
   { "$real" "$@" 2>&1 >&3 3>&- | tee "$log" >&2 3>&-; status=${PIPESTATUS[0]}; } 3>&1
-  if [ "$status" = 0 ] || [ "$attempt" = 3 ] || ! grep -q 'Operation too slow' "$log"; then
+  if [ "$status" = 0 ] || [ "$attempt" = "$attempts" ] || ! grep -q 'Operation too slow' "$log"; then
     exit "$status"
   fi
-  echo "git-retry: the download stalled; trying git $command again (attempt $((attempt + 1)) of 3)" >&2
+  echo "git-retry: the download stalled; trying git $command again (attempt $((attempt + 1)) of $attempts)" >&2
 done
 WRAPPER
   chmod 0755 "$GIT_RETRY_DIR/git"
