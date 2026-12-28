@@ -782,11 +782,11 @@ empty secret container `workers-stage/costume-accounts` waits for a switch. Each
 3. Turn on `costume_accounts_stage_address_enabled` and apply. If the Worker does not exist yet, the import of its URL switches fails: wait for
    the deploy and plan again. Then check it from outside with step 3 of "Family staging identity", with
    `H=https://costume-accounts-stage.dolphin-labs.dev`: the two documents answer 200, and everything else goes to the sign-in.
-4. Turn on `costume_accounts_stage_keys_enabled` and apply. IAM reads the two documents then. **It can't be turned off again:** the keys, tables,
+4. First confirm in the Dolphin account that `OrganizationAccountAccessRole`'s trust policy still names only this management account's root (once the guards are attached, only that role administers Costume's keys, locks and mail). Then turn on `costume_accounts_stage_keys_enabled` and apply. IAM reads the two documents then. **It can't be turned off again:** the keys, tables,
    roles and account rules refuse deletion. A failed first try, and the checks after the apply, are as in "Family key broker (A7)" and
    "Family key locks", with the names `costume-stage-key-broker` and `costume-stage-key-locks`, in the Dolphin account. Give dolphin-labs' `env.costume` the output
    `costume_accounts_stage_keys`.
-5. Turn on `costume_accounts_stage_mail_enabled` and apply. Give `env.costume` the output `costume_accounts_stage_mail`. The set's sending is off. To
+5. Turn on `costume_accounts_stage_mail_enabled` and apply (attaches `costume-stage-identity-mail-guard` to the Dolphin account before making the role and sending domain). Give `env.costume` the output `costume_accounts_stage_mail`. The set's sending is off. To
    turn it on, in a session as the Dolphin account's administering role:
    `aws sesv2 put-configuration-set-sending-options --region us-west-1 --configuration-set-name costume-stage-accounts --sending-enabled`
    (`--no-sending-enabled` stops it again). It can mail Amazon's mailbox simulator and nobody else.

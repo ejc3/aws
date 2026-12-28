@@ -278,6 +278,9 @@ class LoaderTests(unittest.TestCase):
             ({"AWS_FEDERATION_SIGNING_KEYS": "not json"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": "[]"}, "not a list of P-256"),
             ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{"kid": "example"}])}, "not a list of P-256"),
+            ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{**key, "kid": "costume-stage-2026-01-02"}])}, "not a list of P-256"),
+            ({**whole, "APP_TOKEN_KEY": "costume-stage-2026-01-02:" + "0" * 64}, "not a name and an Ed25519 seed"),
+            ({**whole, "COPIES_SIGNING_KEY": "costume-stage-2026-01-02:" + "0" * 64}, "not a name and an Ed25519 seed"),
         ):
             r, out = self.run_loader("family-identity", stage_json=json.dumps(bad))
             self.assertNotEqual(r.returncode, 0, out)

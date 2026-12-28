@@ -18,12 +18,112 @@ locals {
   }
   # On with its own switch, where the keys are: the role trusts the same federation provider.
   costume_accounts_stage_mail_on = var.costume_accounts_stage_mail_enabled ? module.costume_key_broker_stage : {}
+
+  costume_accounts_stage_mail_role_arn     = "arn:aws:iam::${local.dolphin_account_id}:role/costume-stage-identity-mail"
+  costume_accounts_stage_mail_set_arn      = "arn:aws:ses:us-west-1:${local.dolphin_account_id}:configuration-set/costume-stage-accounts"
+  costume_accounts_stage_mail_identity_arn = "arn:aws:ses:us-west-1:${local.dolphin_account_id}:identity/${local.costume_accounts_stage_mail.domain}"
+
+  # Account guard attached from the management account to the Dolphin account: keeps dolphin-terraform (or any other
+  # administrator in Dolphin, which has SES production access) from widening the mail role, detaching the configuration
+  # set, turning sending on, or sending from Costume's domain directly.
+  costume_accounts_stage_mail_guard_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "MailRoleNeverPassed"
+        Effect   = "Deny"
+        Action   = "iam:PassRole"
+        Resource = local.costume_accounts_stage_mail_role_arn
+      },
+      {
+        Sid    = "MailRoleChangedOnlyByTheAdministeringRole"
+        Effect = "Deny"
+        Action = [
+          "iam:AttachRolePolicy",
+          "iam:CreateRole",
+          "iam:DeleteRole",
+          "iam:DeleteRolePermissionsBoundary",
+          "iam:DeleteRolePolicy",
+          "iam:DetachRolePolicy",
+          "iam:PutRolePermissionsBoundary",
+          "iam:PutRolePolicy",
+          "iam:TagRole",
+          "iam:UntagRole",
+          "iam:UpdateAssumeRolePolicy",
+          "iam:UpdateRole",
+          "iam:UpdateRoleDescription",
+        ]
+        Resource  = local.costume_accounts_stage_mail_role_arn
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.costume_accounts_stage_admin_role_arn } }
+      },
+      {
+        Sid    = "MailConfigChangedOnlyByTheAdministeringRole"
+        Effect = "Deny"
+        Action = [
+          "ses:CreateConfigurationSet",
+          "ses:CreateConfigurationSetEventDestination",
+          "ses:CreateEmailIdentity",
+          "ses:CreateEmailIdentityPolicy",
+          "ses:DeleteConfigurationSet",
+          "ses:DeleteConfigurationSetEventDestination",
+          "ses:DeleteEmailIdentity",
+          "ses:DeleteEmailIdentityPolicy",
+          "ses:PutConfigurationSet*",
+          "ses:PutEmailIdentity*",
+          "ses:TagResource",
+          "ses:UntagResource",
+          "ses:UpdateConfigurationSet*",
+          "ses:UpdateEmailIdentityPolicy",
+        ]
+        Resource  = [local.costume_accounts_stage_mail_set_arn, local.costume_accounts_stage_mail_identity_arn]
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.costume_accounts_stage_admin_role_arn } }
+      },
+      {
+        # SES v1's sending switch has no resource-level ARN in IAM; refuse it to non-admin so it cannot bypass the v2 guard above.
+        Sid       = "LegacySendingSwitchOnlyByTheAdministeringRole"
+        Effect    = "Deny"
+        Action    = "ses:UpdateConfigurationSetSendingEnabled"
+        Resource  = "*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.costume_accounts_stage_admin_role_arn } }
+      },
+      {
+        Sid       = "MailSentOnlyByTheMailRole"
+        Effect    = "Deny"
+        Action    = "ses:Send*"
+        Resource  = [local.costume_accounts_stage_mail_set_arn, local.costume_accounts_stage_mail_identity_arn]
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.costume_accounts_stage_mail_role_arn } }
+      },
+    ]
+  })
+}
+
+resource "aws_organizations_policy" "costume_accounts_stage_mail_guard" {
+  for_each    = local.costume_accounts_stage_mail_on
+  name        = "costume-stage-identity-mail-guard"
+  description = "costume-stage: only the administering role changes the mail role, its configuration set or its sending domain, and only the mail role sends from it (ejc3/aws costume-accounts-stage-mail.tf)."
+  type        = "SERVICE_CONTROL_POLICY"
+  content     = local.costume_accounts_stage_mail_guard_policy
+  depends_on  = [aws_organizations_organization.security]
+
+  lifecycle {
+    precondition {
+      condition     = length(local.costume_accounts_stage_mail_guard_policy) <= 5120
+      error_message = "The mail guard must stay under the 5,120-character cap (Organizations allows 10,240)."
+    }
+  }
+}
+
+resource "aws_organizations_policy_attachment" "costume_accounts_stage_mail_guard" {
+  for_each  = local.costume_accounts_stage_mail_on
+  policy_id = aws_organizations_policy.costume_accounts_stage_mail_guard[each.key].id
+  target_id = local.dolphin_account_id
 }
 
 resource "aws_sesv2_configuration_set" "costume_accounts_stage" {
   for_each               = local.costume_accounts_stage_mail_on
   provider               = aws.dolphin
   configuration_set_name = "costume-stage-accounts"
+  depends_on             = [aws_organizations_policy_attachment.costume_accounts_stage_mail_guard]
 
   sending_options {
     sending_enabled = false
@@ -42,6 +142,7 @@ resource "aws_sesv2_email_identity" "costume_accounts_stage" {
   # A mail that names no set goes with this one too, so the switch stops every mail from this domain.
   configuration_set_name = aws_sesv2_configuration_set.costume_accounts_stage[each.key].configuration_set_name
   tags                   = { Name = local.costume_accounts_stage_mail.domain, App = "costume", Managed = "terraform" }
+  depends_on             = [aws_organizations_policy_attachment.costume_accounts_stage_mail_guard]
 }
 
 resource "aws_sesv2_email_identity_mail_from_attributes" "costume_accounts_stage" {
@@ -104,6 +205,7 @@ module "costume_identity_mail_stage" {
     audience          = each.value.broker.audience
     subject           = each.value.broker.subject
   }
+  depends_on = [aws_organizations_policy_attachment.costume_accounts_stage_mail_guard]
 }
 
 output "costume_accounts_stage_mail" {

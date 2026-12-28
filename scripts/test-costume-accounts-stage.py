@@ -108,6 +108,7 @@ class AddressTests(unittest.TestCase):
             sec = resource(HOST, "github_actions_environment_secret", f"costume_accounts_stage_check_{name}")
             self.assertIn(f'secret_name     = "{secret}"', sec)
             self.assertIn("github_repository_environment.dolphin_labs_cloudflare_deploy.environment", sec)
+            self.assertIn("depends_on      = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]", sec)
             self.assertRegex(sec, r"(?m)^  plaintext_value\s*= %s$" % re.escape(f"{TOKEN}.{half}"))
             self.assertEqual(EVERYTHING.count(f"{TOKEN}.{half}"), 1)
 
@@ -141,6 +142,32 @@ class OwnTests(unittest.TestCase):
         self.assertIn("ignore_changes = [sending_options, delivery_options]", made)
         self.assertIn("configuration_set_name = aws_sesv2_configuration_set.costume_accounts_stage[each.key].configuration_set_name",
                       resource(MAIL, "aws_sesv2_email_identity", "costume_accounts_stage"))
+
+    def test_the_mail_guard_protects_role_set_and_domain_from_the_dolphin_account(self):
+        guard = resource(MAIL, "aws_organizations_policy", "costume_accounts_stage_mail_guard")
+        self.assertIn('type        = "SERVICE_CONTROL_POLICY"', guard)
+        self.assertIn("depends_on  = [aws_organizations_organization.security]", guard)
+        attach = resource(MAIL, "aws_organizations_policy_attachment", "costume_accounts_stage_mail_guard")
+        self.assertIn("target_id = local.dolphin_account_id", attach)
+        for token in (
+            '"iam:PassRole"',
+            '"iam:UpdateAssumeRolePolicy"',
+            '"ses:PutConfigurationSet*"',
+            '"ses:PutEmailIdentity*"',
+            '"ses:UpdateConfigurationSetSendingEnabled"',
+            '"ses:Send*"',
+            "local.costume_accounts_stage_admin_role_arn",
+            "local.costume_accounts_stage_mail_role_arn",
+        ):
+            self.assertIn(token, MAIL)
+        for kind, name in (
+            ("aws_sesv2_configuration_set", "costume_accounts_stage"),
+            ("aws_sesv2_email_identity", "costume_accounts_stage"),
+        ):
+            self.assertIn("depends_on             = [aws_organizations_policy_attachment.costume_accounts_stage_mail_guard]",
+                          resource(MAIL, kind, name))
+        self.assertIn("depends_on = [aws_organizations_policy_attachment.costume_accounts_stage_mail_guard]",
+                      block(MAIL, 'module "costume_identity_mail_stage"'))
 
 
 if __name__ == "__main__":

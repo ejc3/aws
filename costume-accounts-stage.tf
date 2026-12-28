@@ -176,6 +176,7 @@ resource "github_actions_environment_secret" "costume_accounts_stage_check_id" {
   environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
   secret_name     = "COSTUME_ACCOUNTS_STAGE_ACCESS_CLIENT_ID"
   plaintext_value = cloudflare_zero_trust_access_service_token.costume_accounts_stage_check[each.key].client_id
+  depends_on      = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]
 }
 
 resource "github_actions_environment_secret" "costume_accounts_stage_check_secret" {
@@ -185,6 +186,7 @@ resource "github_actions_environment_secret" "costume_accounts_stage_check_secre
   environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
   secret_name     = "COSTUME_ACCOUNTS_STAGE_ACCESS_CLIENT_SECRET"
   plaintext_value = cloudflare_zero_trust_access_service_token.costume_accounts_stage_check[each.key].client_secret
+  depends_on      = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]
 }
 
 resource "github_actions_environment_variable" "costume_accounts_stage_url" {
