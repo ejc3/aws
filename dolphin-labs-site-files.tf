@@ -61,6 +61,10 @@ resource "cloudflare_r2_bucket_lifecycle" "dolphin_labs_site_files" {
     delete_objects_transition = {
       condition = { type = "Age", max_age = 31 * 24 * 3600 }
     }
+    # R2's default rule for a new bucket, which a managed lifecycle would otherwise remove.
+    abort_multipart_uploads_transition = {
+      condition = { type = "Age", max_age = 7 * 24 * 3600 }
+    }
   }]
 }
 
@@ -92,6 +96,7 @@ resource "github_actions_environment_secret" "dolphin_labs_site_files" {
   environment     = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
   secret_name     = each.key
   plaintext_value = each.value
+  depends_on      = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]
 }
 
 resource "github_actions_environment_variable" "dolphin_labs_site_files_public_key" {
@@ -100,4 +105,5 @@ resource "github_actions_environment_variable" "dolphin_labs_site_files_public_k
   environment   = github_repository_environment.dolphin_labs_cloudflare_deploy.environment
   variable_name = "SITE_FILES_PUBLIC_KEY"
   value         = trimspace(tls_private_key.dolphin_labs_site_files.public_key_pem)
+  depends_on    = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]
 }
