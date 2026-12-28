@@ -79,10 +79,21 @@ locals {
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.costume_accounts_stage_admin_role_arn } }
       },
       {
-        # SES v1's sending switch has no resource-level ARN in IAM; refuse it to non-admin so it cannot bypass the v2 guard above.
-        Sid       = "LegacySendingSwitchOnlyByTheAdministeringRole"
-        Effect    = "Deny"
-        Action    = "ses:UpdateConfigurationSetSendingEnabled"
+        # Legacy SES v1 identity and configuration-set mutations have no resource-level ARN in IAM; refuse them to
+        # non-admin so they cannot delete the identity, delegate sending, or flip the sending switch past the v2 guard above.
+        Sid    = "LegacyMailMutationsOnlyByTheAdministeringRole"
+        Effect = "Deny"
+        Action = [
+          "ses:CreateConfigurationSetTrackingOptions",
+          "ses:DeleteConfigurationSetTrackingOptions",
+          "ses:DeleteIdentity",
+          "ses:DeleteIdentityPolicy",
+          "ses:PutIdentityPolicy",
+          "ses:SetIdentity*",
+          "ses:UpdateConfigurationSetReputationMetricsEnabled",
+          "ses:UpdateConfigurationSetSendingEnabled",
+          "ses:UpdateConfigurationSetTrackingOptions",
+        ]
         Resource  = "*"
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.costume_accounts_stage_admin_role_arn } }
       },
