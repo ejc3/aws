@@ -16,9 +16,9 @@ def block(kind, name):
     return m.group()
 
 
-def statements():
-    m = re.search(r"^  bedrock_haiku_statements = \[\n(.*?)^  \]", TF, re.S | re.M)
-    assert m, "local.bedrock_haiku_statements missing"
+def statements(name="bedrock_haiku_statements"):
+    m = re.search(r"^  %s = \[\n(.*?)^  \]" % re.escape(name), TF, re.S | re.M)
+    assert m, "local.%s missing" % name
     return m.group(1)
 
 
@@ -40,6 +40,40 @@ class GrantTests(unittest.TestCase):
         subscribe = re.search(r'Action    = "aws-marketplace:Subscribe".*?\n    \}', statements(), re.S)
         self.assertIsNotNone(subscribe)
         self.assertIn('"aws-marketplace:ProductId" = ["prod-6cyn7tgqazjhu"]', subscribe.group())
+
+    def test_sonnet_statements_are_sonnet_5_6_and_staging_lights_only(self):
+        self.assertIn('bedrock_sonnet_model   = "anthropic.claude-sonnet-5-6"', TF)
+        self.assertIn('bedrock_sonnet_profile = "us.${local.bedrock_sonnet_model}"', TF)
+        s = statements("bedrock_sonnet_statements")
+        resources = re.findall(r'"(arn:aws:bedrock:[^"]+)"', s)
+        self.assertEqual(resources, [
+            "arn:aws:bedrock:*:${data.aws_caller_identity.current.account_id}:inference-profile/${local.bedrock_sonnet_profile}",
+            "arn:aws:bedrock:*::foundation-model/${local.bedrock_sonnet_model}",
+        ])
+        action_fields = re.findall(r'Action\s*=\s*(\[.*?\]|"[^"]+")', s, re.S)
+        actions = set(re.findall(r'"([^"]+)"', " ".join(action_fields)))
+        self.assertEqual(actions, {"bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream",
+                                   "aws-marketplace:Subscribe", "aws-marketplace:ViewSubscriptions"})
+        subscribe = re.search(r'Action    = "aws-marketplace:Subscribe".*?\n    \}', s, re.S)
+        self.assertIsNotNone(subscribe)
+        self.assertIn('"aws-marketplace:ProductId" = ["prod-tte5djynnjkug"]', subscribe.group())
+
+        # Attached ONLY to the Lights staging photo reader user, never box roles or production.
+        referrers = sorted(
+            tf.name for tf in ROOT.glob("*.tf")
+            if "bedrock_sonnet_statements" in tf.read_text() and tf.name != "bedrock-haiku.tf"
+        )
+        self.assertEqual(referrers, ["lights-vision.tf"])
+        vision = (ROOT / "lights-vision.tf").read_text()
+        m = re.search(r'^resource "aws_iam_user_policy" "lights_vision_worker_sonnet" \{\n.*?^\}', vision, re.S | re.M)
+        self.assertIsNotNone(m)
+        self.assertIn('name   = "invoke-claude-sonnet-5-6"', m.group())
+        self.assertIn("user   = aws_iam_user.lights_vision_worker.name", m.group())
+        self.assertIn("Statement = local.bedrock_sonnet_statements", m.group())
+        # Haiku grant and default staging container model stay on Haiku 5.5.
+        self.assertIn('name   = "invoke-claude-haiku-5-5"', vision)
+        self.assertIn("LIGHTS_BEDROCK_MODEL         = local.bedrock_haiku_profile", vision)
+        self.assertNotIn("bedrock_sonnet", (ROOT / "lights-prod.tf").read_text())
 
     def test_every_role_gets_exactly_the_shared_statements(self):
         policy = block("aws_iam_role_policy", "box_bedrock_haiku")

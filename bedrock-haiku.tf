@@ -35,6 +35,13 @@ locals {
   bedrock_haiku_model   = "anthropic.claude-haiku-5-5"
   bedrock_haiku_profile = "us.${local.bedrock_haiku_model}"
 
+  # Claude Sonnet 5.6 (model-card-anthropic-claude-sonnet-5-6.html, launched on Bedrock 2026-12-21,
+  # verified 2026-12-29): INFERENCE_PROFILE only (us.anthropic.claude-sonnet-5-6 routes from us-west-2
+  # to us-east-1, us-east-2 and us-west-2), Marketplace product prod-tte5djynnjkug. Used only where
+  # explicitly attached (Lights staging photo reader measurement, lights-vision.tf) — never on box roles.
+  bedrock_sonnet_model   = "anthropic.claude-sonnet-5-6"
+  bedrock_sonnet_profile = "us.${local.bedrock_sonnet_model}"
+
   bedrock_haiku_statements = [
     {
       Sid    = "InvokeClaudeHaiku55"
@@ -58,6 +65,34 @@ locals {
       Action    = "aws-marketplace:Subscribe"
       Resource  = "*"
       Condition = { "ForAnyValue:StringEquals" = { "aws-marketplace:ProductId" = ["prod-6cyn7tgqazjhu"] } }
+    },
+    {
+      Sid      = "ViewMarketplaceSubscriptions"
+      Effect   = "Allow"
+      Action   = "aws-marketplace:ViewSubscriptions"
+      Resource = "*"
+    },
+  ]
+
+  bedrock_sonnet_statements = [
+    {
+      Sid    = "InvokeClaudeSonnet56"
+      Effect = "Allow"
+      Action = [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream",
+      ]
+      Resource = [
+        "arn:aws:bedrock:*:${data.aws_caller_identity.current.account_id}:inference-profile/${local.bedrock_sonnet_profile}",
+        "arn:aws:bedrock:*::foundation-model/${local.bedrock_sonnet_model}",
+      ]
+    },
+    {
+      Sid       = "SubscribeClaudeSonnet56OnFirstUse"
+      Effect    = "Allow"
+      Action    = "aws-marketplace:Subscribe"
+      Resource  = "*"
+      Condition = { "ForAnyValue:StringEquals" = { "aws-marketplace:ProductId" = ["prod-tte5djynnjkug"] } }
     },
     {
       Sid      = "ViewMarketplaceSubscriptions"
