@@ -386,7 +386,7 @@ class MacRunHwCheckTests(unittest.TestCase):
 
     def test_healthy_unit_with_recent_clean_reboots_and_long_cold_boot_passes(self):
         # Clean reboots inside 24h/7d (including >15m cold boot and initial wtmp boot) must pass.
-        # Normal AppleSPMIPMU sw_reset log line must NOT false-positive.
+        # Normal AppleSPMIPMU sw_reset log line and log show's predicate banner must NOT false-positive.
         last_out = (
             "reboot time                                Mon Dec 28 20:00\n"
             "shutdown time                              Mon Dec 28 19:00\n"
@@ -395,6 +395,9 @@ class MacRunHwCheckTests(unittest.TestCase):
             "reboot time                                Sat Dec 26 08:00\n"
         )
         log_out = (
+            'Filtering the log data using "(process == \\"kernel\\" OR process == \\"DumpPanic\\") '
+            'AND (eventMessage CONTAINS \\"vddmain_uvlo\\" OR eventMessage CONTAINS \\"por_warn\\")"\n'
+            "Timestamp                       Ty Process[PID:TID]\n"
             "2026-12-28 20:00:05.100 Df kernel[0:1] (AppleSPMIPMU) pmu fault log: sw_reset\n"
         )
         res = self.run_hw_check(last_out=last_out, log_out=log_out)
@@ -436,17 +439,25 @@ class MacRunHwCheckTests(unittest.TestCase):
         self.assertIn("HW_CHECK_FAILED", res.stderr)
 
     def test_old_year_entries_do_not_wrap_into_current_week(self):
-        # Entries from >1 year ago (same month/day last year) must walk backward in year and be ignored.
-        last_out = (
-            "reboot time                                Thu Dec 10 10:00\n"
-            "shutdown time                              Thu Dec 10 09:59\n"
-            "reboot time                                Sun Dec 28 13:00\n"
-            "reboot time                                Sun Dec 28 12:00\n"
-            "reboot time                                Sun Dec 28 11:00\n"
-        )
-        res = self.run_hw_check(last_out=last_out)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("abrupt reboots: 0 in 24h", res.stdout)
+        # Entries from >1 year ago (including Dec 30 2025 when now=2026-12-29 00:00) must never map into the future.
+        for last_out in (
+            (
+                "reboot time                                Thu Dec 10 10:00\n"
+                "shutdown time                              Thu Dec 10 09:59\n"
+                "reboot time                                Sun Dec 28 13:00\n"
+                "reboot time                                Sun Dec 28 12:00\n"
+                "reboot time                                Sun Dec 28 11:00\n"
+            ),
+            (
+                "reboot time                                Tue Dec 30 20:00\n"
+                "reboot time                                Sun Dec 28 13:00\n"
+                "reboot time                                Sun Dec 28 12:00\n"
+                "reboot time                                Sun Dec 28 11:00\n"
+            ),
+        ):
+            res = self.run_hw_check(last_out=last_out)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("abrupt reboots: 0 in 24h", res.stdout)
 
     def test_failed_host_reads_fail_closed(self):
         for kw, msg in (

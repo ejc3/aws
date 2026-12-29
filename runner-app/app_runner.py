@@ -1255,6 +1255,8 @@ SCANNED = {}  # repo -> what queued_jobs() saw this round; reconcile_repo() take
 # {Runner}, MacRunners {State}. Reset at the start of every reconcile.
 MAC = {'queued': {}, 'scanned': False, 'runners': None}
 MAC_STATE_KEY = 'mac/runners'
+MAC_PENDING_MAX_AGE = 24 * 3600
+MAC_PENDING_MAX_ITEMS = 100
 MAC_LABEL_SETS = ('ios-pool', 'ios-pool+ios-simulator', 'bare-metal+ios-pool')   # published as 0 when none waits
 MAC_MAX_LABEL_SETS = 10        # a series per label set: a job with unusual labels must not mint metrics without bound
 MAC_IGNORED_LABELS = {'self-hosted', 'macos', 'arm64', 'x64'}
@@ -1296,12 +1298,15 @@ def mac_runner_state(token):
     return MAC['runners']
 
 
-def detect_mac_runner_drops(runners):
-    """Compare Mac runners against the previous round's (online, busy) state in BUDGET_TABLE and return
-    ([(name, was_busy)], snapshot) for each runner that transitioned online -> offline (#1768).
-    Returns ([], None) if BUDGET_TABLE is unset or DynamoDB read fails; corrupted JSON self-heals by
-    re-seeding the snapshot without emitting false drops. Caller persists snapshot via
-    save_mac_runner_state() only after CloudWatch put_metric_data succeeds."""
+def stage_mac_runner_drops(runners):
+    """Track Mac runner (online, busy) state and pending drop transitions in BUDGET_TABLE (#1768).
+    Persists newly observed online -> offline drops into a pending outbox with their original epoch timestamp
+    BEFORE publishing to CloudWatch so:
+      - a failed DynamoDB write emits nothing (no false double-counting);
+      - a failed CloudWatch publish preserves the drop even if the runner recovers before the next round;
+      - a retry or failed post-publish clear always carries the original Timestamp, landing in the same
+        15-minute CloudWatch window rather than creating a second breaching window.
+    Returns (pending_drops, snapshot) where pending_drops is [(name, was_busy, ts)]."""
     if not BUDGET_TABLE:
         return [], None
     try:
@@ -1310,39 +1315,64 @@ def detect_mac_runner_drops(runners):
     except Exception as error:
         print(f'mac runners: could not read previous state ({type(error).__name__}); skipping drop check')
         return [], None
+    now_ts = int(now().timestamp())
     prev = {}
+    pending = []
     have_prev = False
     raw = item.get('state', {}).get('S')
     if raw:
         try:
             loaded = json.loads(raw)
             if isinstance(loaded, dict):
-                prev = {str(k): (bool(v[0]), bool(v[1])) for k, v in loaded.items()
-                        if isinstance(v, list) and len(v) == 2}
-                have_prev = True
+                r_map = loaded.get('runners', loaded) if 'runners' in loaded else loaded
+                if isinstance(r_map, dict):
+                    prev = {str(k): (bool(v[0]), bool(v[1])) for k, v in r_map.items()
+                            if isinstance(v, list) and len(v) == 2}
+                    have_prev = True
+                raw_pending = loaded.get('pending', [])
+                if isinstance(raw_pending, list):
+                    for entry in raw_pending:
+                        if isinstance(entry, list) and len(entry) == 3:
+                            ts = int(entry[2])
+                            if now_ts - MAC_PENDING_MAX_AGE <= ts <= now_ts + 300:
+                                pending.append((str(entry[0]), bool(entry[1]), ts))
         except (TypeError, ValueError):
             print('mac runners: previous state unreadable; re-seeding')
-    drops = []
+    new_drops = []
     if have_prev:
         for name, online, _busy in runners:
             was_online, was_busy = prev.get(name, (False, False))
             if was_online and not online:
-                drops.append((name, was_busy))
+                new_drops.append((name, was_busy, now_ts))
+    all_pending = (pending + new_drops)[-MAC_PENDING_MAX_ITEMS:]
     snapshot = {name: [bool(online), bool(busy)] for name, online, busy in runners}
-    return drops, snapshot
+    try:
+        dynamodb.put_item(TableName=BUDGET_TABLE, Item={
+            'group': {'S': MAC_STATE_KEY},
+            'state': {'S': json.dumps({
+                'runners': snapshot,
+                'pending': [[n, b, t] for n, b, t in all_pending],
+            }, sort_keys=True)},
+        })
+    except Exception as error:
+        print(f'mac runners: could not store state ({type(error).__name__}); skipping drop metrics')
+        return [], None
+    for name, was_busy, _ts in new_drops:
+        print(f'mac runner dropped: {name} (was busy={was_busy})')
+    return all_pending, snapshot
 
 
-def save_mac_runner_state(snapshot):
-    """Persist the Mac runner (online, busy) snapshot to BUDGET_TABLE after metrics are published."""
+def clear_mac_runner_pending(snapshot):
+    """Clear the pending drop outbox in BUDGET_TABLE after CloudWatch put_metric_data succeeds."""
     if not BUDGET_TABLE or snapshot is None:
         return
     try:
         dynamodb.put_item(TableName=BUDGET_TABLE, Item={
             'group': {'S': MAC_STATE_KEY},
-            'state': {'S': json.dumps(snapshot, sort_keys=True)},
+            'state': {'S': json.dumps({'runners': snapshot, 'pending': []}, sort_keys=True)},
         })
     except Exception as error:
-        print(f'mac runners: could not store state ({type(error).__name__})')
+        print(f'mac runners: could not clear pending drops ({type(error).__name__})')
 
 
 def scan_cursor(repo):
@@ -2785,12 +2815,13 @@ def publish_counts(results, buckets=()):
             dims = [{'Name': 'Runner', 'Value': name}]
             data += [{'MetricName': 'MacRunnerOnline', 'Dimensions': dims, 'Value': int(online), 'Unit': 'Count'},
                      {'MetricName': 'MacRunnerBusy', 'Dimensions': dims, 'Value': int(busy), 'Unit': 'Count'}]
-        mac_drops, mac_snapshot = detect_mac_runner_drops(MAC['runners'])
-        for name, was_busy in mac_drops:
+        mac_drops, mac_snapshot = stage_mac_runner_drops(MAC['runners'])
+        for name, was_busy, drop_ts in mac_drops:
             dims = [{'Name': 'Runner', 'Value': name}]
-            data.append({'MetricName': 'MacRunnerOfflineDrop', 'Dimensions': dims, 'Value': 1, 'Unit': 'Count'})
+            ts_dt = datetime.fromtimestamp(drop_ts, tz=timezone.utc)
+            data.append({'MetricName': 'MacRunnerOfflineDrop', 'Dimensions': dims, 'Value': 1, 'Unit': 'Count', 'Timestamp': ts_dt})
             if was_busy:
-                data.append({'MetricName': 'MacRunnerBusyDrop', 'Dimensions': dims, 'Value': 1, 'Unit': 'Count'})
+                data.append({'MetricName': 'MacRunnerBusyDrop', 'Dimensions': dims, 'Value': 1, 'Unit': 'Count', 'Timestamp': ts_dt})
         counts = {'online': sum(o for _, o, _ in MAC['runners']), 'busy': sum(b for _, _, b in MAC['runners']),
                   'offline': sum(not o for _, o, _ in MAC['runners'])}
         data += [{'MetricName': 'MacRunners', 'Dimensions': [{'Name': 'State', 'Value': k}], 'Value': v, 'Unit': 'Count'}
@@ -2802,10 +2833,8 @@ def publish_counts(results, buckets=()):
                  {'MetricName': 'SpendUsd7d', 'Dimensions': dims, 'Value': round(state['spend_7d'], 4), 'Unit': 'None'}]
     if data:
         cloudwatch.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=data)
-    if mac_snapshot is not None:
-        for name, was_busy in mac_drops:
-            print(f'mac runner dropped: {name} (was busy={was_busy})')
-        save_mac_runner_state(mac_snapshot)
+    if mac_drops and mac_snapshot is not None:
+        clear_mac_runner_pending(mac_snapshot)
 
 
 # ---------------------------------------------------------------- spot reruns

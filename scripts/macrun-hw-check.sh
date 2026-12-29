@@ -65,26 +65,41 @@ now = (
 #   reboot time                                Mon Dec 28 13:12
 #   shutdown time                              Mon Dec 21 21:23
 #   reboot    ~                                Mon Dec 28 13:12
-pat = re.compile(r"^(reboot|shutdown)\b.*?\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}:\d{2})\b")
+pat = re.compile(r"^(reboot|shutdown)\b.*?\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}:\d{2})\b")
 events = []
 cur_year = now.year
 prev_dt = now
+max_future = now + datetime.timedelta(minutes=5)
 for line in sys.stdin:
     m = pat.search(line.strip())
     if not m:
         continue
-    kind, mon, day, hm = m.groups()
-    # Handle Feb 29 on leap years and monotonic year walk backwards from now
+    kind, wday, mon, day, hm = m.groups()
+    # Walk backward in year so entries never map into the future (nor wrap >1-year-old records into this week)
     parsed = None
-    for y in (cur_year, cur_year - 1):
+    for y in range(cur_year, cur_year - 6, -1):
         try:
             cand = datetime.datetime.strptime(f"{y} {mon} {int(day):02d} {hm}", "%Y %b %d %H:%M")
         except ValueError:
             continue
-        if cand <= prev_dt + datetime.timedelta(days=2):
-            parsed = cand
-            cur_year = y
-            break
+        if cand > max_future or cand > prev_dt + datetime.timedelta(days=1):
+            continue
+        if cand.strftime("%a") != wday:
+            continue
+        parsed = cand
+        cur_year = y
+        break
+    if parsed is None:
+        # Fallback if weekday omitted/mismatched: still enforce non-future monotonic bound
+        for y in (cur_year, cur_year - 1):
+            try:
+                cand = datetime.datetime.strptime(f"{y} {mon} {int(day):02d} {hm}", "%Y %b %d %H:%M")
+            except ValueError:
+                continue
+            if cand <= max_future and cand <= prev_dt + datetime.timedelta(days=1):
+                parsed = cand
+                cur_year = y
+                break
     if parsed is None:
         continue
     prev_dt = parsed
@@ -131,7 +146,7 @@ if [ "$log_rc" -ne 0 ]; then
   echo "FAIL: unable to query unified log for PMU faults (log show exited $log_rc)" >&2
   failed=1
 else
-  pmu_out=$(printf '%s\n' "$log_raw" | grep -E 'vddmain_uvlo|por_warn' || true)
+  pmu_out=$(printf '%s\n' "$log_raw" | awk '!/^Filtering the log data using / && !/^Timestamp / && /(vddmain_uvlo|por_warn)/' || true)
   if [ -n "$pmu_out" ]; then
     echo "FAIL: PMU under-voltage / hardware fault detected in last 24h:" >&2
     printf '%s\n' "$pmu_out" | tail -n 10 >&2

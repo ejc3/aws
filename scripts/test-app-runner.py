@@ -612,31 +612,59 @@ class MacPoolTests(unittest.TestCase):
 
     def test_mac_runner_drop_state_errors_and_cloudwatch_retry(self):
         app, *_ = load_app()
-        # Seed online+busy state first.
+        t0 = NOW
+        t1 = NOW + timedelta(minutes=16)
+        # Seed online+busy state at t0.
         app.MAC.update(queued={}, scanned=False, runners=[("macrun-unit-17", True, True)])
-        app.publish_counts([])
-        # If CloudWatch put_metric_data fails, snapshot must NOT advance so the next round retries the drop.
+        with mock.patch.object(app, "now", return_value=t0):
+            app.publish_counts([])
+        # Runner drops at t0, CloudWatch put_metric_data fails: drop must stay in pending outbox.
         app.MAC.update(queued={}, scanned=False, runners=[("macrun-unit-17", False, False)])
-        with mock.patch.object(app.fake_cloudwatch, "put_metric_data", side_effect=RuntimeError("cw down")):
+        with mock.patch.object(app, "now", return_value=t0), \
+             mock.patch.object(app.fake_cloudwatch, "put_metric_data", side_effect=RuntimeError("cw down")), \
+             contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(RuntimeError):
                 app.publish_counts([])
-        # Next round succeeds and emits the pending drop.
-        with contextlib.redirect_stdout(io.StringIO()):
+        # Runner recovers online BEFORE next round at t1 (16m later): pending drop must STILL publish
+        # with the original t0 Timestamp so it is neither lost on recovery nor placed in a later window.
+        app.MAC.update(queued={}, scanned=False, runners=[("macrun-unit-17", True, False)])
+        orig_put = app.fake_dynamo.put_item
+        puts = []
+
+        def fail_second_put(*a, **kw):
+            puts.append(1)
+            if len(puts) == 2:
+                raise RuntimeError("ddb clear failed")
+            return orig_put(*a, **kw)
+
+        with mock.patch.object(app, "now", return_value=t1), \
+             mock.patch.object(app.fake_dynamo, "put_item", side_effect=fail_second_put), \
+             contextlib.redirect_stdout(io.StringIO()):
             app.publish_counts([])
         _, data = app.fake_cloudwatch.metrics[-1]
-        drops = {(d["MetricName"], d["Dimensions"][0]["Value"]): d["Value"]
-                 for d in data if d["MetricName"].endswith("Drop")}
-        self.assertEqual(drops, {
-            ("MacRunnerOfflineDrop", "macrun-unit-17"): 1,
-            ("MacRunnerBusyDrop", "macrun-unit-17"): 1,
-        })
+        drop_points = [(d["MetricName"], d["Dimensions"][0]["Value"], d["Timestamp"])
+                       for d in data if d["MetricName"].endswith("Drop")]
+        self.assertEqual(drop_points, [
+            ("MacRunnerOfflineDrop", "macrun-unit-17", t0),
+            ("MacRunnerBusyDrop", "macrun-unit-17", t0),
+        ])
+        # Because clear_mac_runner_pending failed above, the next round retries with the SAME t0 Timestamp
+        # (same 15-min window, never creating a second breaching window) and then clears pending.
+        with mock.patch.object(app, "now", return_value=t1 + timedelta(minutes=2)):
+            app.publish_counts([])
+        _, data_retry = app.fake_cloudwatch.metrics[-1]
+        retry_points = [(d["MetricName"], d["Dimensions"][0]["Value"], d["Timestamp"])
+                        for d in data_retry if d["MetricName"].endswith("Drop")]
+        self.assertEqual(retry_points, drop_points)
+        self.assertEqual(json.loads(app.fake_dynamo.state[app.MAC_STATE_KEY]["state"]["S"])["pending"], [])
+
         # Corrupted JSON in mac/runners self-heals by re-seeding without crashing or emitting false drops.
         app.fake_dynamo.state[app.MAC_STATE_KEY] = {"group": {"S": app.MAC_STATE_KEY}, "state": {"S": "{bad"}}
         app.MAC.update(queued={}, scanned=False, runners=[("macrun-unit-17", True, False)])
         with contextlib.redirect_stdout(io.StringIO()):
             app.publish_counts([])
         self.assertEqual(json.loads(app.fake_dynamo.state[app.MAC_STATE_KEY]["state"]["S"]),
-                         {"macrun-unit-17": [True, False]})
+                         {"runners": {"macrun-unit-17": [True, False]}, "pending": []})
         # Simulate get_item failure: publish_counts still publishes MacRunnerOnline cleanly.
         with mock.patch.object(app.fake_dynamo, "get_item", side_effect=RuntimeError("ddb down")), \
              contextlib.redirect_stdout(io.StringIO()):
