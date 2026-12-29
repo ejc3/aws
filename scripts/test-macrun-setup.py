@@ -356,7 +356,7 @@ class MacRunHwCheckTests(unittest.TestCase):
     NOW_EPOCH = 1798502400  # 2026-12-29 00:00:00 UTC
 
     def run_hw_check(self, *, last_out="", log_out="", pmset_out="CPU_Speed_Limit = 100\n",
-                     panic_files=(), env_extra=None):
+                     last_rc=0, log_rc=0, pmset_rc=0, panic_files=(), env_extra=None):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp, "bin")
             diag_dir = Path(tmp, "diag")
@@ -368,9 +368,9 @@ class MacRunHwCheckTests(unittest.TestCase):
                 ts = self.NOW_EPOCH - age_days * 86400
                 os.utime(p, (ts, ts))
 
-            (bin_dir / "last").write_text(f"#!/usr/bin/env bash\ncat <<'EOF'\n{last_out}\nEOF\n")
-            (bin_dir / "log").write_text(f"#!/usr/bin/env bash\ncat <<'EOF'\n{log_out}\nEOF\n")
-            (bin_dir / "pmset").write_text(f"#!/usr/bin/env bash\ncat <<'EOF'\n{pmset_out}\nEOF\n")
+            (bin_dir / "last").write_text(f"#!/usr/bin/env bash\ncat <<'EOF'\n{last_out}\nEOF\nexit {last_rc}\n")
+            (bin_dir / "log").write_text(f"#!/usr/bin/env bash\ncat <<'EOF'\n{log_out}\nEOF\nexit {log_rc}\n")
+            (bin_dir / "pmset").write_text(f"#!/usr/bin/env bash\ncat <<'EOF'\n{pmset_out}\nEOF\nexit {pmset_rc}\n")
             for name in ("last", "log", "pmset"):
                 (bin_dir / name).chmod(0o755)
 
@@ -384,16 +384,36 @@ class MacRunHwCheckTests(unittest.TestCase):
                 env.update(env_extra)
             return subprocess.run(["bash", str(HW_CHECK_SCRIPT)], env=env, capture_output=True, text=True)
 
-    def test_healthy_unit_with_clean_reboots_passes(self):
+    def test_healthy_unit_with_recent_clean_reboots_and_long_cold_boot_passes(self):
+        # Clean reboots inside 24h/7d (including >15m cold boot and initial wtmp boot) must pass.
+        # Normal AppleSPMIPMU sw_reset log line must NOT false-positive.
         last_out = (
-            "reboot time                                Mon Dec 21 21:23\n"
-            "shutdown time                              Mon Dec 21 21:23\n"
-            "reboot time                                Mon Dec 14 12:32\n"
-            "shutdown time                              Mon Dec 14 12:32\n"
+            "reboot time                                Mon Dec 28 20:00\n"
+            "shutdown time                              Mon Dec 28 19:00\n"
+            "reboot time                                Sun Dec 27 12:00\n"
+            "shutdown time                              Sun Dec 27 11:59\n"
+            "reboot time                                Sat Dec 26 08:00\n"
+        )
+        log_out = (
+            "2026-12-28 20:00:05.100 Df kernel[0:1] (AppleSPMIPMU) pmu fault log: sw_reset\n"
+        )
+        res = self.run_hw_check(last_out=last_out, log_out=log_out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("abrupt reboots: 0 in 24h", res.stdout)
+        self.assertIn("HW_CHECK_OK", res.stdout)
+
+    def test_crash_loop_right_after_clean_shutdown_fails(self):
+        # Single clean shutdown at 10:00 must only excuse the 10:01 boot, not crash reboots at 10:05 and 10:10.
+        last_out = (
+            "reboot time                                Mon Dec 28 10:10\n"
+            "reboot time                                Mon Dec 28 10:05\n"
+            "reboot time                                Mon Dec 28 10:01\n"
+            "shutdown time                              Mon Dec 28 10:00\n"
         )
         res = self.run_hw_check(last_out=last_out)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("HW_CHECK_OK", res.stdout)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("abrupt reboots: 2 in 24h", res.stdout)
+        self.assertIn("repeated abrupt reboots", res.stderr)
 
     def test_repeated_abrupt_reboots_and_vddmain_uvlo_fail(self):
         # Mirrors macrun-unit-17 (#1768) on 2026-12-28.
@@ -415,6 +435,29 @@ class MacRunHwCheckTests(unittest.TestCase):
         self.assertIn("PMU under-voltage", res.stderr)
         self.assertIn("HW_CHECK_FAILED", res.stderr)
 
+    def test_old_year_entries_do_not_wrap_into_current_week(self):
+        # Entries from >1 year ago (same month/day last year) must walk backward in year and be ignored.
+        last_out = (
+            "reboot time                                Thu Dec 10 10:00\n"
+            "shutdown time                              Thu Dec 10 09:59\n"
+            "reboot time                                Sun Dec 28 13:00\n"
+            "reboot time                                Sun Dec 28 12:00\n"
+            "reboot time                                Sun Dec 28 11:00\n"
+        )
+        res = self.run_hw_check(last_out=last_out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("abrupt reboots: 0 in 24h", res.stdout)
+
+    def test_failed_host_reads_fail_closed(self):
+        for kw, msg in (
+            ({"last_rc": 1}, "unable to read reboot history"),
+            ({"log_rc": 1}, "unable to query unified log"),
+            ({"pmset_rc": 1}, "unable to read thermal state"),
+        ):
+            res = self.run_hw_check(**kw)
+            self.assertEqual(res.returncode, 1, kw)
+            self.assertIn(msg, res.stderr)
+
     def test_recent_panic_file_fails_while_old_panic_ignored(self):
         res_old = self.run_hw_check(panic_files=[("kernel-2026-12-01.panic", 14)])
         self.assertEqual(res_old.returncode, 0, res_old.stderr)
@@ -427,10 +470,24 @@ class MacRunHwCheckTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("thermal throttling", res.stderr)
 
-    def test_hw_check_mode_and_verify_hook_in_macrun_setup(self):
-        setup_text = SCRIPT.read_text()
-        self.assertIn("--hw-check", setup_text)
-        self.assertIn("remote_hw_check", setup_text)
+    def test_invalid_env_config_exits_2(self):
+        for env_extra in ({"MACRUN_HW_MAX_ABRUPT_24H": "0"}, {"MACRUN_HW_MAX_ABRUPT_7D": "abc"}, {"MACRUN_HW_NOW_EPOCH": "bad"}):
+            res = self.run_hw_check(env_extra=env_extra)
+            self.assertEqual(res.returncode, 2, env_extra)
+
+    def test_hw_check_mode_and_verify_embedded_payload_match_script(self):
+        setup_tests = MacRunSetupTests()
+        res, ssh_calls, _ = setup_tests.run_script(["macrun-unit-17", "runner@100.79.165.111", "--hw-check"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(len(ssh_calls), 1)
+        self.assertEqual(ssh_calls[0]["stdin"], HW_CHECK_SCRIPT.read_text())
+
+        res_v, ssh_v, _ = setup_tests.run_script(["macrun-unit-17", "runner@100.79.165.111", "--verify"])
+        self.assertEqual(res_v.returncode, 0, res_v.stderr)
+        self.assertEqual(len(ssh_v), 1)
+        m = re.search(r"printf '%s' '([A-Za-z0-9+/=]+)' \| /usr/bin/base64 -D", ssh_v[0]["stdin"])
+        self.assertIsNotNone(m)
+        self.assertEqual(base64.b64decode(m.group(1)).decode(), HW_CHECK_SCRIPT.read_text())
         self.assertIn('process == "kernel" OR process == "DumpPanic"', HW_CHECK_SCRIPT.read_text())
 
 

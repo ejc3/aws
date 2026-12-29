@@ -1296,28 +1296,32 @@ def mac_runner_state(token):
     return MAC['runners']
 
 
-def record_mac_runner_drops(runners):
+def detect_mac_runner_drops(runners):
     """Compare Mac runners against the previous round's (online, busy) state in BUDGET_TABLE and return
-    [(name, was_busy)] for each runner that transitioned online -> offline (#1768). Best-effort: returns [] if
-    BUDGET_TABLE is unset, unreadable, or unwritable so a DynamoDB hiccup neither breaks publish_counts nor
-    double-counts a drop on the next round."""
+    ([(name, was_busy)], snapshot) for each runner that transitioned online -> offline (#1768).
+    Returns ([], None) if BUDGET_TABLE is unset or DynamoDB read fails; corrupted JSON self-heals by
+    re-seeding the snapshot without emitting false drops. Caller persists snapshot via
+    save_mac_runner_state() only after CloudWatch put_metric_data succeeds."""
     if not BUDGET_TABLE:
-        return []
-    prev = {}
-    have_prev = False
+        return [], None
     try:
         item = dynamodb.get_item(TableName=BUDGET_TABLE, Key={'group': {'S': MAC_STATE_KEY}},
                                  ConsistentRead=True).get('Item') or {}
-        raw = item.get('state', {}).get('S')
-        if raw:
+    except Exception as error:
+        print(f'mac runners: could not read previous state ({type(error).__name__}); skipping drop check')
+        return [], None
+    prev = {}
+    have_prev = False
+    raw = item.get('state', {}).get('S')
+    if raw:
+        try:
             loaded = json.loads(raw)
             if isinstance(loaded, dict):
                 prev = {str(k): (bool(v[0]), bool(v[1])) for k, v in loaded.items()
                         if isinstance(v, list) and len(v) == 2}
                 have_prev = True
-    except Exception as error:
-        print(f'mac runners: could not read previous state ({type(error).__name__}); skipping drop check')
-        return []
+        except (TypeError, ValueError):
+            print('mac runners: previous state unreadable; re-seeding')
     drops = []
     if have_prev:
         for name, online, _busy in runners:
@@ -1325,17 +1329,20 @@ def record_mac_runner_drops(runners):
             if was_online and not online:
                 drops.append((name, was_busy))
     snapshot = {name: [bool(online), bool(busy)] for name, online, busy in runners}
+    return drops, snapshot
+
+
+def save_mac_runner_state(snapshot):
+    """Persist the Mac runner (online, busy) snapshot to BUDGET_TABLE after metrics are published."""
+    if not BUDGET_TABLE or snapshot is None:
+        return
     try:
         dynamodb.put_item(TableName=BUDGET_TABLE, Item={
             'group': {'S': MAC_STATE_KEY},
             'state': {'S': json.dumps(snapshot, sort_keys=True)},
         })
     except Exception as error:
-        print(f'mac runners: could not store state ({type(error).__name__}); skipping drop metrics')
-        return []
-    for name, was_busy in drops:
-        print(f'mac runner dropped: {name} (was busy={was_busy})')
-    return drops
+        print(f'mac runners: could not store state ({type(error).__name__})')
 
 
 def scan_cursor(repo):
@@ -2771,12 +2778,15 @@ def publish_counts(results, buckets=()):
         ages.update(MAC['queued'])
         data += [{'MetricName': 'MacQueuedSeconds', 'Dimensions': [{'Name': 'LabelSet', 'Value': key}],
                   'Value': age, 'Unit': 'Seconds'} for key, age in sorted(ages.items())]
+    mac_snapshot = None
+    mac_drops = []
     if MAC['runners'] is not None:
         for name, online, busy in MAC['runners']:
             dims = [{'Name': 'Runner', 'Value': name}]
             data += [{'MetricName': 'MacRunnerOnline', 'Dimensions': dims, 'Value': int(online), 'Unit': 'Count'},
                      {'MetricName': 'MacRunnerBusy', 'Dimensions': dims, 'Value': int(busy), 'Unit': 'Count'}]
-        for name, was_busy in record_mac_runner_drops(MAC['runners']):
+        mac_drops, mac_snapshot = detect_mac_runner_drops(MAC['runners'])
+        for name, was_busy in mac_drops:
             dims = [{'Name': 'Runner', 'Value': name}]
             data.append({'MetricName': 'MacRunnerOfflineDrop', 'Dimensions': dims, 'Value': 1, 'Unit': 'Count'})
             if was_busy:
@@ -2792,6 +2802,10 @@ def publish_counts(results, buckets=()):
                  {'MetricName': 'SpendUsd7d', 'Dimensions': dims, 'Value': round(state['spend_7d'], 4), 'Unit': 'None'}]
     if data:
         cloudwatch.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=data)
+    if mac_snapshot is not None:
+        for name, was_busy in mac_drops:
+            print(f'mac runner dropped: {name} (was busy={was_busy})')
+        save_mac_runner_state(mac_snapshot)
 
 
 # ---------------------------------------------------------------- spot reruns

@@ -596,20 +596,48 @@ class MacPoolTests(unittest.TestCase):
         _, data3 = app.fake_cloudwatch.metrics[-1]
         self.assertFalse(any(d["MetricName"].endswith("Drop") for d in data3))
 
-    def test_mac_runner_drop_state_errors_degrade_cleanly_without_double_counting(self):
+        # Round 4 -> 5: unit-17 recovers online+busy, then drops again -> second drop emitted.
+        app.MAC.update(queued={}, scanned=False, runners=[("macrun-unit-17", True, True)])
+        app.publish_counts([])
+        app.MAC.update(queued={}, scanned=False, runners=[("macrun-unit-17", False, False)])
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.publish_counts([])
+        _, data5 = app.fake_cloudwatch.metrics[-1]
+        drops5 = {(d["MetricName"], d["Dimensions"][0]["Value"]): d["Value"]
+                  for d in data5 if d["MetricName"].endswith("Drop")}
+        self.assertEqual(drops5, {
+            ("MacRunnerOfflineDrop", "macrun-unit-17"): 1,
+            ("MacRunnerBusyDrop", "macrun-unit-17"): 1,
+        })
+
+    def test_mac_runner_drop_state_errors_and_cloudwatch_retry(self):
         app, *_ = load_app()
         # Seed online+busy state first.
         app.MAC.update(queued={}, scanned=False, runners=[("macrun-unit-17", True, True)])
         app.publish_counts([])
-        # Simulate put_item failure: drop metrics must be skipped so the next round does not double-count.
+        # If CloudWatch put_metric_data fails, snapshot must NOT advance so the next round retries the drop.
         app.MAC.update(queued={}, scanned=False, runners=[("macrun-unit-17", False, False)])
-        with mock.patch.object(app.fake_dynamo, "put_item", side_effect=RuntimeError("ddb down")), \
-             contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(app.fake_cloudwatch, "put_metric_data", side_effect=RuntimeError("cw down")):
+            with self.assertRaises(RuntimeError):
+                app.publish_counts([])
+        # Next round succeeds and emits the pending drop.
+        with contextlib.redirect_stdout(io.StringIO()):
             app.publish_counts([])
         _, data = app.fake_cloudwatch.metrics[-1]
-        self.assertFalse(any(d["MetricName"].endswith("Drop") for d in data))
-        self.assertTrue(any(d["MetricName"] == "MacRunnerOnline" for d in data))
-        # Simulate get_item failure: publish_counts still publishes MacRunnerOnline.
+        drops = {(d["MetricName"], d["Dimensions"][0]["Value"]): d["Value"]
+                 for d in data if d["MetricName"].endswith("Drop")}
+        self.assertEqual(drops, {
+            ("MacRunnerOfflineDrop", "macrun-unit-17"): 1,
+            ("MacRunnerBusyDrop", "macrun-unit-17"): 1,
+        })
+        # Corrupted JSON in mac/runners self-heals by re-seeding without crashing or emitting false drops.
+        app.fake_dynamo.state[app.MAC_STATE_KEY] = {"group": {"S": app.MAC_STATE_KEY}, "state": {"S": "{bad"}}
+        app.MAC.update(queued={}, scanned=False, runners=[("macrun-unit-17", True, False)])
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.publish_counts([])
+        self.assertEqual(json.loads(app.fake_dynamo.state[app.MAC_STATE_KEY]["state"]["S"]),
+                         {"macrun-unit-17": [True, False]})
+        # Simulate get_item failure: publish_counts still publishes MacRunnerOnline cleanly.
         with mock.patch.object(app.fake_dynamo, "get_item", side_effect=RuntimeError("ddb down")), \
              contextlib.redirect_stdout(io.StringIO()):
             app.publish_counts([])
