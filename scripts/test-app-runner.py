@@ -207,7 +207,7 @@ class FakeDynamo:
             return {"Item": dict(item)} if item else {}
         if Key["group"]["S"] == "switch/open-jobs":
             return {"Item": dict(self.switch)} if self.switch else {}
-        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/", "quiet/", "runs/")):
+        if Key["group"]["S"].startswith(("scan/", "pools/", "queue/", "quiet/", "runs/", "mac/")):
             item = self.state.get(Key["group"]["S"])
             return {"Item": json.loads(json.dumps(item))} if item else {}
         self.bucket_reads.append(Key["group"]["S"])
@@ -224,7 +224,7 @@ class FakeDynamo:
                 assert ConditionExpression is None
                 self.waiting[group] = dict(Item)
                 return
-            if group.startswith(("scan/", "pools/", "queue/", "quiet/", "runs/")):
+            if group.startswith(("scan/", "pools/", "queue/", "quiet/", "runs/", "mac/")):
                 assert ConditionExpression is None
                 self.state[group] = json.loads(json.dumps(Item))
                 return
@@ -556,6 +556,66 @@ class MacPoolTests(unittest.TestCase):
         self.assertEqual(got, {("MacRunnerOnline", "air-ci-1"): 0, ("MacRunnerBusy", "air-ci-1"): 0,
                                ("MacRunnerOnline", "mini-4"): 1, ("MacRunnerBusy", "mini-4"): 1,
                                ("MacRunners", "busy"): 1, ("MacRunners", "offline"): 1, ("MacRunners", "online"): 1})
+
+    def test_mac_runner_offline_and_busy_drops_publish_transitions_only(self):
+        app, *_ = load_app()
+        # Round 1: seed initial state — no drop metrics emitted.
+        app.MAC.update(queued={}, scanned=False, runners=[
+            ("macrun-unit-06", True, False),
+            ("macrun-unit-17", True, True),
+            ("air-1", False, False),
+        ])
+        app.publish_counts([])
+        _, data1 = app.fake_cloudwatch.metrics[-1]
+        self.assertFalse(any(d["MetricName"].endswith("Drop") for d in data1))
+
+        # Round 2: unit-06 drops while idle, unit-17 drops mid-job (busy), air-1 stays offline.
+        app.MAC.update(queued={}, scanned=False, runners=[
+            ("macrun-unit-06", False, False),
+            ("macrun-unit-17", False, False),
+            ("air-1", False, False),
+        ])
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.publish_counts([])
+        _, data2 = app.fake_cloudwatch.metrics[-1]
+        drops2 = {(d["MetricName"], d["Dimensions"][0]["Value"]): d["Value"]
+                  for d in data2 if d["MetricName"].endswith("Drop")}
+        self.assertEqual(drops2, {
+            ("MacRunnerOfflineDrop", "macrun-unit-06"): 1,
+            ("MacRunnerOfflineDrop", "macrun-unit-17"): 1,
+            ("MacRunnerBusyDrop", "macrun-unit-17"): 1,
+        })
+
+        # Round 3: still offline -> no duplicate drop metrics.
+        app.MAC.update(queued={}, scanned=False, runners=[
+            ("macrun-unit-06", False, False),
+            ("macrun-unit-17", False, False),
+            ("air-1", False, False),
+        ])
+        app.publish_counts([])
+        _, data3 = app.fake_cloudwatch.metrics[-1]
+        self.assertFalse(any(d["MetricName"].endswith("Drop") for d in data3))
+
+    def test_mac_runner_drop_state_errors_degrade_cleanly_without_double_counting(self):
+        app, *_ = load_app()
+        # Seed online+busy state first.
+        app.MAC.update(queued={}, scanned=False, runners=[("macrun-unit-17", True, True)])
+        app.publish_counts([])
+        # Simulate put_item failure: drop metrics must be skipped so the next round does not double-count.
+        app.MAC.update(queued={}, scanned=False, runners=[("macrun-unit-17", False, False)])
+        with mock.patch.object(app.fake_dynamo, "put_item", side_effect=RuntimeError("ddb down")), \
+             contextlib.redirect_stdout(io.StringIO()):
+            app.publish_counts([])
+        _, data = app.fake_cloudwatch.metrics[-1]
+        self.assertFalse(any(d["MetricName"].endswith("Drop") for d in data))
+        self.assertTrue(any(d["MetricName"] == "MacRunnerOnline" for d in data))
+        # Simulate get_item failure: publish_counts still publishes MacRunnerOnline.
+        with mock.patch.object(app.fake_dynamo, "get_item", side_effect=RuntimeError("ddb down")), \
+             contextlib.redirect_stdout(io.StringIO()):
+            app.publish_counts([])
+        _, data2 = app.fake_cloudwatch.metrics[-1]
+        self.assertFalse(any(d["MetricName"].endswith("Drop") for d in data2))
+        self.assertTrue(any(d["MetricName"] == "MacRunnerOnline" for d in data2))
 
     def test_a_failed_or_partial_listing_publishes_no_runner_state(self):
         for side_effect in (RuntimeError("down"), None):
@@ -2109,7 +2169,8 @@ class Issue991Tests(unittest.TestCase):
     def test_the_stall_alarms_also_reach_the_dolphin_github_router(self):
         # #1261: they reached only cost-alerts email; dolphin-aws's router opens one issue per alarm from dolphin-alerts.
         for name in ("app_runner_reconcile_silent", "app_runner_spot_quota", "app_runner_spot_usage",
-                     "app_runner_backstop_waiting", "app_runner_tick_silent", "mac_runner_down"):
+                     "app_runner_backstop_waiting", "app_runner_tick_silent", "mac_runner_down",
+                     "mac_runner_flapping", "mac_runner_busy_drop"):
             block = APP_TF.split(f'resource "aws_cloudwatch_metric_alarm" "{name}"')[1].split("\n}\n")[0]
             self.assertIn("alarm_actions       = local.runner_stall_actions", block, name)
             self.assertIn("ok_actions          = local.runner_stall_actions", block, name)
@@ -2157,6 +2218,29 @@ class Issue991Tests(unittest.TestCase):
         self.assertIn("[for a in aws_cloudwatch_metric_alarm.mac_runner_down : a.arn],", APP_TF)
         # It reads exactly what publish_counts writes.
         self.assertIn("data += [{'MetricName': 'MacRunnerOnline', 'Dimensions': dims, 'Value': int(online)", APP.read_text())
+
+    def test_each_mac_runner_flapping_and_busy_drop_alarms(self):
+        for res_name, alarm_prefix, metric, dta in (
+            ("mac_runner_flapping", "github-mac-runner-flapping-${each.key}", "MacRunnerOfflineDrop", 3),
+            ("mac_runner_busy_drop", "github-mac-runner-busy-drop-${each.key}", "MacRunnerBusyDrop", 2),
+        ):
+            alarm = re.search(rf'resource "aws_cloudwatch_metric_alarm" "{res_name}" \{{.*?\n\}}', APP_TF, re.S).group()
+            for line in (
+                "for_each            = var.enable_github_runner ? toset(local.mac_runners) : toset([])",
+                f'alarm_name          = "{alarm_prefix}"',
+                f'metric_name         = "{metric}"',
+                "dimensions          = { Runner = each.key }",
+                'statistic           = "Sum"',
+                "period              = 900",
+                "evaluation_periods  = 96",
+                f"datapoints_to_alarm = {dta}",
+                "threshold           = 1",
+                'comparison_operator = "GreaterThanOrEqualToThreshold"',
+                'treat_missing_data  = "notBreaching"',
+            ):
+                self.assertIn(line, alarm, res_name)
+            self.assertIn(f"[for a in aws_cloudwatch_metric_alarm.{res_name} : a.arn],", APP_TF)
+            self.assertIn(f"'MetricName': '{metric}'", APP.read_text())
 
     def test_the_expected_mac_runners_are_the_ones_simulator_listeners_manages(self):
         expected = re.search(r'mac_runners = \[([^\]]*)\]', APP_TF)[1]

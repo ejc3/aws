@@ -1254,6 +1254,7 @@ SCANNED = {}  # repo -> what queued_jobs() saw this round; reconcile_repo() take
 # (mac_runner_state). publish_counts publishes both: MacQueuedSeconds {LabelSet}, MacRunnerOnline and MacRunnerBusy
 # {Runner}, MacRunners {State}. Reset at the start of every reconcile.
 MAC = {'queued': {}, 'scanned': False, 'runners': None}
+MAC_STATE_KEY = 'mac/runners'
 MAC_LABEL_SETS = ('ios-pool', 'ios-pool+ios-simulator', 'bare-metal+ios-pool')   # published as 0 when none waits
 MAC_MAX_LABEL_SETS = 10        # a series per label set: a job with unusual labels must not mint metrics without bound
 MAC_IGNORED_LABELS = {'self-hosted', 'macos', 'arm64', 'x64'}
@@ -1293,6 +1294,48 @@ def mac_runner_state(token):
                             for name, r in runners.items()
                             if any(str((l or {}).get('name', '')).lower() == 'macos' for l in r.get('labels') or []))
     return MAC['runners']
+
+
+def record_mac_runner_drops(runners):
+    """Compare Mac runners against the previous round's (online, busy) state in BUDGET_TABLE and return
+    [(name, was_busy)] for each runner that transitioned online -> offline (#1768). Best-effort: returns [] if
+    BUDGET_TABLE is unset, unreadable, or unwritable so a DynamoDB hiccup neither breaks publish_counts nor
+    double-counts a drop on the next round."""
+    if not BUDGET_TABLE:
+        return []
+    prev = {}
+    have_prev = False
+    try:
+        item = dynamodb.get_item(TableName=BUDGET_TABLE, Key={'group': {'S': MAC_STATE_KEY}},
+                                 ConsistentRead=True).get('Item') or {}
+        raw = item.get('state', {}).get('S')
+        if raw:
+            loaded = json.loads(raw)
+            if isinstance(loaded, dict):
+                prev = {str(k): (bool(v[0]), bool(v[1])) for k, v in loaded.items()
+                        if isinstance(v, list) and len(v) == 2}
+                have_prev = True
+    except Exception as error:
+        print(f'mac runners: could not read previous state ({type(error).__name__}); skipping drop check')
+        return []
+    drops = []
+    if have_prev:
+        for name, online, _busy in runners:
+            was_online, was_busy = prev.get(name, (False, False))
+            if was_online and not online:
+                drops.append((name, was_busy))
+    snapshot = {name: [bool(online), bool(busy)] for name, online, busy in runners}
+    try:
+        dynamodb.put_item(TableName=BUDGET_TABLE, Item={
+            'group': {'S': MAC_STATE_KEY},
+            'state': {'S': json.dumps(snapshot, sort_keys=True)},
+        })
+    except Exception as error:
+        print(f'mac runners: could not store state ({type(error).__name__}); skipping drop metrics')
+        return []
+    for name, was_busy in drops:
+        print(f'mac runner dropped: {name} (was busy={was_busy})')
+    return drops
 
 
 def scan_cursor(repo):
@@ -2733,6 +2776,11 @@ def publish_counts(results, buckets=()):
             dims = [{'Name': 'Runner', 'Value': name}]
             data += [{'MetricName': 'MacRunnerOnline', 'Dimensions': dims, 'Value': int(online), 'Unit': 'Count'},
                      {'MetricName': 'MacRunnerBusy', 'Dimensions': dims, 'Value': int(busy), 'Unit': 'Count'}]
+        for name, was_busy in record_mac_runner_drops(MAC['runners']):
+            dims = [{'Name': 'Runner', 'Value': name}]
+            data.append({'MetricName': 'MacRunnerOfflineDrop', 'Dimensions': dims, 'Value': 1, 'Unit': 'Count'})
+            if was_busy:
+                data.append({'MetricName': 'MacRunnerBusyDrop', 'Dimensions': dims, 'Value': 1, 'Unit': 'Count'})
         counts = {'online': sum(o for _, o, _ in MAC['runners']), 'busy': sum(b for _, _, b in MAC['runners']),
                   'offline': sum(not o for _, o, _ in MAC['runners'])}
         data += [{'MetricName': 'MacRunners', 'Dimensions': [{'Name': 'State', 'Value': k}], 'Value': v, 'Unit': 'Count'}
