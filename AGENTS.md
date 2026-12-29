@@ -2863,8 +2863,8 @@ hold here as well. Beside them:
 - **The switches go in order, and the keys' is for good.** `costume_accounts_stage_keys_enabled` can't be turned off: the plan would fail.
 - **The keys are in the Dolphin account,** which dolphin-aws administers as `dolphin-terraform`. The modules' account rules let only the role
   that this repository applies with change the two roles and their federation provider, and let nobody delete or disable a key.
-- **`workers-stage/costume-accounts` holds `AWS_FEDERATION_SIGNING_KEYS` and `APP_TOKEN_KEY`, and nothing else.** The loader refuses any
-  other name, and a key that wasn't made for Costume.
+- **`workers-stage/costume-accounts` holds `AWS_FEDERATION_SIGNING_KEYS` and `APP_TOKEN_KEY`, may hold `GOOGLE_CLIENT_SECRET`, and nothing
+  else.** The loader refuses any other name, and a key that wasn't made for Costume. Google's secret is of Costume's own staging client.
 - **It mails nobody:** only Amazon's mailbox simulator, and that once its set's sending is turned on. A test inbox comes in a change of its own.
 - **Tests:** `scripts/test-costume-accounts-stage.py` and `scripts/test-costume-accounts-stage-key.mjs` in `lambda-tests.yml`, and
   `costume-stage` cases in the three modules' mocked plans.

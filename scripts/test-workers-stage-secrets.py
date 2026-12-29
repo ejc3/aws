@@ -314,6 +314,7 @@ class LoaderTests(unittest.TestCase):
             return json.dumps([{"kid": kid, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-0123456789"}}])
         ours, familys, seed = "costume-stage-2026-01-02", "family-stage-2026-01-02", ":" + "ab" * 32
         whole = {"AWS_FEDERATION_SIGNING_KEYS": signing(ours), "APP_TOKEN_KEY": ours + seed}
+        google = "GOCSPX-" + "ab" * 14
         for bad, why in (
             ({**whole, "SERVICE": "on"}, "nothing else"),
             ({**whole, "KEY_WRAP_KEY": ours + seed}, "nothing else"),
@@ -324,6 +325,9 @@ class LoaderTests(unittest.TestCase):
             ({**whole, "AWS_FEDERATION_SIGNING_KEYS": "not json"}, "does not hold the two keys of Costume"),
             ({**whole, "APP_TOKEN_KEY": familys + seed}, "does not hold the two keys of Costume"),
             ({**whole, "APP_TOKEN_KEY": ours + seed[:-1]}, "does not hold the two keys of Costume"),
+            ({**whole, "GOOGLE_CLIENT_SECRET": ""}, "empty value for GOOGLE_CLIENT_SECRET"),
+            ({**whole, "GOOGLE_CLIENT_SECRET": "abab.apps.googleusercontent.com"}, "not the secret of a Google web client"),
+            ({**whole, "GOOGLE_CLIENT_SECRET": google, "GOOGLE_AUDIENCES": "x"}, "nothing else"),
         ):
             r, out = self.run_loader("costume-accounts", stage_json=json.dumps(bad))
             self.assertNotEqual(r.returncode, 0, out)
@@ -331,12 +335,13 @@ class LoaderTests(unittest.TestCase):
             for shown in ("abab", "private-part"):
                 self.assertNotIn(shown, out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
-        r, out = self.run_loader("costume-accounts", stage_json=json.dumps(whole))
-        self.assertEqual(r.returncode, 0, out)
-        self.assertEqual(json.loads(self.stdin.read_text()), whole)
-        self.assertIn("secret bulk --name costume-accounts-stage", self.log.read_text())
-        for shown in ("abab", "private-part"):
-            self.assertNotIn(shown, out)
+        for good in (whole, {**whole, "GOOGLE_CLIENT_SECRET": google}):
+            r, out = self.run_loader("costume-accounts", stage_json=json.dumps(good))
+            self.assertEqual(r.returncode, 0, out)
+            self.assertEqual(json.loads(self.stdin.read_text()), good)
+            self.assertIn("secret bulk --name costume-accounts-stage", self.log.read_text())
+            for shown in ("abab", "private-part"):
+                self.assertNotIn(shown, out)
 
     def test_the_site_argument_is_validated(self):
         for bad in ("../x", "Imagine", "a b", "x;rm", ""):
