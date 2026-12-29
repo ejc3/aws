@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 #
-# Bring the on-demand GPU test boxes up and down (gpu-box.tf). There are FOUR independent
+# Bring the GPU test boxes up and down (gpu-box.tf): tries Spot first (one-time, terminate on
+# interruption) and falls back to On-Demand automatically on capacity or Spot quota errors (set
+# GPU_BOX_ON_DEMAND=1 on an owner slot to skip Spot). There are FOUR independent
 # slots, so four GPU jobs can run at once; N is 1-4 and defaults to 1. N may also be "metal": a whole
-# g4dn.metal (8 NVIDIA T4s, no hypervisor) for Firecracker microVMs with GPUs, $7.82/hr while it runs.
+# g4dn.metal (8 NVIDIA T4s, no hypervisor) for Firecracker microVMs with GPUs (~$4/hr Spot, $7.82/hr OD).
 #
 #   gbox up [N]        launch slot N: tries each small NVIDIA type in each us-west-2 AZ
 #   gbox down [N]      terminate slot N only (nothing on it persists)
@@ -37,6 +39,7 @@ SLOTS="1 2 3 4 metal native" # the keys of local.gpu_box_slots
 TYPES="${GPU_BOX_TYPES:-g4dn.xlarge g5.xlarge g6.xlarge g4dn.2xlarge}"
 METAL_TYPES="${GPU_BOX_METAL_TYPES:-g4dn.metal}" # local.gpu_box_metal_types
 SSH_WAIT_TRIES=60 # x10 s; a metal host boots slower (set_slot)
+SPOT_MARKET_OPTIONS='{"MarketType":"spot","SpotOptions":{"SpotInstanceType":"one-time","InstanceInterruptionBehavior":"terminate"}}'
 # The four default-VPC subnets, in the same order as local.gpu_box_subnets.
 SUBNETS="subnet-047683926b94c92c7 subnet-00844231e2667deec subnet-0346a0cc9fe6b928f subnet-095349c0fcef8c47f"
 
@@ -125,27 +128,33 @@ case "$CMD" in
     if [ -n "$(box_ids)" ]; then say "Already launching; run: $SELF status$SUF"; exit 0; fi
 
     if [ -n "$MEMBER" ]; then
-      # A member's box has one subnet and a fixed address, both in its template: only the type
-      # is chosen here, and a just-terminated box may hold the address for a minute.
+      # A member's box has one subnet and a fixed address, both in its template: try Spot
+      # first across every allowed type, then fall back to On-Demand if Spot has no capacity.
+      # A just-terminated box may still hold its fixed address for a minute.
       ID=""
-      for T in $TYPES; do
-        say "--> trying $T ..."
-        for _ in $(seq 1 "$IP_WAIT_TRIES"); do
-          OUT=$(aws ec2 run-instances --region "$REGION" \
-            --launch-template "LaunchTemplateName=$LT,Version=\$Latest" \
-            --instance-type "$T" --count 1 \
-            --query 'Instances[0].InstanceId' --output text 2>&1)
-          RC=$?
+      for MARKET in spot on-demand; do
+        MKT_ARGS=()
+        [ "$MARKET" = spot ] && MKT_ARGS=(--instance-market-options "$SPOT_MARKET_OPTIONS")
+        for T in $TYPES; do
+          say "--> trying $T ($MARKET) ..."
+          for _ in $(seq 1 "$IP_WAIT_TRIES"); do
+            OUT=$(aws ec2 run-instances --region "$REGION" \
+              --launch-template "LaunchTemplateName=$LT,Version=\$Latest" \
+              --instance-type "$T" --count 1 "${MKT_ARGS[@]}" \
+              --query 'Instances[0].InstanceId' --output text 2>&1)
+            RC=$?
+            case "$OUT" in
+              *InvalidIPAddress.InUse*) say "    the previous $NAME still holds its fixed address; waiting..."; sleep 10 ;;
+              *) break ;;
+            esac
+          done
+          if [ "$RC" -eq 0 ] && [ "${OUT#i-}" != "$OUT" ]; then ID="$OUT"; CHOSEN="$T ($MARKET)"; break 2; fi
           case "$OUT" in
-            *InvalidIPAddress.InUse*) say "    the previous $NAME still holds its fixed address; waiting..."; sleep 10 ;;
-            *) break ;;
+            *InsufficientInstanceCapacity*|*Unsupported*|*SpotMaxPriceTooLow*|*MaxSpotInstanceCountExceeded*)
+              say "    no $MARKET capacity for $T there -- trying the next" ;;
+            *) say "    launch failed:"; printf '%s\n' "$OUT" | sed 's/^/      /' >&2; exit 1 ;;
           esac
         done
-        if [ "$RC" -eq 0 ] && [ "${OUT#i-}" != "$OUT" ]; then ID="$OUT"; CHOSEN="$T"; break; fi
-        case "$OUT" in
-          *InsufficientInstanceCapacity*|*Unsupported*) say "    no capacity for $T there -- trying the next" ;;
-          *) say "    launch failed:"; printf '%s\n' "$OUT" | sed 's/^/      /' >&2; exit 1 ;;
-        esac
       done
       [ -n "$ID" ] || { say "FAILED: no capacity for any of: $TYPES"; exit 1; }
     else
@@ -167,34 +176,40 @@ case "$CMD" in
       say "FATAL: cannot list instance-type offerings:"; printf '%s\n' "$OFFERS" | sed 's/^/  /' >&2; exit 1
     fi
 
+    MARKETS="spot on-demand"
+    [ "${GPU_BOX_ON_DEMAND:-0}" = "1" ] && MARKETS="on-demand"
     ID=""
-    for T in $TYPES; do
-      for S in $SUBNETS; do
-        # skip AZs that do not offer the type at all, so a real error never hides among
-        # expected "Unsupported" noise
-        grep -qx "${T}[[:space:]]${AZ_OF[$S]:-none}" <<< "$OFFERS" || continue
-        say "--> trying $T in $S ..."
-        # Everything but type and subnet comes from the launch template, so a typo here
-        # cannot change the AMI, the security group, the tags or the lifetime.
-        OUT=$(aws ec2 run-instances --region "$REGION" \
-          --launch-template "LaunchTemplateName=$LT,Version=\$Latest" \
-          --instance-type "$T" --subnet-id "$S" --count 1 \
-          --query 'Instances[0].InstanceId' --output text 2>&1)
-        if [ $? -eq 0 ] && [ "${OUT#i-}" != "$OUT" ]; then
-          ID="$OUT"; CHOSEN="$T"; break 2
-        fi
-        case "$OUT" in
-          *InsufficientInstanceCapacity*|*Unsupported*)
-            say "    no capacity for $T there -- trying the next" ;;
-          *VcpuLimitExceeded*)
-            say "    FAILED: the account's G-instance vCPU quota in $REGION is too low (all slots share it)."
-            say "    An admin can check: aws service-quotas get-service-quota --service-code ec2 --quota-code L-DB2E81BA --region $REGION"
-            exit 1 ;;
-          *)
-            # A policy or template problem looks nothing like a busy afternoon; stop and
-            # show it rather than walking every pool.
-            say "    launch failed:"; printf '%s\n' "$OUT" | sed 's/^/      /' >&2; exit 1 ;;
-        esac
+    for MARKET in $MARKETS; do
+      MKT_ARGS=()
+      [ "$MARKET" = spot ] && MKT_ARGS=(--instance-market-options "$SPOT_MARKET_OPTIONS")
+      for T in $TYPES; do
+        for S in $SUBNETS; do
+          # skip AZs that do not offer the type at all, so a real error never hides among
+          # expected "Unsupported" noise
+          grep -qx "${T}[[:space:]]${AZ_OF[$S]:-none}" <<< "$OFFERS" || continue
+          say "--> trying $T in $S ($MARKET) ..."
+          # Everything but type, subnet and market comes from the launch template, so a typo here
+          # cannot change the AMI, the security group, the tags or the lifetime.
+          OUT=$(aws ec2 run-instances --region "$REGION" \
+            --launch-template "LaunchTemplateName=$LT,Version=\$Latest" \
+            --instance-type "$T" --subnet-id "$S" --count 1 "${MKT_ARGS[@]}" \
+            --query 'Instances[0].InstanceId' --output text 2>&1)
+          if [ $? -eq 0 ] && [ "${OUT#i-}" != "$OUT" ]; then
+            ID="$OUT"; CHOSEN="$T ($MARKET)"; break 3
+          fi
+          case "$OUT" in
+            *InsufficientInstanceCapacity*|*Unsupported*|*SpotMaxPriceTooLow*|*MaxSpotInstanceCountExceeded*)
+              say "    no $MARKET capacity for $T there -- trying the next" ;;
+            *VcpuLimitExceeded*)
+              say "    FAILED: the account's G-instance vCPU quota in $REGION is too low (all slots share it)."
+              say "    An admin can check: aws service-quotas get-service-quota --service-code ec2 --quota-code L-DB2E81BA --region $REGION"
+              exit 1 ;;
+            *)
+              # A policy or template problem looks nothing like a busy afternoon; stop and
+              # show it rather than walking every pool.
+              say "    launch failed:"; printf '%s\n' "$OUT" | sed 's/^/      /' >&2; exit 1 ;;
+          esac
+        done
       done
     done
     [ -n "$ID" ] || { say "FAILED: no capacity for any of: $TYPES"; exit 1; }

@@ -510,7 +510,7 @@ op = args[1] if len(args) > 1 else ''
 if op == 'describe-instances':
     name = next(a.split('Values=', 1)[1] for a in args if a.startswith('Name=tag:Name,'))
     ids, query = boxes(name), opt('--query')
-    if 'PublicIpAddress' in query:
+    if 'PublicIpAddress' in query or 'PrivateIpAddress' in query:
         print('198.51.100.%d' % (int(name.rsplit('-', 1)[1]) if name[-1].isdigit() else 1) if ids else 'None')
     elif 'InstanceType' in query:
         print('g4dn.xlarge' if ids else 'None')
@@ -527,9 +527,14 @@ elif op == 'run-instances':
     if name == 'gpu-box-native' and os.environ.get('FAKE_NATIVE_NO_CAPACITY') == '1':
         print('InsufficientInstanceCapacity')
         sys.exit(255)
+    if '--instance-market-options' in args and os.environ.get('FAKE_SPOT_NO_CAPACITY') == '1':
+        print(os.environ.get('FAKE_SPOT_ERROR', 'InsufficientInstanceCapacity'))
+        sys.exit(255)
     with open(os.path.join(state, name), 'a') as f:
         f.write('i-new-%s\n' % name)
     print('i-new-%s' % name)
+elif op == 'get-secret-value':
+    print('fake-member-key')
 elif op == 'terminate-instances':
     gone = args[args.index('--instance-ids') + 1:]
     gone = [g for g in gone if g.startswith('i-')]
@@ -633,9 +638,63 @@ class GboxScript(unittest.TestCase):
         result, calls = self.gbox('up', 'native')
         self.assertEqual(result.returncode, 1)
         runs = [call for call in calls if call.startswith('ec2 run-instances')]
-        self.assertEqual(len(runs), 4)
+        self.assertEqual(len(runs), 8)
+        self.assertEqual(sum('--instance-market-options' in call for call in runs), 4)
         self.assertTrue(all('--instance-type g4dn.xlarge ' in call for call in runs))
         self.assertTrue(all('LaunchTemplateName=gpu-box-native,Version=$Latest' in call for call in runs))
+
+    def test_up_tries_spot_first_for_owner_and_member(self):
+        r, calls = self.gbox('up')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        runs = [c for c in calls if c.startswith('ec2 run-instances')]
+        self.assertEqual(len(runs), 1)
+        self.assertIn('--instance-market-options', runs[0])
+        self.assertIn('"MarketType":"spot"', runs[0])
+        self.assertIn('(spot)', r.stderr)
+
+        self.env['MEMBER_BOX_USER'] = 'connor'
+        r, calls = self.gbox('up')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        runs = [c for c in calls if c.startswith('ec2 run-instances')]
+        self.assertEqual(len(runs), 1)
+        self.assertIn('LaunchTemplateName=gbox-connor,Version=$Latest', runs[0])
+        self.assertIn('--instance-market-options', runs[0])
+        self.assertIn('"MarketType":"spot"', runs[0])
+
+    def test_up_falls_back_to_on_demand_when_spot_is_unavailable(self):
+        self.env['FAKE_SPOT_NO_CAPACITY'] = '1'
+        self.env['FAKE_SPOT_ERROR'] = 'MaxSpotInstanceCountExceeded'
+        r, calls = self.gbox('up', '2')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        runs = [c for c in calls if c.startswith('ec2 run-instances')]
+        self.assertEqual(len(runs), 5)  # 4 spot subnets, then 1st on-demand subnet
+        self.assertTrue(all('--instance-market-options' in c for c in runs[:4]))
+        self.assertNotIn('--instance-market-options', runs[4])
+        self.assertIn('(on-demand)', r.stderr)
+
+        self.env['MEMBER_BOX_USER'] = 'colton'
+        self.env['GPU_BOX_TYPES'] = 'g4dn.xlarge g5.xlarge'
+        r, calls = self.gbox('up')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        runs = [c for c in calls if c.startswith('ec2 run-instances')]
+        self.assertEqual(len(runs), 3)  # 2 spot types, then 1st on-demand type
+        self.assertTrue(all('--instance-market-options' in c for c in runs[:2]))
+        self.assertNotIn('--instance-market-options', runs[2])
+
+    def test_owner_can_skip_spot_with_env_while_member_always_tries_spot_first(self):
+        self.env['GPU_BOX_ON_DEMAND'] = '1'
+        r, calls = self.gbox('up')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        runs = [c for c in calls if c.startswith('ec2 run-instances')]
+        self.assertEqual(len(runs), 1)
+        self.assertNotIn('--instance-market-options', runs[0])
+
+        self.env['MEMBER_BOX_USER'] = 'connor'
+        r, calls = self.gbox('up')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        runs = [c for c in calls if c.startswith('ec2 run-instances')]
+        self.assertEqual(len(runs), 1)
+        self.assertIn('--instance-market-options', runs[0])
 
     def test_status_ip_and_status_all(self):
         self.running(gpu_box_2='i-222')
