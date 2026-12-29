@@ -5,11 +5,13 @@
 # person's photo travels in the request; nothing is stored. A Worker cannot assume an AWS role, hence a key, as
 # colton-games and dolphin-maps do for moderation.
 #
-# Two grants:
+# Three grants:
 #   invoke-claude-haiku-5-5   the shared Haiku 5.5 statements of bedrock-haiku.tf (InvokeModel and its stream on the US
 #                             inference profile and the foundation model, and the first-use Marketplace subscribe for that
-#                             one product), so this user can reach no other model. In this account, where Haiku 5.5 is
-#                             already subscribed and the box roles call it.
+#                             one product). In this account, where Haiku 5.5 is already subscribed and the box roles call it.
+#   invoke-claude-sonnet-5-6  the staging-only Sonnet 5.6 statements of bedrock-haiku.tf, for measuring Claude Sonnet 5.6
+#                             against Haiku 5.5 on staging (#1773). LIGHTS_BEDROCK_MODEL stays on Haiku 5.5 for now;
+#                             production is left on Haiku 5.5 only.
 #   invoke-receipts-parser    lambda:InvokeFunctionUrl and lambda:InvokeFunction on lights-receipts-stage only, through its
 #                             AWS_IAM function URL only: receipts by email (lights-receipts.tf, which holds that policy).
 #
@@ -45,6 +47,12 @@ resource "aws_iam_user_policy" "lights_vision_worker" {
   name   = "invoke-claude-haiku-5-5"
   user   = aws_iam_user.lights_vision_worker.name
   policy = jsonencode({ Version = "2012-10-17", Statement = local.bedrock_haiku_statements })
+}
+
+resource "aws_iam_user_policy" "lights_vision_worker_sonnet" {
+  name   = "invoke-claude-sonnet-5-6"
+  user   = aws_iam_user.lights_vision_worker.name
+  policy = jsonencode({ Version = "2012-10-17", Statement = local.bedrock_sonnet_statements })
 }
 
 resource "aws_iam_access_key" "lights_vision_worker" {
