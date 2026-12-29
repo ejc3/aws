@@ -661,9 +661,10 @@ class QuotaTests(unittest.TestCase):
         # Owner, 2026-11-26: "hold" after AWS closed both 768 requests without a grant. Held, the quota follows the grant.
         self.assertRegex(TF, r"(?m)^\s*fcvm_fleet_on_demand_g_request = false$")
 
-    def test_g_spot_is_480_in_us_east_1_and_never_lowered(self):
-        # #913: prod's two hosts (192) and a replacement (96), staging's host (96), an image-factory host (96).
-        self.assertIn("fcvm_fleet_spot_g_vcpus = 480", TF)
+    def test_g_spot_is_960_in_us_east_1_and_never_lowered(self):
+        # prod's two hosts (192) and replacements (192+), staging's host and replacement (192), persistent tile spot
+        # requests (64-96) and headroom against MaxSpotInstanceCountExceeded on-demand fallbacks.
+        self.assertIn("fcvm_fleet_spot_g_vcpus = 960", TF)
         for suffix, alias in (("east1", "fcvm_fleet_east1"),):
             q = block(f'resource "aws_servicequotas_service_quota" "fcvm_fleet_spot_g_{suffix}"')
             self.assertIn(f"provider     = aws.{alias}", q)
