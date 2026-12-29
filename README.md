@@ -790,6 +790,15 @@ empty secret container `workers-stage/costume-accounts` waits for a switch. Each
    turn it on, in a session as the Dolphin account's administering role:
    `aws sesv2 put-configuration-set-sending-options --region us-west-1 --configuration-set-name costume-stage-accounts --sending-enabled`
    (`--no-sending-enabled` stops it again). It can mail Amazon's mailbox simulator and nobody else.
+6. Only once dolphin-labs' deploy check lets the Worker hold `GOOGLE_CLIENT_SECRET` (its `env.costume` entry in `services/identity/scripts/deploy-check.mjs`;
+   before that, a loaded secret stops every deploy of it): Costume's staging web client is in Google's console ("Costume accounts, staging (web)", in
+   testing, so its listed test users alone get in). Google shows a client's secret once, when it is made. Add a new secret to the client, copy
+   it, and give it to the container without showing it. Then load it, and disable the client's older secret in the console:
+
+   ```bash
+   read -rs S && printf %s "$S" | node scripts/costume-accounts-stage-key.mjs google; unset S
+   scripts/workers-stage-secrets.sh costume-accounts
+   ```
 
 ### Family's note key (staging)
 

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import test from "node:test";
-import { CONTAINER, make, newValue } from "./costume-accounts-stage-key.mjs";
+import { CONTAINER, google, make, newValue } from "./costume-accounts-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const failed = (stderr) => ({ status: 254, stdout: "", stderr });
@@ -46,4 +46,29 @@ test("a container with a value is left alone, and a failure stores nothing or sa
   }
   await assert.rejects(make(() => failed("AccessDeniedException")), /could not read .*AccessDenied/);
   await assert.rejects(make((args) => (args[0] === "describe-secret" ? ok("0") : failed("example refusal"))), /could not store the keys: example refusal/);
+});
+
+test("Google's secret goes in on stdin beside the two keys, in place of the one before, and is never shown", async () => {
+  const secret = `GOCSPX-${"x".repeat(28)}`;
+  const keys = JSON.parse(await newValue());
+  for (const before of [keys, { ...keys, GOOGLE_CLIENT_SECRET: `GOCSPX-${"o".repeat(28)}` }]) {
+    const calls = [];
+    const said = google(`${secret}\n`, (args, input) => (calls.push([args, input]), ok(args[0] === "get-secret-value" ? JSON.stringify(before) : "")));
+    assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value"]);
+    for (const [args] of calls) assert.ok(args.includes(CONTAINER));
+    assert.deepEqual(JSON.parse(calls[1][1]), { ...keys, GOOGLE_CLIENT_SECRET: secret });
+    assert.equal(JSON.stringify([calls[0], calls[1][0], said]).includes(secret), false);
+  }
+});
+
+test("what is no such secret, or has no keys to stand beside, stores nothing", () => {
+  const good = `GOCSPX-${"x".repeat(28)}`;
+  for (const bad of ["", "1-x.apps.googleusercontent.com", `${good} ${good}`]) assert.throws(() => google(bad, () => assert.fail("nothing is asked")), /not the secret of a Google web client/);
+  for (const held of [failed("AccessDeniedException"), ok("{}"), ok("private-part")]) {
+    const calls = [];
+    assert.throws(() => google(good, (args) => (calls.push(args[0]), held)), (e) => /could not read|make them first/.test(e.message) && !e.message.includes("private-part"));
+    assert.deepEqual(calls, ["get-secret-value"]);
+  }
+  const both = JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: "[]", APP_TOKEN_KEY: "k" });
+  assert.throws(() => google(good, (args) => (args[0] === "get-secret-value" ? ok(both) : failed("example refusal"))), /could not store the secret: example refusal/);
 });
