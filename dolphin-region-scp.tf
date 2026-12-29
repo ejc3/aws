@@ -72,6 +72,9 @@ locals {
   # judge of dolphin-aws's openings job (openings.tf there, off by variable; dolphin-labs #12455), whose writer and
   # checker use the Sonnet 5.6 profile above.
   dolphin_opus_56_profile_arn = "arn:aws:bedrock:us-west-2:${aws_organizations_account.dolphin.id}:inference-profile/us.anthropic.claude-opus-5-6"
+  # The US GPT-6.3 Astra profile, routed to us-east-1, us-east-2 and us-west-2 as well (its Bedrock model card,
+  # 2026-12-29): dolphin-aws's openings job may call it (openings.tf there, dolphin-labs #12455).
+  dolphin_astra_63_profile_arn = "arn:aws:bedrock:us-west-2:${aws_organizations_account.dolphin.id}:inference-profile/us.openai.gpt-6.3-astra"
   dolphin_region_scp = {
     Version = "2012-10-17"
     Statement = [
@@ -82,15 +85,15 @@ locals {
         Resource  = "*"
         Condition = {
           StringNotEquals = { "aws:RequestedRegion" = local.dolphin_security_regions }
-          # Four routed exceptions: the US cross-region inference profiles for Claude Haiku 5.5, Sonnet 5.5, Sonnet 5.6
-          # and Opus 5.6, called in us-west-2. Each routes
+          # Five routed exceptions: the US cross-region inference profiles for Claude Haiku 5.5, Sonnet 5.5, Sonnet 5.6,
+          # Opus 5.6 and GPT-6.3 Astra, called in us-west-2. Each routes
           # each request to us-east-1, us-east-2 or us-west-2, and Bedrock checks the routed request in its destination,
           # so us-east-2 alone denied every call (measured 2026-10-20: 6 of 6 refused on the us-east-2 foundation model).
           # The key is set only on requests that came through one of those exact profiles, so nothing else outside the
           # three regions gains anything: a direct call in us-east-2, any other model or profile, and every other service
           # are still denied. dolphin-aws's news functions, its x-handles role and its openings job are the callers. A negated condition
           # with several values matches when the key equals none of them.
-          ArnNotEquals = { "bedrock:InferenceProfileArn" = [local.dolphin_haiku_profile_arn, local.dolphin_sonnet_profile_arn, local.dolphin_sonnet_56_profile_arn, local.dolphin_opus_56_profile_arn] }
+          ArnNotEquals = { "bedrock:InferenceProfileArn" = [local.dolphin_haiku_profile_arn, local.dolphin_sonnet_profile_arn, local.dolphin_sonnet_56_profile_arn, local.dolphin_opus_56_profile_arn, local.dolphin_astra_63_profile_arn] }
         }
       },
       {
