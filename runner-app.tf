@@ -918,6 +918,8 @@ locals {
       aws_cloudwatch_metric_alarm.app_runner_waiting_with_room,
     aws_cloudwatch_metric_alarm.app_runner_decision_lock, aws_cloudwatch_metric_alarm.runner_webhook_front_throttles] : a[0].arn],
     [for a in aws_cloudwatch_metric_alarm.mac_runner_down : a.arn],
+    [for a in aws_cloudwatch_metric_alarm.mac_runner_flapping : a.arn],
+    [for a in aws_cloudwatch_metric_alarm.mac_runner_busy_drop : a.arn],
     [for a in [aws_cloudwatch_metric_alarm.app_runner_queued_too_long, aws_cloudwatch_metric_alarm.app_runner_queue_unread,
     aws_cloudwatch_metric_alarm.app_runner_poller_unlaunched] : a["dolphin"].arn if contains(keys(a), "dolphin")],
   ) : []
@@ -1286,6 +1288,48 @@ resource "aws_cloudwatch_metric_alarm" "mac_runner_down" {
   statistic           = "Maximum"
   period              = 300
   treat_missing_data  = "breaching"
+}
+
+# Hardware-fault / flapping detection for Mac runners (#1768): mac_runner_down only fires after 30 continuous
+# minutes offline, so a power-cycling Mac that reboots in under a minute (as macrun-unit-17 did 8 times across
+# 4 days on AppleSPMIPMU vddmain_uvlo under-voltage faults) never trips it. app_runner.py records each
+# online -> offline transition as MacRunnerOfflineDrop (and MacRunnerBusyDrop when the runner was busy running
+# a job). GitHub Actions runner self-updates wait until idle, so 2+ mid-job drops or 3+ offline drops in 24h
+# strongly indicate broken hardware/power rather than routine maintenance.
+resource "aws_cloudwatch_metric_alarm" "mac_runner_flapping" {
+  for_each            = var.enable_github_runner ? toset(local.mac_runners) : toset([])
+  alarm_name          = "github-mac-runner-flapping-${each.key}"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 96
+  datapoints_to_alarm = 3
+  threshold           = 1
+  alarm_description   = "Mac runner ${each.key} dropped from online to offline in at least 3 distinct 15-minute windows over the last 24 hours (GitHubAppRunner MacRunnerOfflineDrop, #1768). Suspect abrupt reboots or hardware/power failure: run scripts/macrun-setup.sh ${each.key} <ssh-dest> --hw-check (check last reboot, AppleSPMIPMU vddmain_uvlo/por_warn, and kernel panics) and drain pool labels if faulting."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "MacRunnerOfflineDrop"
+  dimensions          = { Runner = each.key }
+  statistic           = "Sum"
+  period              = 900
+  treat_missing_data  = "notBreaching"
+}
+
+resource "aws_cloudwatch_metric_alarm" "mac_runner_busy_drop" {
+  for_each            = var.enable_github_runner ? toset(local.mac_runners) : toset([])
+  alarm_name          = "github-mac-runner-busy-drop-${each.key}"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 96
+  datapoints_to_alarm = 2
+  threshold           = 1
+  alarm_description   = "Mac runner ${each.key} dropped offline mid-job (online+busy -> offline) in at least 2 distinct 15-minute windows over the last 24 hours (GitHubAppRunner MacRunnerBusyDrop, #1768). Runner self-updates wait for jobs to finish, so repeated mid-job drops indicate power-cycling or hardware faults under load: inspect with --hw-check and drain pool labels."
+  alarm_actions       = local.runner_stall_actions
+  ok_actions          = local.runner_stall_actions
+  namespace           = "GitHubAppRunner"
+  metric_name         = "MacRunnerBusyDrop"
+  dimensions          = { Runner = each.key }
+  statistic           = "Sum"
+  period              = 900
+  treat_missing_data  = "notBreaching"
 }
 
 resource "aws_cloudwatch_metric_alarm" "app_runner_queued_too_long" {

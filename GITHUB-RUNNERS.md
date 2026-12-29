@@ -1418,6 +1418,14 @@ them in `GitHubAppRunner` (us-west-1):
   as for `OldestQueuedSeconds`.
 - `MacRunnerOnline` and `MacRunnerBusy` {`Runner`}: 1 or 0 for each Mac runner, from the organization's runner list,
   read once a round with the pool's own token. `MacRunners` {`State`: `online`, `busy`, `offline`} counts them.
+- `MacRunnerOfflineDrop` and `MacRunnerBusyDrop` {`Runner`}: emitted (`1`) on each `online -> offline` transition
+  against the previous round's state in `github-app-runner-budget` (`mac/runners`; #1768), with `MacRunnerBusyDrop`
+  set only when the runner was busy running a job. `github-mac-runner-flapping-<runner>` alarms at 3+ distinct 15-minute
+  windows with an offline drop in 24h and `github-mac-runner-busy-drop-<runner>` alarms at 2+ distinct 15-minute
+  windows with a mid-job drop in 24h
+  (routing to `cost-alerts` and `dolphin-alerts`). Use `scripts/macrun-setup.sh <unit> <ssh-dest> --hw-check` (also run
+  during `--verify` / `--promote`) to inspect abrupt reboots, `AppleSPMIPMU` under-voltage faults, kernel panics, and
+  thermal throttling on MacRun hosts.
 
 The dev boxes may read metrics (`applied-status.tf`, `ReadMetrics`), so "all busy" and "one offline" can be told apart:
 

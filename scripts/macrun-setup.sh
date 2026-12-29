@@ -6,7 +6,8 @@
 #   scripts/macrun-setup.sh <unit> <ssh-dest>                          provision + install fseventsd-guard + verify (does not register)
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --provision              install required brew packages, Rust and iOS runtime
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --install-fseventsd-guard install root LaunchDaemon that restarts fseventsd if it leaks >= 512 MiB (#1725)
-#   scripts/macrun-setup.sh <unit> <ssh-dest> --verify                 check toolchain, runner PATH, iOS 26.5 sim boot, audio, disk, no signing keys, fseventsd-guard
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --hw-check               read-only hardware health check (abrupt reboots, PMU vddmain_uvlo, panics, thermals; #1768)
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --verify                 check toolchain, runner PATH, iOS 26.5 sim boot, audio, disk, no signing keys, fseventsd-guard, hw-check
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --register               verify, then register with ONLY <unit> label (staged; takes no pool jobs yet)
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --promote                verify, then add pool labels (ios-pool, ios-simulator, ios-fast, ios-audio, bare-metal)
 #
@@ -39,9 +40,10 @@ POOL_LABELS=(ios-pool ios-simulator ios-fast ios-audio bare-metal)
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 GUARD_SCRIPT="${SCRIPT_DIR}/macrun-fseventsd-guard.sh"
+HW_CHECK_SCRIPT="${SCRIPT_DIR}/macrun-hw-check.sh"
 
 usage() {
-  echo "usage: macrun-setup.sh macrun-unit-NN USER@HOST [--provision|--install-fseventsd-guard|--verify|--register|--promote]" >&2
+  echo "usage: macrun-setup.sh macrun-unit-NN USER@HOST [--provision|--install-fseventsd-guard|--hw-check|--verify|--register|--promote]" >&2
   exit 2
 }
 
@@ -53,7 +55,7 @@ MODE=${3:---default}
 [[ $DEST =~ ^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.:_-]*$ ]] || { echo "invalid ssh dest: $DEST" >&2; exit 2; }
 
 case "$MODE" in
-  --default|--provision|--install-fseventsd-guard|--verify|--register|--promote) ;;
+  --default|--provision|--install-fseventsd-guard|--hw-check|--verify|--register|--promote) ;;
   *) usage ;;
 esac
 
@@ -190,7 +192,15 @@ INSTALLER
   echo "[macrun-setup] installed com.dolphinlabs.fseventsd-guard on ${UNIT}"
 }
 
+remote_hw_check() {
+  [ -f "$HW_CHECK_SCRIPT" ] || { echo "missing $HW_CHECK_SCRIPT" >&2; exit 1; }
+  ssh "${SSH_OPTS[@]}" "$DEST" bash -seuo pipefail < "$HW_CHECK_SCRIPT"
+}
+
 remote_verify() {
+  [ -f "$HW_CHECK_SCRIPT" ] || { echo "missing $HW_CHECK_SCRIPT" >&2; exit 1; }
+  local hw_b64
+  hw_b64=$(base64 < "$HW_CHECK_SCRIPT" | tr -d '\r\n')
   ssh "${SSH_OPTS[@]}" "$DEST" bash -seuo pipefail <<REMOTE
 [ -f "\$HOME/actions-runner/.path" ] || { echo "FAIL: missing ~/actions-runner/.path" >&2; exit 1; }
 [ -f "\$HOME/actions-runner/.env" ] || { echo "FAIL: missing ~/actions-runner/.env" >&2; exit 1; }
@@ -265,9 +275,12 @@ echo "[verify] 6. fseventsd memory guard installed and loaded (#1725)"
 [ -f /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist ] || fail "missing /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist (run --install-fseventsd-guard)"
 /usr/bin/plutil -lint /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist >/dev/null || fail "invalid com.dolphinlabs.fseventsd-guard.plist"
 /bin/launchctl print system/com.dolphinlabs.fseventsd-guard >/dev/null 2>&1 || fail "com.dolphinlabs.fseventsd-guard is not loaded (run --install-fseventsd-guard)"
-
-echo "VERIFY_OK: ${UNIT} ready (iOS ${REQUIRED_IOS_VERSION} sim booted, CoreAudio ok, \${free_gib} GiB free, 0 signing keys, fseventsd-guard installed)"
 CHECK
+
+echo "[verify] 7. Hardware health check (abrupt reboots, PMU faults, panics, thermals; #1768)"
+printf '%s' '${hw_b64}' | /usr/bin/base64 -D | env -i HOME="\$HOME" PATH="\$RUNNER_PATH" LANG=C.UTF-8 bash -seuo pipefail || { echo "FAIL: hardware health check failed" >&2; exit 1; }
+
+echo "VERIFY_OK: ${UNIT} ready (iOS ${REQUIRED_IOS_VERSION} sim booted, CoreAudio ok, 0 signing keys, fseventsd-guard installed, hw-check ok)"
 REMOTE
 }
 
@@ -329,6 +342,9 @@ case "$MODE" in
     ;;
   --install-fseventsd-guard)
     remote_install_fseventsd_guard
+    ;;
+  --hw-check)
+    remote_hw_check
     ;;
   --verify)
     remote_verify
