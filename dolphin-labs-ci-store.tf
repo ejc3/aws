@@ -11,13 +11,14 @@
 #
 # WHO WRITES. What lies here is code that other jobs run. So each prefix has one writer: one workflow file on main of
 # dolphin-labs-hq/dolphin-labs, by GitHub OIDC, with no key anywhere. The bucket's policy refuses every other principal's
-# writes but administration's, whatever its own policies say, and refuses each writer the other's prefix.
+# writes, and changes to the bucket, but administration's, whatever its own policies say. It refuses each writer the
+# other's prefix.
 # WHO READS. Pull requests' runs, merge queue batches among them. Whoever can edit a workflow in a pull request can take
 # the reader role for that run, and so read everything here, and write nothing. Nothing secret may be put here.
 #
-# TWO RULES FOR THE WRITING WORKFLOWS, which nothing here can hold them to: never a pull_request_target trigger or any
-# other way to check out a branch that is not main (such a run carries main's identity), and nothing in the job but the
-# build, since any step of it could take the role.
+# THREE RULES FOR THE WRITING WORKFLOWS, which nothing here can hold them to: never a pull_request_target trigger or any
+# other way to check out a branch that is not main (such a run carries main's identity); no artifact or cache that a pull
+# request could have written; and nothing in the job but the build, since any step of it could take the role.
 #
 # COST, a month, us-east-2 (S3 Standard $0.023 a GB, $0.005 per 1,000 writes and lists, $0.0004 per 1,000 reads; reads
 # from the same region pay no transfer). S3 removes an object at the midnight UTC after its days, so 3 days are at most 4.
@@ -26,8 +27,10 @@
 #   Reading snapshots: 500 jobs a day, 900 ranges each: $5.50. Request metrics $4.80, alarms $0.60.
 #   Five snapshots a day come to about $23, 14 to $35, 24 to $50. The two alarms ring at $23 of storage and at $0.50 of
 #   requests a day ($15 a month), so with both at their line the whole is under $45.
-#   Not in it: a read from outside us-east-2. One 13.8 GB snapshot costs $0.28 to our runners in us-west-1 and about
-#   $1.24 to a machine outside AWS. Such a job does without.
+#   NOT IN IT: transfer out of us-east-2, which neither alarm sees and S3's metrics cannot tell from free reads. One
+#   13.8 GB snapshot costs $0.28 to our runners in us-west-1 (where launches go when Ohio refuses) and about $1.24 to a
+#   machine outside AWS: 500 such reads a day are $140 or $620 a day. So a job reads vm/ only on a machine in us-east-2.
+#   The jobs hold that, not this file.
 
 locals {
   dolphin_labs_ci_store_repo = "dolphin-labs-hq/dolphin-labs"
@@ -118,16 +121,24 @@ resource "aws_s3_bucket_policy" "dolphin_labs_ci_store" {
           Sid       = "OnlyTheWritersAndAdministrationWrite"
           Effect    = "Deny"
           Principal = "*"
-          Action    = ["s3:PutObject*", "s3:DeleteObject*"]
+          Action    = ["s3:PutObject*", "s3:DeleteObject*", "s3:Replicate*"]
           Resource  = "${aws_s3_bucket.dolphin_labs_ci_store.arn}/*"
           Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [for role in aws_iam_role.dolphin_labs_ci_store_write : role.arn]) } }
+        },
+        {
+          Sid       = "OnlyAdministrationChangesTheBucket"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = ["s3:PutBucket*", "s3:DeleteBucket*", "s3:PutLifecycleConfiguration", "s3:PutReplicationConfiguration", "s3:PutEncryptionConfiguration"]
+          Resource  = aws_s3_bucket.dolphin_labs_ci_store.arn
+          Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
         },
       ],
       [for prefix, role in aws_iam_role.dolphin_labs_ci_store_write : {
         Sid       = "OnlyItsWriterAndAdministrationWrite${title(prefix)}"
         Effect    = "Deny"
         Principal = "*"
-        Action    = ["s3:PutObject*", "s3:DeleteObject*"]
+        Action    = ["s3:PutObject*", "s3:DeleteObject*", "s3:Replicate*"]
         Resource  = "${aws_s3_bucket.dolphin_labs_ci_store.arn}/${prefix}/*"
         Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [role.arn]) } }
       }],

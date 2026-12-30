@@ -118,12 +118,18 @@ class WhoWritesTests(unittest.TestCase):
 
     def test_the_bucket_refuses_every_other_write_whatever_the_role_may(self):
         for key in ("vm/a", "build/a", "a"):
-            for action in ("s3:PutObject", "s3:PutObjectAcl", "s3:PutObjectTagging", "s3:DeleteObject"):
+            for action in ("s3:PutObject", "s3:PutObjectAcl", "s3:PutObjectTagging", "s3:DeleteObject", "s3:ReplicateObject", "s3:ReplicateDelete"):
                 self.assertFalse(allowed(OTHER, EVERYTHING, action, key))
                 self.assertFalse(allowed(READER, EVERYTHING, action, key))
                 self.assertTrue(allowed(ADMIN, EVERYTHING, action, key))
         self.assertFalse(allowed(WRITERS["vm"], EVERYTHING, "s3:PutObject", "build/a"))
         self.assertFalse(allowed(WRITERS["build"], EVERYTHING, "s3:PutObject", "vm/a"))
+
+    def test_only_administration_changes_the_bucket(self):
+        for action in ("s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:DeleteBucket", "s3:PutLifecycleConfiguration", "s3:PutBucketPublicAccessBlock"):
+            for who in (OTHER, READER, *WRITERS.values()):
+                self.assertFalse(allowed(who, EVERYTHING, action), action)
+            self.assertTrue(allowed(ADMIN, EVERYTHING, action), action)
 
     def test_a_request_without_tls_is_refused_to_all(self):
         self.assertFalse(allowed(ADMIN, EVERYTHING, "s3:GetObject", "vm/a", tls="false"))
