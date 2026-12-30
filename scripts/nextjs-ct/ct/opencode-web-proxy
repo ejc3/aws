@@ -29,13 +29,20 @@ def prepare_assets(runtime):
 
 
 def configuration(spec, password, gateway, runtime):
-    gateway = str(ipaddress.IPv4Address(gateway))
     hostname = spec["hostname"]
     if not hostname or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789.-" for c in hostname):
         raise ValueError("invalid OpenCode hostname")
     port, upstream = int(spec["proxy_port"]), int(spec["port"])
     if not (1024 <= port <= 65535 and 1024 <= upstream <= 65535 and port != upstream and password):
         raise ValueError("invalid OpenCode proxy configuration")
+    loopback_only = bool(spec.get("loopback_only"))
+    if loopback_only:
+        listen_directive = f"listen 127.0.0.1:{port};"
+        allow_lines = "        allow 127.0.0.1;\n        deny all;"
+    else:
+        gateway = str(ipaddress.IPv4Address(gateway))
+        listen_directive = f"listen {port};"
+        allow_lines = f"        allow 127.0.0.1;\n        allow {gateway};\n        deny all;"
     auth = base64.b64encode(("opencode:" + password).encode()).decode()
     return f'''pid {runtime}/nginx.pid;
 error_log stderr warn;
@@ -47,11 +54,9 @@ http {{
     client_body_temp_path {runtime}/body;
     proxy_temp_path {runtime}/proxy;
     server {{
-        listen {port};
+        {listen_directive}
         server_name {hostname};
-        allow 127.0.0.1;
-        allow {gateway};
-        deny all;
+{allow_lines}
         if ($host != "{hostname}") {{ return 421; }}
         if ($origin_allowed = 0) {{ return 403; }}
         client_max_body_size 32m;
@@ -106,15 +111,21 @@ def main():
     if sys.argv[1:] not in ([], ["--reload"]):
         raise SystemExit("usage: opencode-web-proxy [--reload]")
     os.umask(0o077)
-    # Identity files under /opt/nextjs-ct-user are root-only. Use the same UID-derived address as the host router.
     uid = os.getuid()
-    if not 1001 <= uid <= 1254:
-        raise ValueError("OpenCode proxy must run as a container account")
+    config_path = Path(os.environ.get("OPENCODE_WEB_CONFIG") or "/opt/nextjs-ct/config.json")
+    config = json.loads(config_path.read_text())
     user = pwd.getpwuid(uid).pw_name
-    config = json.loads(Path("/opt/nextjs-ct/config.json").read_text())
     spec = spec_for_user(config, user)
+    if spec.get("loopback_only"):
+        if uid < 1000:
+            raise ValueError("OpenCode proxy must run as an unprivileged user account")
+        gateway = None
+    else:
+        # Identity files under /opt/nextjs-ct-user are root-only. Use the same UID-derived address as the host router.
+        if not 1001 <= uid <= 1254:
+            raise ValueError("OpenCode proxy must run as a container account")
+        gateway = f"10.88.{uid - 1000}.1"
     password = json.loads((Path.home() / ".config/opencode/service.json").read_text())["password"]
-    gateway = f"10.88.{uid - 1000}.1"
     runtime = Path(os.environ["RUNTIME_DIRECTORY"])
     path = runtime / "nginx.conf"
     content = configuration(spec, password, gateway, runtime)

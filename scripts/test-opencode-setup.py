@@ -133,6 +133,14 @@ class OpencodeProxyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.proxy.configuration(self.spec, "", "10.88.3.1", Path("/run/private"))
 
+    def test_loopback_only_proxy_binds_and_allows_loopback_only(self):
+        spec = {**self.spec, "hostname": "opencode-fcvm.example.com", "loopback_only": True}
+        conf = self.proxy.configuration(spec, "example-password", None, Path("/run/private-proxy"))
+        self.assertIn("listen 127.0.0.1:49375;", conf)
+        self.assertIn("allow 127.0.0.1;\n        deny all;", conf)
+        self.assertNotIn("10.88.", conf)
+        self.assertIn('map $http_origin $origin_allowed { default 0; \'\' 1; "https://opencode-fcvm.example.com" 1; }', conf)
+
     def test_spec_lookup_selects_only_that_account_and_rejects_others(self):
         cfg = {
             "opencode_web": {"hostname": "opencode.example.com", "user": "ejc3", "port": 49374, "proxy_port": 49375},
@@ -237,6 +245,64 @@ class OpencodeSeedSessionTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class OpencodeFcvmTests(unittest.TestCase):
+    def launch_tunnel(self, aws_body="printf test-tunnel-token"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            runtime = root / "run"
+            (home / ".local/bin").mkdir(parents=True)
+            runtime.mkdir(mode=0o700)
+            aws = home / ".local/bin/aws"
+            aws.write_text("#!/bin/bash\n" + aws_body + "\n")
+            aws.chmod(0o755)
+            cf = home / ".local/bin/cloudflared"
+            cf.write_text(
+                '#!/bin/bash\npython3 -c \'import json,os,stat,sys; idx=sys.argv.index("--token-file")+1; p=sys.argv[idx]; '
+                'print(json.dumps({"args":sys.argv[1:], "token":open(p).read(), "mode":oct(stat.S_IMODE(os.stat(p).st_mode))}))\' "$@"\n'
+            )
+            cf.chmod(0o755)
+            return subprocess.run(
+                ["bash", str(ROOT / "scripts/opencode-fcvm-tunnel")],
+                env={"HOME": str(home), "RUNTIME_DIRECTORY": str(runtime)},
+                capture_output=True, text=True,
+            )
+
+    def test_fcvm_tunnel_reads_token_via_private_file_never_argv(self):
+        result = self.launch_tunnel()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["token"], "test-tunnel-token")
+        self.assertEqual(data["mode"], "0o600")
+        self.assertIn("--token-file", data["args"])
+        self.assertNotIn("test-tunnel-token", " ".join(data["args"]))
+        self.assertNotIn("test-tunnel-token", result.stderr)
+
+    def test_fcvm_tunnel_refuses_empty_or_failed_secret(self):
+        for body in ("exit 42", "true", "printf None"):
+            with self.subTest(body=body):
+                result = self.launch_tunnel(body)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+    def test_fcvm_access_gate_tunnel_and_secret_boundaries(self):
+        tf = (ROOT / "opencode-fcvm.tf").read_text()
+        self.assertIn('hostname      = "opencode-fcvm.${local.nextjs_domain}"', tf)
+        self.assertIn("policies = [{ id = cloudflare_zero_trust_access_policy.opencode_web_owner.id, precedence = 1 }]", tf)
+        self.assertNotIn('decision         = "bypass"', tf)
+        self.assertNotIn("cc_games_service", tf)
+        self.assertIn("required  = true", tf)
+        self.assertIn("aud_tag   = [cloudflare_zero_trust_access_application.opencode_web_fcvm.aud]", tf)
+        self.assertIn("block_public_policy = true", tf)
+        self.assertIn('Condition = { StringEquals = { "aws:userid" = user_id } }', tf)
+        self.assertIn('StringNotEqualsIfExists = { "aws:userid" = user_id }', tf)
+        policy_block = tf.split('resource "aws_secretsmanager_secret_policy" "opencode_web_fcvm_tunnel_token"', 1)[1].split("\n}\n", 1)[0]
+        self.assertNotIn("ec2:SourceInstanceARN", policy_block)
+        self.assertIn("--from /home/ubuntu/.local/state/fcvm-claude/repos", tf)
+        # Never run apt/dpkg/snap on fcvm-metal-arm.
+        self.assertNotRegex(tf, r"\b(apt-get|dpkg|snap)\s+(install|update|upgrade)")
 
 
 class OpencodeFunctionTests(unittest.TestCase):

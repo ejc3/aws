@@ -1,0 +1,23 @@
+#!/bin/bash
+# Run as ubuntu on fcvm-metal-arm. Fetch the dedicated OpenCode Cloudflare tunnel token into a private
+# runtime file (never argv or logs) and exec cloudflared with --token-file.
+set -euo pipefail
+set +x
+umask 077
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+export AWS_PROFILE="${AWS_PROFILE:-default}"
+RUNTIME="${RUNTIME_DIRECTORY:-}"
+[ -n "$RUNTIME" ] && [ -d "$RUNTIME" ] || { echo "OpenCode tunnel: RUNTIME_DIRECTORY missing" >&2; exit 1; }
+CLOUDFLARED="${CLOUDFLARED_BIN:-$HOME/.local/bin/cloudflared}"
+[ -x "$CLOUDFLARED" ] || { echo "OpenCode tunnel: cloudflared not found at $CLOUDFLARED" >&2; exit 1; }
+TOKEN_FILE="$RUNTIME/token"
+aws secretsmanager get-secret-value --region us-west-1 --secret-id opencode-fcvm-tunnel-token \
+  --query SecretString --output text > "$TOKEN_FILE.new"
+chmod 600 "$TOKEN_FILE.new"
+if [ ! -s "$TOKEN_FILE.new" ] || [ "$(cat "$TOKEN_FILE.new")" = None ]; then
+  rm -f "$TOKEN_FILE.new"
+  echo "OpenCode tunnel: connector token unavailable" >&2
+  exit 1
+fi
+mv -f "$TOKEN_FILE.new" "$TOKEN_FILE"
+exec "$CLOUDFLARED" tunnel --no-autoupdate run --token-file "$TOKEN_FILE"
