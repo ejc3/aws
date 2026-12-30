@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run inside the owner's container only. Keep the inference key in the server environment, never service.json or argv.
+# Run inside a nextjs-ct container. Keep the inference key in the server environment, never service.json or argv.
 set -euo pipefail
 set +x
 umask 077

@@ -350,9 +350,9 @@ as_user bash < "$SHARED/snippets/user-shell-env.sh" >/dev/null 2>&1 || warn "she
 # opencode with DeepSeek on Bedrock, the pinned release and default config the metal boxes get (dev-user-data.tf); the
 # shell env above carries the opencode() function that points it at the container's credentials.
 as_user bash < "$SHARED/snippets/opencode-setup.sh" >/dev/null 2>&1 || warn "opencode setup for $U had errors"
-# The phone's browser reaches only the owner's shared OpenCode server, through the Access-authenticated proxy.
-if [ "$OWNER" = true ] && [ "$(cfg '.opencode_web.user // empty')" = "$U" ]; then
-  /usr/local/bin/opencode-web-setup "$U" || warn "OpenCode web not configured"
+# Each account configured in opencode_web_users runs its own shared OpenCode server behind an Access-authenticated proxy.
+if jq -e --arg u "$U" '.opencode_web_users[$u] != null or .opencode_web.user == $u' "$CONFIG" >/dev/null 2>&1; then
+  /usr/local/bin/opencode-web-setup "$U" || warn "OpenCode web not configured for $U"
 fi
 /usr/local/bin/user-agents-seed "$U" || warn "user-agents-seed failed for $U"
 

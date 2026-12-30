@@ -40,4 +40,8 @@ for u in $(cat /etc/nextjs-ct/user); do
       systemctl is-active --quiet "agent-session-sync@$u.service" || systemctl start --no-block "agent-session-sync@$u.service" >/dev/null 2>&1 || true
     fi
   fi
+  if [ -e /etc/nextjs-ct/opencode-seed ] && systemctl is-active --quiet "opencode-web@$u.service"; then
+    systemctl enable --now "opencode-seed@$u.timer" >/dev/null 2>&1 || true
+    systemctl enable "opencode-seed@$u.service" >/dev/null 2>&1 || true
+  fi
 done

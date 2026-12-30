@@ -582,7 +582,8 @@ resource "aws_iam_role_policy_attachment" "turso_api_token_read" {
 #   only. It made the inference key: project `opencode-dev-boxes`, key `opencode` (permission model.invoke).
 # - abliteration/api-key: that inference key. Readers: administration, dev-server-role (both metal boxes; granted in
 #   assume-constellation-terraform, constellation-account.tf, since dev-server-role holds 20 of 20 managed policies) and
-#   nextjs-dev-role for the owner's nextjs-ct container (nextjs-dev-fcvm-parity.tf; every member container is denied it).
+#   nextjs-dev-role for every nextjs-ct container (nextjs-dev-fcvm-parity.tf; owner, 2026-12-30: enabled for all
+#   accounts; abliteration/admin-api-key remains administration-only).
 # Rotate: mint a new project key with the admin key, put it here, revoke the old one.
 resource "aws_secretsmanager_secret" "abliteration_admin_api_key" {
   name                    = "abliteration/admin-api-key"

@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep OpenCode sessions synced with Claude Code folders for %i
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=opencode-seed@%i.service
+
+[Install]
+WantedBy=timers.target

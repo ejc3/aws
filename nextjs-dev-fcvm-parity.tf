@@ -28,7 +28,6 @@ locals {
       aws_secretsmanager_secret.dolphin_relay_signup.arn,
       aws_secretsmanager_secret.dolphin_maps_pems.arn,
       aws_secretsmanager_secret.claw_master_dashboard_agent_access.arn,
-      aws_secretsmanager_secret.abliteration_api_key.arn,
       aws_secretsmanager_secret.instabox_api_key.arn,
     ],
     [for k, s in aws_secretsmanager_secret.dolphin_films : s.arn if startswith(k, "nonprod/")],
@@ -77,6 +76,15 @@ resource "aws_iam_policy" "nextjs_dev_fcvm_parity" {
         Effect   = "Allow"
         Action   = "secretsmanager:GetSecretValue"
         Resource = local.nextjs_dev_parity_secrets
+      },
+      {
+        # abliteration.ai inference key for OpenCode across every nextjs-ct container (owner, 2026-12-30).
+        # Deliberately outside nextjs_dev_parity_secrets so member containers can read it while
+        # abliteration/admin-api-key remains administration-only.
+        Sid      = "ReadTheAbliterationKey"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.abliteration_api_key.arn
       },
       {
         # dolphin-maps' PeMS login starts on a dev box, which stores it and rotates it (dolphin-maps-loop.tf).

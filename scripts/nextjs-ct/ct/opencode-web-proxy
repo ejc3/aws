@@ -9,6 +9,7 @@ import base64
 import ipaddress
 import json
 import os
+import pwd
 import subprocess
 import sys
 from pathlib import Path
@@ -91,16 +92,28 @@ http {{
 '''
 
 
+def spec_for_user(config, user):
+    users = config.get("opencode_web_users")
+    if isinstance(users, dict) and isinstance(users.get(user), dict):
+        return users[user]
+    single = config.get("opencode_web")
+    if isinstance(single, dict) and single.get("user") == user:
+        return single
+    raise ValueError(f"OpenCode web is not configured for {user}")
+
+
 def main():
     if sys.argv[1:] not in ([], ["--reload"]):
         raise SystemExit("usage: opencode-web-proxy [--reload]")
     os.umask(0o077)
-    spec = json.loads(Path("/opt/nextjs-ct/config.json").read_text())["opencode_web"]
-    password = json.loads((Path.home() / ".config/opencode/service.json").read_text())["password"]
     # Identity files under /opt/nextjs-ct-user are root-only. Use the same UID-derived address as the host router.
     uid = os.getuid()
     if not 1001 <= uid <= 1254:
         raise ValueError("OpenCode proxy must run as a container account")
+    user = pwd.getpwuid(uid).pw_name
+    config = json.loads(Path("/opt/nextjs-ct/config.json").read_text())
+    spec = spec_for_user(config, user)
+    password = json.loads((Path.home() / ".config/opencode/service.json").read_text())["password"]
     gateway = f"10.88.{uid - 1000}.1"
     runtime = Path(os.environ["RUNTIME_DIRECTORY"])
     path = runtime / "nginx.conf"

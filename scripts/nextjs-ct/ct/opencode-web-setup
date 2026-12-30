@@ -1,10 +1,10 @@
 #!/bin/bash
-# Root inside the owner's container, never on the host. Keep this out of provision's template-build stamp.
+# Root inside a nextjs-ct container, never on the host. Keep this out of provision's template-build stamp.
 set -euo pipefail
 CONFIG=/opt/nextjs-ct/config.json
 U="$1"
-[ "$(jq -r '.opencode_web.user' "$CONFIG")" = "$U" ] &&
-  [ "$(jq -r --arg u "$U" '.users[$u].owner' "$CONFIG")" = true ] || exit 1
+SPEC=$(jq -c --arg u "$U" '.opencode_web_users[$u] // (if .opencode_web.user == $u then .opencode_web else empty end)' "$CONFIG")
+[ -n "$SPEC" ] && [ "$SPEC" != null ] || exit 1
 if ! command -v nginx >/dev/null 2>&1; then
   apt-get update -q
   DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends nginx
@@ -12,17 +12,65 @@ if ! command -v nginx >/dev/null 2>&1; then
   systemctl disable --now nginx.service
 fi
 BIN="/home/$U/.opencode/bin/opencode"
-PORT=$(jq -r '.opencode_web.port' "$CONFIG")
+PORT=$(jq -r '.port' <<<"$SPEC")
+SEED=$(jq -r '.seed // false' <<<"$SPEC")
 as_user() { sudo -u "$U" -H env HOME="/home/$U" "$@"; }
-if [ "$(as_user "$BIN" service get hostname)" != 127.0.0.1 ]; then
+if [ "$(as_user "$BIN" service get hostname 2>/dev/null || true)" != 127.0.0.1 ]; then
   as_user "$BIN" service set hostname 127.0.0.1
 fi
-if [ "$(as_user "$BIN" service get port)" != "$PORT" ]; then
+if [ "$(as_user "$BIN" service get port 2>/dev/null || true)" != "$PORT" ]; then
   as_user "$BIN" service set port "$PORT"
 fi
 systemctl daemon-reload
+WEB_RESTART=""
+if systemctl is-active --quiet "opencode-web@$U.service"; then
+  # Restart when opencode-setup upgraded the binary on disk (deleted exe, target changed, or newer
+  # inode ctime than the running unit's start time) or migrated opencode.jsonc.
+  MAINPID=$(systemctl show -p MainPID --value "opencode-web@$U.service" 2>/dev/null || echo 0)
+  if [ "$MAINPID" -gt 1 ] 2>/dev/null; then
+    EXE=$(readlink "/proc/$MAINPID/exe" 2>/dev/null || true)
+    BIN_REAL=$(readlink -f "$BIN" 2>/dev/null || echo "$BIN")
+    case "$EXE" in
+      *" (deleted)") WEB_RESTART=1 ;;
+      *) [ -n "$EXE" ] && [ "$EXE" != "$BIN_REAL" ] && WEB_RESTART=1 ;;
+    esac
+  fi
+  if [ -z "$WEB_RESTART" ] && [ -x "$BIN" ]; then
+    NOW_EPOCH=$(date +%s)
+    BIN_CTIME=$(stat -L -c %Z "$BIN" 2>/dev/null || echo 0)
+    CFG_CTIME=$(stat -L -c %Z "/home/$U/.config/opencode/opencode.jsonc" 2>/dev/null || echo 0)
+    START_TS=$(systemctl show -p ActiveEnterTimestamp --value "opencode-web@$U.service" 2>/dev/null || true)
+    START_EPOCH=""
+    [ -n "$START_TS" ] && START_EPOCH=$(date -d "$START_TS" +%s 2>/dev/null || true)
+    START_EPOCH="${START_EPOCH:-$NOW_EPOCH}"
+    if [ "$BIN_CTIME" -gt "$START_EPOCH" ] || [ "$CFG_CTIME" -gt "$START_EPOCH" ]; then
+      WEB_RESTART=1
+    fi
+  fi
+fi
 PROXY_ACTIVE=""
 systemctl is-active --quiet "opencode-web-proxy@$U.service" && PROXY_ACTIVE=1
-systemctl enable --now "opencode-web@$U.service" "opencode-web-proxy@$U.service"
+systemctl enable --now "opencode-web@$U.service"
+[ -z "$WEB_RESTART" ] || systemctl restart "opencode-web@$U.service"
+# On a fresh account, opencode serve --service creates ~/.config/opencode/service.json with a random password.
+# Wait briefly before starting the proxy so it never crashes racing first-boot file creation.
+SVC_JSON="/home/$U/.config/opencode/service.json"
+for _ in $(seq 1 20); do
+  if [ -s "$SVC_JSON" ] && jq -e '(.password // "") != ""' "$SVC_JSON" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+systemctl enable --now "opencode-web-proxy@$U.service"
 # A new proxy already reads the new files; only an existing process needs a graceful reload.
-[ -z "$PROXY_ACTIVE" ] || systemctl reload "opencode-web-proxy@$U.service"
+[ -z "$PROXY_ACTIVE" ] || [ -n "$WEB_RESTART" ] || systemctl reload "opencode-web-proxy@$U.service"
+if [ "$SEED" = true ]; then
+  touch /etc/nextjs-ct/opencode-seed
+  systemctl enable --now "opencode-seed@$U.timer" >/dev/null 2>&1 || true
+  systemctl enable "opencode-seed@$U.service" >/dev/null 2>&1 || true
+  systemctl start --no-block "opencode-seed@$U.service" >/dev/null 2>&1 || true
+else
+  rm -f /etc/nextjs-ct/opencode-seed
+  systemctl disable --now "opencode-seed@$U.timer" >/dev/null 2>&1 || true
+  systemctl disable "opencode-seed@$U.service" >/dev/null 2>&1 || true
+fi
