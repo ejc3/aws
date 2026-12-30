@@ -50,26 +50,25 @@ SSH_RULE = "public-ssh-by-design"
 SSH_GROUPS = {
     "us-west-1": [
         "[aws_security_group.nextjs_dev.arn]",
-        "aws_security_group.firecracker_dev[*].arn",
-        "[module.pbox_fallback_us_west_1.security_group_arn]",
     ],
-    "us-west-2": ["[module.pbox_fallback_us_west_2.security_group_arn]"],
-    "us-east-1": ["[module.pbox_fallback_us_east_1.security_group_arn]"],
+    "us-west-2": [],
+    "us-east-1": [],
 }
-# The groups the open-SSH rule names, by file: their internet-facing ingress must stay tcp 22 and 2022 only (and, on the
-# Next.js box's group, 2023-2025: Connor's, Colin's, and Colton's containers' Eternal Terminal), because
-# the suppression is per group and would also hide a new public port on one of them.
+# The groups the open-SSH rule names, by file: nextjs-dev still opens tcp 22 and member containers' Eternal Terminal
+# ports (2023-2025) for non-owner accounts; owner accounts (ejc3, ubuntu) are restricted in sshd_config and port 2022
+# is tunnel-only.
 SSH_GROUP_SOURCES = {
     "nextjs-dev.tf": "nextjs_dev",
-    "firecracker-dev.tf": "firecracker_dev",
-    "modules/pbox-fallback-site/main.tf": "this",
 }
-# Groups that have already migrated off public SSH/ET to the Cloudflare tunnel (per-app-admin-vpn.tf):
+# Groups that have already migrated off public SSH/ET to the Cloudflare tunnel or fleet-only CIDRs:
 # none may carry 0.0.0.0/0 or ::/0 ingress, and none may stay suppressed in public-ssh-by-design.
 TUNNEL_ONLY_SSH_GROUPS = {
+    "firecracker-dev.tf": "firecracker_dev",
     "ohio-dev.tf": "firecracker_dev_ohio",
     "x86-dev.tf": "x86_dev",
     "jumpbox2.tf": "jumpbox_2",
+    "ohio-pbox.tf": "ohio_pbox",
+    "modules/pbox-fallback-site/main.tf": "this",
 }
 DEFAULT_GROUPS = {
     "main": (None, "local.vpc_id"),
@@ -404,13 +403,16 @@ class SecurityHubAutomation(unittest.TestCase):
         for m in re.finditer(r'"(us-[a-z]+-\d)"\s*=\s*', groups):
             start = m.end()
             value = groups[start:matching(groups, start)]
-            got[m.group(1)] = items(value[len("concat"):]) if value.startswith("concat") else [value]
+            if value == "[]":
+                got[m.group(1)] = []
+            else:
+                got[m.group(1)] = items(value[len("concat"):]) if value.startswith("concat") else [value]
         self.assertEqual(got, SSH_GROUPS)
         for refs in got.values():
             for ref in refs:
                 self.assertNotIn('"', ref)  # a reference to a group, never a literal, prefix or wildcard
                 self.assertRegex(ref, r"\.(arn|security_group_arn)\]?$")
-        self.assertIn("merge(local.security_hub_open_ssh_rule, { resource_ids = arns })", self.text)
+        self.assertIn("length(arns) > 0 ? [merge(local.security_hub_open_ssh_rule, { resource_ids = arns })] : []", self.text)
         self.assertIn('value = aws_security_group.this.arn', re.sub(r"\s+", " ", MODULE.read_text()))
 
     def test_ssh_groups_open_only_ssh_and_et_to_the_internet(self):
@@ -421,8 +423,8 @@ class SecurityHubAutomation(unittest.TestCase):
             for _, ingress in blocks(found[0][1], r"(?m)^\s*(?:dynamic \")?ingress\"?"):
                 if "0.0.0.0/0" in ingress or "::/0" in ingress:
                     ports = (attr(ingress, "from_port"), attr(ingress, "to_port"), attr(ingress, "protocol"))
-                    allowed = {("22", "22", '"tcp"'), ("2022", "2022", '"tcp"')}
-                    if path == "nextjs-dev.tf":  # Member containers' Eternal Terminal ports (local.nextjs_ct_et_ports)
+                    allowed = {("22", "22", '"tcp"')}
+                    if path == "nextjs-dev.tf":  # Member containers' Eternal Terminal ports (2022 is tunnel-only for ejc3)
                         allowed.update({("2023", "2023", '"tcp"'), ("2024", "2024", '"tcp"'), ("2025", "2025", '"tcp"')})
                     self.assertIn(ports, allowed, (path, ingress))
             # A rule added from outside the resource would escape the check above: there must be none. Root groups are
@@ -443,10 +445,33 @@ class SecurityHubAutomation(unittest.TestCase):
             for _, ingress in blocks(found[0][1], r"(?m)^\s*(?:dynamic \")?ingress\"?"):
                 self.assertNotIn("0.0.0.0/0", ingress, (path, ingress))
                 self.assertNotIn("::/0", ingress, (path, ingress))
-                if name == "jumpbox_2":
+                if name in ("jumpbox_2", "firecracker_dev"):
                     self.assertNotIn("nextjs_dev", ingress, (path, ingress))
                     self.assertNotIn("x86_dev", ingress, (path, ingress))
                     self.assertNotIn("firecracker", ingress, (path, ingress))
+                    self.assertNotIn("fcvm_arm", ingress, (path, ingress))
+            # Also check standalone ingress rule resources targeting this group (root vs module-scoped).
+            if path.startswith("modules/"):
+                mod_dir = (ROOT / path).parent
+                scope = sorted(mod_dir.glob("*.tf"))
+            else:
+                scope = [f for f in tf_files() if "modules" not in f.relative_to(ROOT).parts]
+            ref = re.compile(r"aws_security_group\.%s(\[\d+\])?\.id" % name)
+            for other in scope:
+                other_text = strip_comments(other.read_text())
+                for kind in ("aws_security_group_rule", "aws_vpc_security_group_ingress_rule"):
+                    for _, body in blocks(other_text, r'resource "%s" "[^"]+"' % kind):
+                        if not ref.search(body):
+                            continue
+                        if kind == "aws_security_group_rule" and attr(body, "type") != '"ingress"':
+                            continue
+                        self.assertNotIn("0.0.0.0/0", body, (other, kind, name))
+                        self.assertNotIn("::/0", body, (other, kind, name))
+                        if name in ("jumpbox_2", "firecracker_dev"):
+                            self.assertNotIn("nextjs_dev", body, (other, kind, name))
+                            self.assertNotIn("x86_dev", body, (other, kind, name))
+                            self.assertNotIn("firecracker_dev_ohio", body, (other, kind, name))
+                            self.assertNotIn("fcvm_arm", body, (other, kind, name))
 
     def test_security_hub_limits(self):
         orders = [r["order"] for r in self.rules] + [self.ssh["order"]]

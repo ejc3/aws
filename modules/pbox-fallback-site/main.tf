@@ -94,6 +94,15 @@ variable "name" {
   type        = string
 }
 
+variable "ssh_cidr_blocks" {
+  description = "Fleet CIDR blocks allowed to reach TCP 22 on fallback parallel boxes (never 0.0.0.0/0 or ::/0)."
+  type        = list(string)
+  validation {
+    condition     = length(var.ssh_cidr_blocks) > 0 && alltrue([for c in var.ssh_cidr_blocks : c != "0.0.0.0/0" && c != "::/0"])
+    error_message = "ssh_cidr_blocks must be non-empty and must never contain 0.0.0.0/0 or ::/0."
+  }
+}
+
 data "aws_ami" "ubuntu" {
   owners = ["099720109477"] # Canonical
   filter {
@@ -169,11 +178,11 @@ resource "aws_security_group" "this" {
   vpc_id      = aws_vpc.this.id
 
   ingress {
-    description = "SSH"
+    description = "SSH from jumpboxes, dev boxes, and site VPC"
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = sort(distinct(concat([var.cidr_block], var.ssh_cidr_blocks)))
   }
 
   egress {

@@ -208,12 +208,21 @@ resource "aws_security_group" "nextjs_dev" {
     description = "SSH"
   }
 
-  ingress {
-    from_port   = 2022
-    to_port     = 2022
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-    description = "Eternal Terminal"
+  # Owner's Eternal Terminal (ejc3, port 2022) is closed to the public internet: reached from the
+  # owner's devices through jumpbox's cloudflared-admin tunnel (per-app-admin-vpn.tf) or from the
+  # jumpboxes directly. Member containers' ports (2023-2025) remain open below.
+  dynamic "ingress" {
+    for_each = length(concat(aws_eip.jumpbox[*].public_ip, aws_eip.jumpbox_2[*].public_ip)) > 0 ? [1] : []
+    content {
+      from_port = 2022
+      to_port   = 2022
+      protocol  = "tcp"
+      cidr_blocks = [for ip in concat(
+        aws_eip.jumpbox[*].public_ip,
+        aws_eip.jumpbox_2[*].public_ip,
+      ) : "${ip}/32"]
+      description = "Eternal Terminal (ejc3) from jumpboxes (including Cloudflare tunnel)"
+    }
   }
 
   # Connor's container's Eternal Terminal (local.nextjs_ct_et_ports, nextjs-ct-user-data.tf): the host forwards it to his

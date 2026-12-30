@@ -313,6 +313,21 @@ locals {
     # Eternal Terminal for the phone (Prompt connects with it): the vendored 7.x build nextjs-dev ran, pinned. Each account
     # in local.nextjs_ct_et_ports gets its own host port (open in the security group, nextjs-dev.tf), forwarded to that
     # account's container alone, where its own etserver listens.
+    # Owner SSH lockdown: port 22 stays open on nextjs-dev's SG for non-owner accounts, so sshd refuses
+    # owner accounts (ejc3, ubuntu) unless the connection arrives via local cloudflared (127.0.0.1/::1),
+    # jumpbox's cloudflared-admin tunnel, jumpbox-2, or an active dev-hop peer.
+    owner_ssh_users = sort(distinct(concat(local.nextjs_ct_owners, ["ubuntu"])))
+    owner_ssh_allowed_addrs = sort(distinct(concat(
+      ["127.0.0.1", "::1"],
+      aws_eip.jumpbox[*].public_ip,
+      aws_eip.jumpbox_2[*].public_ip,
+      local.fcvm_arm_active_public_ips,
+      aws_eip.x86_dev[*].public_ip,
+      aws_eip.nextjs_dev[*].public_ip,
+      aws_instance.jumpbox[*].private_ip,
+      aws_instance.jumpbox_2[*].private_ip,
+      aws_network_interface.x86_dev[*].private_ip,
+    )))
     eternal_terminal = { url = "https://github.com/ejc3/EternalTerminal/releases/download/binaries-7.x/et-aarch64.tar.gz", sha256 = local.et_release.sha256.aarch64, ports = local.nextjs_ct_et_ports }
     users = { for u in local.nextjs_users : u => {
       uid        = lookup(local.nextjs_ct_uid_pins, u, null)

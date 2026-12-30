@@ -121,27 +121,22 @@ locals {
     },
   ]
 
-  # EC2.18 / EC2.19 (open to the internet) on exactly the groups that open SSH (22) and Eternal Terminal (2022; on the
-  # Next.js box's group also 2023-2025, Connor's, Colin's, and Colton's containers') to the world, by design TODAY: key-only SSH is one of the fleet's
-  # two ways in. A new or other group opened to the internet still alerts. The suppression is per group, not per port, so
-  # the test pins these groups' public ports to 22 and 2022 (and 2023-2025 on nextjs-dev).
+  # EC2.18 / EC2.19 (open to the internet) on nextjs-dev only, which still opens SSH (22) and member containers' Eternal
+  # Terminal ports (2023-2025: Connor, Colin, Colton) for non-owner accounts; owner accounts (ejc3, ubuntu) are gated in
+  # sshd_config and port 2022 is tunnel-only. Any new or other group opened to the internet still alerts.
   security_hub_open_ssh_rule = {
     name                = "public-ssh-by-design"
     order               = 7
-    description         = "EC2.18 and EC2.19 on the named security groups only: key-only SSH and Eternal Terminal (tcp 22, 2022) are open to the internet by design until the planned Cloudflare VPN replaces public SSH. Any other group still alerts."
+    description         = "EC2.18 and EC2.19 on nextjs-dev only: key-only SSH (tcp 22) and member Eternal Terminal ports (2023-2025) stay open for non-owner accounts until the planned Cloudflare VPN replaces public SSH. Any other group still alerts."
     note                = "Key-only SSH/ET open by design until the Cloudflare VPN replaces public SSH; then remove this rule. security-hub-automation.tf"
     controls            = ["EC2.18", "EC2.19"]
     resource_comparison = "EQUALS"
     resource_tags       = []
   }
   security_hub_open_ssh_groups = {
-    "us-west-1" = concat(
-      [aws_security_group.nextjs_dev.arn],
-      aws_security_group.firecracker_dev[*].arn,
-      [module.pbox_fallback_us_west_1.security_group_arn],
-    )
-    "us-west-2" = [module.pbox_fallback_us_west_2.security_group_arn]
-    "us-east-1" = [module.pbox_fallback_us_east_1.security_group_arn]
+    "us-west-1" = [aws_security_group.nextjs_dev.arn]
+    "us-west-2" = []
+    "us-east-1" = []
   }
 
   # The staging account runs the same modules/security-region, so the same controls are by design there for the same
@@ -286,7 +281,7 @@ locals {
 
   security_hub_rules_by_region = {
     for region, arns in local.security_hub_open_ssh_groups : region => {
-      for rule in concat(local.security_hub_rules, [merge(local.security_hub_open_ssh_rule, { resource_ids = arns })]) :
+      for rule in concat(local.security_hub_rules, length(arns) > 0 ? [merge(local.security_hub_open_ssh_rule, { resource_ids = arns })] : []) :
       rule.name => rule
     }
   }

@@ -273,17 +273,34 @@ resource "cloudflare_zero_trust_access_service_token" "cc_games_ssh_colton_mac" 
   }
 }
 
+resource "cloudflare_zero_trust_access_service_token" "cc_games_ssh_openclaw_mac" {
+  account_id = var.cloudflare_account_id
+  name       = "cc-games-ssh-openclaw-mac"
+  duration   = "8760h" # 1 year
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
 resource "cloudflare_zero_trust_access_policy" "cc_games_ssh_clients" {
   account_id       = var.cloudflare_account_id
   name             = "cc-games SSH: family devices"
   decision         = "non_identity"
   session_duration = "24h"
 
-  include = [{
-    service_token = {
-      token_id = cloudflare_zero_trust_access_service_token.cc_games_ssh_colton_mac.id
-    }
-  }]
+  include = [
+    {
+      service_token = {
+        token_id = cloudflare_zero_trust_access_service_token.cc_games_ssh_colton_mac.id
+      }
+    },
+    {
+      service_token = {
+        token_id = cloudflare_zero_trust_access_service_token.cc_games_ssh_openclaw_mac.id
+      }
+    },
+  ]
 }
 
 resource "aws_secretsmanager_secret" "cc_games_ssh_colton_mac" {
@@ -316,6 +333,38 @@ resource "aws_secretsmanager_secret_version" "cc_games_ssh_colton_mac" {
     hostname      = "ssh.cc-games.dev"
   })
   depends_on = [aws_secretsmanager_secret_policy.cc_games_ssh_colton_mac]
+}
+
+resource "aws_secretsmanager_secret" "cc_games_ssh_openclaw_mac" {
+  name                    = "cc-games-ssh-openclaw-mac-access"
+  description             = "Cloudflare Access service token for EJ's OpenClaw Mac to reach ssh.cc-games.dev (administration-only; delivered to ejs-MacBook-Air-4)"
+  recovery_window_in_days = 7
+  tags                    = { Name = "cc-games-ssh-openclaw-mac-access", Managed = "terraform" }
+}
+
+resource "aws_secretsmanager_secret_policy" "cc_games_ssh_openclaw_mac" {
+  secret_arn = aws_secretsmanager_secret.cc_games_ssh_openclaw_mac.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.cc_games_ssh_openclaw_mac.arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
+    }]
+  })
+}
+
+resource "aws_secretsmanager_secret_version" "cc_games_ssh_openclaw_mac" {
+  secret_id = aws_secretsmanager_secret.cc_games_ssh_openclaw_mac.id
+  secret_string = jsonencode({
+    client_id     = cloudflare_zero_trust_access_service_token.cc_games_ssh_openclaw_mac.client_id
+    client_secret = cloudflare_zero_trust_access_service_token.cc_games_ssh_openclaw_mac.client_secret
+    hostname      = "ssh.cc-games.dev"
+  })
+  depends_on = [aws_secretsmanager_secret_policy.cc_games_ssh_openclaw_mac]
 }
 
 resource "cloudflare_zero_trust_access_application" "cc_games_ssh" {

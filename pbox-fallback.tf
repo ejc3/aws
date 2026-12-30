@@ -111,6 +111,13 @@ locals {
     key_name              = "fcvm-ec2-pbox-fallback"
     public_key            = aws_key_pair.ohio_pbox.public_key
     flow_log_destination  = "${aws_s3_bucket.security_audit.arn}/vpc-flow"
+    ssh_cidr_blocks = sort(distinct([for ip in concat(
+      aws_eip.jumpbox[*].public_ip,
+      aws_eip.jumpbox_2[*].public_ip,
+      aws_eip.nextjs_dev[*].public_ip,
+      aws_eip.x86_dev[*].public_ip,
+      local.fcvm_arm_active_public_ips,
+    ) : "${ip}/32"]))
   }
 
   # A watchdog runs in us-east-1 and us-west-1 only: us-west-2 has parallel-box-watchdog.tf's, which already watches
@@ -149,6 +156,7 @@ module "pbox_fallback_us_east_1" {
   key_name              = local.pbox_fallback_common.key_name
   public_key            = local.pbox_fallback_common.public_key
   flow_log_destination  = local.pbox_fallback_common.flow_log_destination
+  ssh_cidr_blocks       = local.pbox_fallback_common.ssh_cidr_blocks
   watchdog              = local.pbox_fallback_watchdog
   depends_on            = [aws_s3_bucket_policy.security_audit]
 }
@@ -169,6 +177,7 @@ module "pbox_fallback_us_east_2" {
   key_name              = local.pbox_fallback_common.key_name
   public_key            = local.pbox_fallback_common.public_key
   flow_log_destination  = local.pbox_fallback_common.flow_log_destination
+  ssh_cidr_blocks       = local.pbox_fallback_common.ssh_cidr_blocks
   watchdog              = local.pbox_no_watchdog
   depends_on            = [aws_s3_bucket_policy.security_audit]
 }
@@ -188,6 +197,7 @@ module "pbox_fallback_us_west_1" {
   key_name              = local.pbox_fallback_common.key_name
   public_key            = local.pbox_fallback_common.public_key
   flow_log_destination  = local.pbox_fallback_common.flow_log_destination
+  ssh_cidr_blocks       = local.pbox_fallback_common.ssh_cidr_blocks
   watchdog              = local.pbox_fallback_watchdog
   depends_on            = [aws_s3_bucket_policy.security_audit]
 }
@@ -208,6 +218,7 @@ module "pbox_fallback_us_west_2" {
   key_name              = local.pbox_fallback_common.key_name
   public_key            = local.pbox_fallback_common.public_key
   flow_log_destination  = local.pbox_fallback_common.flow_log_destination
+  ssh_cidr_blocks       = local.pbox_fallback_common.ssh_cidr_blocks
   watchdog              = local.pbox_no_watchdog
   depends_on            = [aws_s3_bucket_policy.security_audit]
 }

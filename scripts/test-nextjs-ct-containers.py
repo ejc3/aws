@@ -98,17 +98,20 @@ class HostScriptTests(unittest.TestCase):
         clients = cf.split('resource "cloudflare_zero_trust_access_policy" "cc_games_ssh_clients" {', 1)[1].split("\n}\n", 1)[0]
         self.assertEqual(
             re.findall(r"cloudflare_zero_trust_access_service_token\.(\w+)\.id", clients),
-            ["cc_games_ssh_colton_mac"],
+            ["cc_games_ssh_colton_mac", "cc_games_ssh_openclaw_mac"],
         )
         self.assertNotIn("cc_games_automation", clients)
-        pol = cf.split('resource "aws_secretsmanager_secret_policy" "cc_games_ssh_colton_mac" {', 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("local.games_mp_admin_principals", pol)
-        self.assertIn('Effect    = "Deny"', pol)
-        ver = cf.split('resource "aws_secretsmanager_secret_version" "cc_games_ssh_colton_mac" {', 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.cc_games_ssh_colton_mac]", ver)
+        for token_name in ("cc_games_ssh_colton_mac", "cc_games_ssh_openclaw_mac"):
+            pol = cf.split(f'resource "aws_secretsmanager_secret_policy" "{token_name}" {{', 1)[1].split("\n}\n", 1)[0]
+            self.assertIn("local.games_mp_admin_principals", pol)
+            self.assertIn('Effect    = "Deny"', pol)
+            ver = cf.split(f'resource "aws_secretsmanager_secret_version" "{token_name}" {{', 1)[1].split("\n}\n", 1)[0]
+            self.assertIn(f"depends_on = [aws_secretsmanager_secret_policy.{token_name}]", ver)
         self.assertIn('{ (local.nextjs_domain) = "ssh.${local.nextjs_domain}" }', TF)
         self.assertIn('("ssh.${local.nextjs_domain}") = {', TF)
         self.assertIn("cloudflare_zero_trust_access_application.cc_games_ssh.aud", TF)
+        self.assertIn('owner_ssh_users = sort(distinct(concat(local.nextjs_ct_owners, ["ubuntu"])))', TF)
+        self.assertIn('["127.0.0.1", "::1"]', TF)
 
     def test_session_policies_narrow_members_and_the_host_only_set(self):
         member = TF.split("nextjs_ct_deny_member = [", 1)[1].split("\n  ]\n", 1)[0]
@@ -742,10 +745,13 @@ class NdevSyncTests(unittest.TestCase):
 class GeneratorTests(unittest.TestCase):
     """The firewall and sshd rules, generated from config.json with fakes for id, nft and sshd."""
 
-    def generate(self, script, out_name):
+    def generate(self, script, out_name, extra_config=None, expect_rc=0):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            (d / "config.json").write_text(json.dumps(CONFIG))
+            cfg = dict(CONFIG)
+            if extra_config:
+                cfg.update(extra_config)
+            (d / "config.json").write_text(json.dumps(cfg))
             fake(d, "id", 'case "$2" in alice) echo 1001 ;; carol) echo 1002 ;; boss) echo 1003 ;; *) exit 1 ;; esac\n')
             for tool in ("nft", "sysctl", "sshd", "systemctl"):
                 fake(d, tool, "exit 0\n")
@@ -753,8 +759,8 @@ class GeneratorTests(unittest.TestCase):
                 .replace("/etc/nextjs-ct/firewall.nft", str(d / "out")).replace("/etc/ssh/sshd_config.d/90-nextjs-ct.conf", str(d / "out"))
             (d / "s.sh").write_text(text)
             r = subprocess.run(["bash", str(d / "s.sh")], env={"PATH": f"{d}:/usr/bin:/bin"}, capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            return (d / "out").read_text()
+            self.assertEqual(r.returncode, expect_rc, r.stderr)
+            return (d / "out").read_text() if expect_rc == 0 else r.stderr
 
     def test_firewall_forwards_each_et_port_to_its_own_container(self):
         saved = CONFIG.get("eternal_terminal")
@@ -815,6 +821,33 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("PermitListen none", boss)  # the owner too: no reverse tunnel lands on this box
         self.assertIn("AllowTcpForwarding local", boss)
         self.assertTrue(conf.rstrip().endswith("Match all"))
+
+    def test_sshd_restricts_owner_accounts_to_allowed_addrs(self):
+        conf = self.generate(
+            "nextjs-ct-sshd",
+            "out",
+            extra_config={
+                "owner_ssh_users": ["boss", "ubuntu"],
+                "owner_ssh_allowed_addrs": ["127.0.0.1", "::1", "52.9.31.202"],
+            },
+        )
+        self.assertIn("Match Address *,!127.0.0.1,!::1,!52.9.31.202\n    DenyUsers boss ubuntu\n", conf)
+        self.assertLess(conf.index("Match Address *,!127.0.0.1"), conf.index("Match User alice"))
+        self.assertTrue(conf.rstrip().endswith("Match all"))
+        err = self.generate(
+            "nextjs-ct-sshd",
+            "out",
+            extra_config={"owner_ssh_users": ["boss"], "owner_ssh_allowed_addrs": ["52.9.31.202;bad"]},
+            expect_rc=1,
+        )
+        self.assertIn("refusing invalid owner_ssh_allowed_addrs", err)
+        err_u = self.generate(
+            "nextjs-ct-sshd",
+            "out",
+            extra_config={"owner_ssh_users": ["boss*"], "owner_ssh_allowed_addrs": ["127.0.0.1"]},
+            expect_rc=1,
+        )
+        self.assertIn("refusing invalid owner_ssh_users", err_u)
 
 
 class HostAccountTests(unittest.TestCase):
