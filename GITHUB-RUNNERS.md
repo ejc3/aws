@@ -1875,6 +1875,11 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
   instance-bound bootstrap credential; everything else is implicit or explicit deny. The
   per-repo token secrets' resource policies admit only the administrators and the two
   controllers, so this role cannot read them even if an Allow were attached.
+- **`dolphin-labs-ci-store-write-vm`** and **`dolphin-labs-ci-store-write-build`** (`dolphin-labs-ci-store.tf`): each is
+  taken by OIDC from one workflow file on dolphin-labs' `main` (`vm-snapshot.yml`, `build-results.yml`) and writes one
+  prefix of the CI store in us-east-2. The bucket's policy refuses every other writer but administration.
+- **`dolphin-labs-ci-store-read`**: taken by OIDC from any pull request's run of dolphin-labs, so by whoever can edit a
+  workflow there. It lists and reads that store and nothing else. Nothing secret may be put in the store.
 - **`github-actions-terraform`** (main and staging): explicit Deny `*`, no AWS
   authority, state, or secret payload access. Old CodeArtifact token/publisher
   resource-policy grants are removed; repositories and packages are retained.
