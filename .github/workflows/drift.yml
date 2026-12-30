@@ -95,6 +95,9 @@ jobs:
       - name: Organization policies reach only the accounts they were reviewed for
         run: python3 -S -B scripts/test-dolphin-region-scp.py
 
+      - name: "dolphin-labs' CI store: one workflow on main writes each prefix, its own runners only read (rendered policies, offline)"
+        run: python3 -S -B scripts/test-dolphin-labs-ci-store.py
+
       - name: Verify regional Fleet renders image selection
         run: python3 -S -B scripts/test-fcvm-renders-region.py
 

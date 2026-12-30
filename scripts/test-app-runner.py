@@ -739,6 +739,20 @@ class LaunchTests(unittest.TestCase):
         self.assertIn("LABELS='imagine,l'", script)
         self.assertNotIn("REGTOKEN", script)
 
+    def test_dolphin_labs_hosts_have_their_own_profile_and_every_other_repos_the_shared_one(self):
+        store = (ROOT / "dolphin-labs-ci-store.tf").read_text()
+        own = re.search(r'resource "aws_iam_instance_profile" "runner_app_dolphin_labs" \{.*?name\s*= "([^"]+)"', store, re.S).group(1)
+        self.assertEqual(re.search(r'dolphin_labs_ci_store_repo = "([^"]+)"', store).group(1), DOLPHIN)
+        films = "dolphin-labs-hq/dolphin-films"
+        cfg = {"label": "dolphin", "max": 3, "max_vcpus": None, "pat_secret": f"github-runner/repo-pat/{films}", "sizes": SIZES, "vcpus": VCPUS}
+        app, ec2, *_ = load_app()
+        self.assertEqual(set(app.REPO_PROFILES), {DOLPHIN})
+        networks = [{"region": "us-west-1", "security_group_id": "sg-app", "subnets": SUBNETS}]
+        for repo, want in ((DOLPHIN, own), (COLTON, ENV["INSTANCE_PROFILE"]), (IMAGINE, ENV["INSTANCE_PROFILE"]), (films, ENV["INSTANCE_PROFILE"])):
+            before = len(ec2.launched)
+            app.launch(repo, {**cfg}, networks, "s", "9", "TOKEN", f"nonce-{repo}")
+            self.assertEqual([kw["IamInstanceProfile"] for kw in ec2.launched[before:]], [{"Name": want}], repo)
+
     def test_a_job_naming_another_repos_label_is_not_launched_for(self):
         app, ec2, *_ = load_app()
         for repo, labels in ((IMAGINE, ("self-hosted", "cc-games", "l")), (COLTON, ("self-hosted", "imagine", "l")),
@@ -4211,9 +4225,13 @@ class WiringTests(unittest.TestCase):
         policy = re.search(r'resource "aws_iam_role_policy" "runner_app_lambda" \{.*?\n\}', APP_TF, re.S).group()
         self.assertIn('"ec2:InstanceProfile" = aws_iam_instance_profile.runner_app[0].arn', policy)
         passrole = policy.split('Action   = "iam:PassRole"', 1)[1].split("}\n      },", 1)[0]
-        self.assertIn("Resource = aws_iam_role.runner_app_instance[0].arn", passrole)
+        self.assertIn("Resource = [aws_iam_role.runner_app_instance[0].arn, aws_iam_role.runner_app_dolphin_labs[0].arn]", passrole)
         self.assertIn('"iam:PassedToService" = "ec2.amazonaws.com"', passrole)
-        self.assertIn("NotResource = aws_iam_role.runner_app_instance[0].arn", policy)
+        self.assertIn("NotResource = [aws_iam_role.runner_app_instance[0].arn, aws_iam_role.runner_app_dolphin_labs[0].arn]", policy)
+        own = policy.split('Sid      = "LaunchDolphinLabsInstance"', 1)[1].split("},\n      {", 1)[0]
+        self.assertIn('"aws:RequestTag/Repo" = local.dolphin_labs_ci_store_repo', own)
+        self.assertIn('"ec2:InstanceProfile" = aws_iam_instance_profile.runner_app_dolphin_labs[0].arn', own)
+        self.assertEqual(policy.count("runner_app_dolphin_labs[0].arn }"), 1, "its profile only with its repository's tag")
         self.assertNotIn("aws_iam_role.runner[0]", APP_TF, "fcvm's runner role must not reach app hosts")
         self.assertNotIn("aws_iam_instance_profile.runner[0]", APP_TF)
         self.assertIn("INSTANCE_PROFILE  = aws_iam_instance_profile.runner_app[0].name", APP_TF)

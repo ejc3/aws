@@ -1171,7 +1171,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   `github-app-runner-profile`), not fcvm's: its only Allow is `ssm:GetParameter` and
   `ssm:DeleteParameter` on the `/github-runner/bootstrap/*` parameter tagged with the calling
   instance's ARN, with explicit denies for any other parameter. No SSM agent policy, no EC2
-  reads, no S3 (fcvm's role may write session records to the security-records bucket and
+  reads, no S3 but dolphin-labs' hosts reading its CI store, by a role of their own (`dolphin-labs-ci-store.tf`; fcvm's role
+  may write session records to the security-records bucket and
   describe ENIs; an app job can do neither), no PATs, no Secrets Manager. Every writer on
   these (private) repos can run code here, so they must not be made public while these
   runners are attached.
@@ -1647,7 +1648,7 @@ deployment preceded bootstrap publication; the PAT grant and broad runner SSM at
 remained until real CI acceptance and old-boot drain. This source contains the later
 [gated IAM cutoff](#runner-iam-cutoff), so do not republish a legacy PAT-reading document.
 The independent `iam:PassRole` escalation is closed: fcvm's controller may pass only
-`github-runner-instance-role`, and Pattern C's only `github-app-runner-instance-role`, each
+`github-runner-instance-role`, and Pattern C's only `github-app-runner-instance-role` (dolphin-labs' hosts `github-app-runner-dolphin-labs-role`), each
 only to EC2. Explicit denies protect against another policy allowing any other role or
 service.
 
@@ -1805,7 +1806,7 @@ reviewed Terraform removal plan after both acceptance stages pass.
 |--|--|--|--|--|
 | **GitHub PAT** | `/github-runner/pat`, SSM `SecureString` | GitHub-issued, stored in AWS | `github-runner-lambda-role` after the gated IAM cutoff; legacy job-host access is removed in that stage | populated out of band; refresh can persist it in protected TF state despite `ignore_changes = [value]` |
 | **Webhook HMAC** | `random_password.github_webhook` → Lambda env `WEBHOOK_SECRET` *and* the GitHub hook's `configuration.secret` | shared, both sides | the webhook Lambda; GitHub signs with it | Terraform generates it; both sides written in one apply. Rotate with `terraform apply -replace='random_password.github_webhook[0]'` |
-| **Registration token** | controller-created instance-bound SSM parameter, deleted before job startup | GitHub-issued, short-lived | the controller that created it and that booting instance (`github-runner-instance-role` for fcvm, `github-app-runner-instance-role` for Pattern C) | GitHub API, ~1h lifetime; controller removes expired leftovers |
+| **Registration token** | controller-created instance-bound SSM parameter, deleted before job startup | GitHub-issued, short-lived | the controller that created it and that booting instance (`github-runner-instance-role` for fcvm, `github-app-runner-instance-role` for Pattern C, `github-app-runner-dolphin-labs-role` for dolphin-labs' hosts there) | GitHub API, ~1h lifetime; controller removes expired leftovers |
 | **OIDC federation** | no secret — thumbprint pinned on the provider | GitHub asserts, AWS verifies | n/a | exact owner-approved environment trust on `github-actions-ami-builder` |
 | **`dev_to_runner` SSH key** | private in SSM `SecureString` `/dev-servers/runner-ssh-key`, public baked into runner `authorized_keys` | AWS-internal (dev box → runner) | dev-server role fetches the private key | TF-generated `tls_private_key` (ED25519) |
 | **`fcvm-ec2` keypair** | EC2 keypair `fcvm-ec2` (launch `KeyName`); public key baked into runner `authorized_keys` | AWS-internal (operator → runner) | whoever holds `~/.ssh/fcvm-ec2` (the jumpbox operator) | manual EC2 keypair, never rotated |
@@ -1862,7 +1863,7 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
   the runner subnets, with
   `github-app-runner-sg`, `github-app-runner-profile`, IMDSv2 and tag `Role=github-app-runner`;
   terminate only instances with that tag; `iam:PassRole` only on
-  `github-app-runner-instance-role`, only to EC2 (explicit deny on any other role); write and
+  `github-app-runner-instance-role` and `github-app-runner-dolphin-labs-role`, only to EC2 (explicit deny on any other role); write and
   delete only the instance-bound `/github-runner/bootstrap/*` credential.
 - **`github-app-runner-image-lambda`** (the prebuilt image pipeline): `RunInstances` only from Canonical's images, as
   `Name=github-app-runner-image-builder` hosts of three listed types with IMDSv2, the builder profile and an encrypted
@@ -1875,6 +1876,13 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
   instance-bound bootstrap credential; everything else is implicit or explicit deny. The
   per-repo token secrets' resource policies admit only the administrators and the two
   controllers, so this role cannot read them even if an Allow were attached.
+- **`dolphin-labs-ci-store-write-vm`** and **`dolphin-labs-ci-store-write-build`** (`dolphin-labs-ci-store.tf`): each is
+  taken by OIDC from one workflow file on dolphin-labs' `main` (`vm-snapshot.yml`, `build-results.yml`) and writes one
+  prefix of the CI store in us-east-2. The bucket's policy refuses every other writer but administration.
+- **`github-app-runner-dolphin-labs-role`** (`dolphin-labs-ci-store.tf`; dolphin-labs' own hosts in Pattern C): the policy of
+  `github-app-runner-instance-role` below, by reference, plus listing the CI store and reading `build/`, and `vm/` from a
+  host in Ohio. The controller may launch only hosts tagged `Repo=dolphin-labs-hq/dolphin-labs` with it. Films and Maps
+  share those hosts, as any repository added to the Dolphin pool would, so their jobs can read the store too. Nothing secret may be put in it.
 - **`github-actions-terraform`** (main and staging): explicit Deny `*`, no AWS
   authority, state, or secret payload access. Old CodeArtifact token/publisher
   resource-policy grants are removed; repositories and packages are retained.
@@ -1984,7 +1992,8 @@ reconcile ran clean.
   `github-app-runner-instance-role`, whose only permission is to read and then delete the
   bootstrap credential tagged with its own instance ARN. It cannot read any other parameter,
   PAT or secret, list EC2 or network interfaces, write to S3, or touch fcvm's registration
-  table (checked with `simulate-principal-policy`).
+  table (checked with `simulate-principal-policy`). dolphin-labs' hosts have `github-app-runner-dolphin-labs-role`, which can
+  also list and read that repository's CI store, and write nothing there.
 
 **What it cannot do**: register runners or touch webhooks (the per-repo tokens are readable
 only by Pattern C's controller and administrators, verified by `simulate-principal-policy`

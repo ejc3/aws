@@ -6,7 +6,8 @@
 # reaping, their hard lifetimes and the one-instance-per-name rule, a watchdog that errors or stops
 # being invoked must not fail silently. Each watchdog has the same two alarms as member-wbox.tf's:
 # Errors >= 1 in 15 minutes, and Invocations < 1 in 15 minutes with missing data breaching (it runs
-# every 5).
+# every 5). The Ohio dev server's status alarm (ohio-dev.tf) and the CI store's two (dolphin-labs-ci-store.tf) use the
+# Ohio relay as well.
 #
 # WHY A RELAY. An alarm's SNS action must be a topic in the alarm's own region, and the alert topic
 # (cost-alerts, cost-alerts.tf) and its subscriptions live in us-west-1. So the alarms have no action
@@ -108,7 +109,7 @@ resource "aws_cloudwatch_metric_alarm" "parallel_watchdog_ohio_not_running" {
 resource "aws_cloudwatch_event_rule" "watchdog_alarm_relay_ohio" {
   provider    = aws.ohio
   name        = "watchdog-alarm-relay"
-  description = "Send the Ohio watchdog and dev-server alarms to us-west-1, where the alert topic is"
+  description = "Send the Ohio watchdog, dev-server and CI store alarms to us-west-1, where the alert topic is"
   event_pattern = jsonencode(merge(local.watchdog_alarm_pattern, {
     resources = concat(
       [
@@ -116,6 +117,7 @@ resource "aws_cloudwatch_event_rule" "watchdog_alarm_relay_ohio" {
         aws_cloudwatch_metric_alarm.parallel_watchdog_ohio_not_running.arn,
       ],
       aws_cloudwatch_metric_alarm.dev_server_status_ohio[*].arn,
+      [aws_cloudwatch_metric_alarm.dolphin_labs_ci_store_size.arn, aws_cloudwatch_metric_alarm.dolphin_labs_ci_store_requests.arn],
     )
   }))
 }
@@ -155,7 +157,7 @@ resource "aws_iam_role_policy" "watchdog_alarm_relay" {
 # ============================================================ us-west-1: to the alert topic
 resource "aws_cloudwatch_event_rule" "watchdog_alarms" {
   name        = "watchdog-alarms"
-  description = "Publish the relayed watchdog and Ohio dev-server alarms to cost-alerts"
+  description = "Publish the relayed watchdog, Ohio dev-server and CI store alarms to cost-alerts"
   event_pattern = jsonencode(merge(local.watchdog_alarm_pattern, {
     resources = concat(
       [
@@ -165,6 +167,7 @@ resource "aws_cloudwatch_event_rule" "watchdog_alarms" {
         aws_cloudwatch_metric_alarm.parallel_watchdog_ohio_not_running.arn,
       ],
       aws_cloudwatch_metric_alarm.dev_server_status_ohio[*].arn,
+      [aws_cloudwatch_metric_alarm.dolphin_labs_ci_store_size.arn, aws_cloudwatch_metric_alarm.dolphin_labs_ci_store_requests.arn],
     )
   }))
 }
