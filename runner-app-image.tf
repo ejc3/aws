@@ -167,6 +167,26 @@ locals {
         KERNEL_SHA256       = "9241c6ddd43785e3c6a3933c3134d513354daf79dc9487b4443e1604712b52c0"
       }
     }
+
+    # The x86 nested-virtualization lane ([self-hosted, dolphin, nested], dolphin-labs#13147): the same script.
+    # This fcvm is newer than the arm64 image's: it has `snapshot pack`, `snapshot run --from` and the refusal of
+    # the host's metadata service. Keep it in step with dolphin-labs' build/fcvm pins, or a job rebuilds fcvm.
+    "dolphin-labs-nested-runner" = {
+      repo   = "dolphin-labs-hq/dolphin-labs"
+      script = "dolphin-labs-fcvm-runner.sh"
+      versions = {
+        EXPECTED_ARCH       = "x86_64"
+        FCVM_VERSION        = "0.1.0"
+        FCVM_REPO           = "ejc3/fcvm"
+        FCVM_COMMIT         = "0391486644d69194dc2b42e1d87acd41184b3734"
+        FCVM_RUST_TOOLCHAIN = "1.100.1"
+        RUSTUP_INIT_VERSION = "1.29.4"
+        RUSTUP_INIT_SHA256  = "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13"
+        KERNEL_RELEASE      = "kernel-default-7.3.8-x86_64-38d4c185f907"
+        KERNEL_ASSET        = "vmlinux-default-7.3.8-x86_64-38d4c185f907.bin"
+        KERNEL_SHA256       = "e6360e20d609a996458ec0267bd4559c39cd79bae45732887f31e8457b00be79"
+      }
+    }
   }
 }
 

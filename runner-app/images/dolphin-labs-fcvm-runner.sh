@@ -36,8 +36,14 @@ SUBGID_FILE=${SUBGID_FILE:-/etc/subgid}
 GITHUB_MIRROR=${GITHUB_MIRROR:-https://github.com}
 RUSTUP_ARCHIVE_MIRROR=${RUSTUP_ARCHIVE_MIRROR:-https://static.rust-lang.org/rustup/archive}
 
-MUSL_TARGET=aarch64-unknown-linux-musl
-RUSTUP_TRIPLE=aarch64-unknown-linux-gnu
+# arm64 (the bare-metal KVM lane) unless the image's pins say x86_64 (the nested-virtualization lane).
+EXPECTED_ARCH=${EXPECTED_ARCH:-arm64}
+case "$EXPECTED_ARCH" in
+  x86_64) RUST_ARCH=x86_64 ;;
+  *) RUST_ARCH=aarch64 ;;
+esac
+MUSL_TARGET=$RUST_ARCH-unknown-linux-musl
+RUSTUP_TRIPLE=$RUST_ARCH-unknown-linux-gnu
 
 # Exact package set required by dolphin-labs build/fcvm_setup_host.sh + bootstrap.sh NVMe Btrfs setup.
 FCVM_APT_PACKAGES=(
@@ -65,11 +71,11 @@ raise SystemExit(0 if pat.search(output) else 1)
 PY
 }
 
-verify_arm64_host() {
-  case "$(uname -m)" in
-    aarch64|arm64) ;;
+verify_host_arch() {
+  case "$EXPECTED_ARCH/$(uname -m)" in
+    arm64/aarch64|arm64/arm64|x86_64/x86_64) ;;
     *)
-      echo "dolphin-labs-fcvm-runner: FATAL: expected arm64/aarch64 builder, got $(uname -m)" >&2
+      echo "dolphin-labs-fcvm-runner: FATAL: expected $EXPECTED_ARCH builder, got $(uname -m)" >&2
       return 1
       ;;
   esac
@@ -77,8 +83,11 @@ verify_arm64_host() {
 
 install_packages() {
   apt-get -o DPkg::Lock::Timeout=300 update -q
+  local extra=()
+  # What the newer fcvm the x86 image pins also needs: nft for its TUN stack, skopeo for container images.
+  if [ "$EXPECTED_ARCH" = x86_64 ]; then extra=(nftables skopeo); fi
   DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends \
-    "${FCVM_APT_PACKAGES[@]}"
+    "${FCVM_APT_PACKAGES[@]}" "${extra[@]}"
 }
 
 install_kernel() {
@@ -95,7 +104,7 @@ install_kernel() {
 }
 
 install_rust_and_fcvm() {
-  verify_arm64_host
+  verify_host_arch
   local work_tmp rustup_init cargo_bin src_dir fcvm_bin_dir fc_agent_bin kernel_dir
   local built_fcvm built_agent built_ver built_bsha built_asha
   work_tmp=$(mktemp -d "${TMPDIR:-/tmp}/fcvm-build.XXXXXX")
@@ -256,7 +265,7 @@ main() {
   : "${FCVM_VERSION:?}" "${FCVM_REPO:?}" "${FCVM_COMMIT:?}" "${FCVM_RUST_TOOLCHAIN:?}"
   : "${RUSTUP_INIT_VERSION:?}" "${RUSTUP_INIT_SHA256:?}"
   : "${KERNEL_RELEASE:?}" "${KERNEL_ASSET:?}" "${KERNEL_SHA256:?}"
-  verify_arm64_host
+  verify_host_arch
   install_packages
   install_kernel
   install_rust_and_fcvm

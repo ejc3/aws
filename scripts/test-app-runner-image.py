@@ -1042,9 +1042,12 @@ class DolphinFcvmImageScriptTests(unittest.TestCase):
         self.assertNotEqual(out2.returncode, 0)
 
         tmp3, commit3, _, rustup_sha3 = self.fixture(arch="x86_64")
-        out3 = self.run_steps(tmp3, "verify_arm64_host")
+        out3 = self.run_steps(tmp3, "verify_host_arch")
         self.assertNotEqual(out3.returncode, 0)
         self.assertIn("expected arm64", out3.stderr)
+
+        x86 = self.run_steps(tmp3, 'verify_host_arch && echo "$MUSL_TARGET"', EXPECTED_ARCH="x86_64")
+        self.assertEqual(x86.stdout.strip(), "x86_64-unknown-linux-musl", x86.stderr)
 
         tmp4, commit4, _, rustup_sha4 = self.fixture(wrong_version=True)
         out4 = self.run_steps(

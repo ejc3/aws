@@ -681,6 +681,7 @@ locals {
     DOLPHIN_POOL_REPOS    = jsonencode(local.dolphin_runner_pool_repos)
     DOLPHIN_PROD_GROUP_ID = local.dolphin_runner_pool_active ? github_actions_runner_group.dolphin_production[0].id : "0"
     DOLPHIN_KVM_MAX       = tostring(var.dolphin_fcvm_kvm_max_runners)
+    DOLPHIN_NESTED_MAX    = tostring(var.dolphin_nested_kvm_max_runners) # 0: the nested lane is off
 
     # The budget buckets (locals above): one item per group in BUDGET_TABLE.
     BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name
@@ -1742,6 +1743,17 @@ variable "enable_dolphin_runner_pool" {
   description = "Switch the initial Dolphin Linux repositories to organization registration after approving the runners App's organization permission"
   type        = bool
   default     = true
+}
+
+variable "dolphin_nested_kvm_max_runners" {
+  description = "Maximum concurrent x86 nested-virtualization runners for dolphin-labs-hq/dolphin-labs, [self-hosted, dolphin, nested] (0, the default, disables the lane)"
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.dolphin_nested_kvm_max_runners >= 0 && var.dolphin_nested_kvm_max_runners <= 4 && floor(var.dolphin_nested_kvm_max_runners) == var.dolphin_nested_kvm_max_runners
+    error_message = "dolphin_nested_kvm_max_runners must be an integer between 0 and 4."
+  }
 }
 
 variable "dolphin_fcvm_kvm_max_runners" {

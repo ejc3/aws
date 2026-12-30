@@ -107,6 +107,16 @@ KVM_LANE_CLAIM = '__kvm__'
 KVM_REQUIRED_LABELS = frozenset({'self-hosted', 'linux', 'arm64', 'kvm', 'fcvm'})
 KVM_REGISTER_LABELS = ('kvm', 'fcvm')
 KVM_BOOT_GRACE = timedelta(minutes=15)
+# Opt-in x86 lane with nested virtualization on virtual machines (dolphin-labs #13147): [self-hosted, dolphin, nested].
+# Off unless DOLPHIN_NESTED_MAX is set. One processor generation (a VM snapshot restores only on the processor type
+# it was made on), each type with local NVMe for fcvm's btrfs store, launched only where AWS offers them.
+NESTED_REPO = PROD_REPO
+NESTED_SIZE = 'nested'
+NESTED_TYPES = ('c8id.8xlarge', 'm8id.8xlarge', 'r8id.8xlarge')
+NESTED_REGIONS = ('us-east-2',)
+NESTED_VCPUS = 32
+NESTED_MAX_LIMIT = 4
+NESTED_IMAGE = 'dolphin-labs-nested-runner'
 # The events a production release's run may come from (dolphin-labs cloudflare-stage.yml's triggers, and a push).
 PROD_EVENTS = ('push', 'workflow_dispatch', 'workflow_run', 'repository_dispatch')
 # The Dolphin pool's absolute backstop, above every budget group's burst ceiling (runner-app.tf). Raised from 24 hosts
@@ -413,6 +423,14 @@ def config():
         cfg['kvm_max'] = kvm_max
         cfg['sizes'] = {**cfg['sizes'], KVM_SIZE: list(KVM_TYPES)}
         cfg['vcpus'] = {**cfg['vcpus'], KVM_SIZE: KVM_VCPUS}
+    nested_max = int(os.environ.get('DOLPHIN_NESTED_MAX') or '0')
+    if nested_max < 0 or nested_max > NESTED_MAX_LIMIT:
+        raise RuntimeError('invalid Dolphin nested runner configuration')
+    if nested_max and NESTED_REPO in repos:
+        cfg = repos[NESTED_REPO]
+        cfg['nested_max'] = nested_max
+        cfg['sizes'] = {**cfg['sizes'], NESTED_SIZE: list(NESTED_TYPES)}
+        cfg['vcpus'] = {**cfg['vcpus'], NESTED_SIZE: NESTED_VCPUS}
     return repos, launch_networks()
 
 
@@ -1413,7 +1431,7 @@ def save_scan_cursor(repo, cursor):
 # waiting: not reached (None), deferred, at a cap, or every pool refused ('failed'). Not one whose launch raised
 # ('error'): it raises again, first in the tick's oldest-first order every minute; the reconcile keeps retrying it.
 WAITING_PREFIX = 'queue/'
-WAITING_OUTCOMES = (None, 'deferred', 'cap', 'kvm cap', 'failed', 'host taken')
+WAITING_OUTCOMES = (None, 'deferred', 'cap', 'kvm cap', 'nested cap', 'failed', 'host taken')
 WAITING_MAX_AGE = 5 * 60   # two and a half reconciles: an older list is stale and the next reconcile writes a new one
 WAITING_MAX_JOBS = 100     # bounds the item (DynamoDB's 400 KB) and the tick's work; the oldest are kept
 
@@ -1737,7 +1755,7 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
     fallback-refused), so a region that keeps refusing is seen even while the fallback launches."""
     networks = as_networks(subnets)
     regions = [n['region'] for n in networks]
-    kvm = size == KVM_SIZE
+    kvm, nested = size == KVM_SIZE, size == NESTED_SIZE
     labels = ','.join(KVM_REGISTER_LABELS) if kvm else f"{cfg['label']},{size}"
     org_group = None if kvm else cfg.get('org_group')
     # EC2 accepts 16 KiB before base64 encoding. cloud-init decompresses these bytes at boot.
@@ -1746,9 +1764,11 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
     last_error, attempt = None, 0
     refused = refused_pools()
     image_in = runner_images(repo, cfg, regions, arch='arm64' if kvm else 'x86_64',
-                             image_name=KVM_IMAGE if kvm else None)
+                             image_name=KVM_IMAGE if kvm else NESTED_IMAGE if nested else None)
     pools = [(n['region'], n['security_group_id'], subnet, t) for n in networks for t in cfg['sizes'][size]
-             for subnet in n['subnets']]
+             for subnet in n['subnets'] if not nested or n['region'] in NESTED_REGIONS]
+    # Only a nested host asks for the processor extensions; every other launch is as it was.
+    options = {'CpuOptions': {'NestedVirtualization': 'enabled'}} if nested else {}
     # Stable: the refused pools keep their order among themselves, and so do the others; a refused pool goes behind
     # every other region's pools too, so a region whose pools just refused sends the next launch to the next region.
     pools.sort(key=lambda p: f"{p[3]}@{p[2]['availability_zone']}" in refused)
@@ -1800,6 +1820,7 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
                 MetadataOptions={'HttpTokens': 'required', 'HttpEndpoint': 'enabled', 'HttpPutResponseHopLimit': 1,
                                  'InstanceMetadataTags': 'enabled'},
                 InstanceInitiatedShutdownBehavior='terminate',
+                **options,
                 InstanceMarketOptions={'MarketType': 'spot', 'SpotOptions': {'SpotInstanceType': 'one-time'}},
                 TagSpecifications=[
                     {'ResourceType': 'instance', 'Tags': [
@@ -1819,6 +1840,8 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
         except Exception as error:
             last_error = error
             code = (getattr(error, 'response', None) or {}).get('Error', {}).get('Code')
+            if nested and type(error).__name__ == 'ParamValidationError':
+                code = 'ParamValidationError'   # this runtime's SDK lacks the field: nothing was sent, so say so loudly
             if code in CAPACITY_CODES:
                 print(f"{repo}: {instance_type} in {subnet['availability_zone']} ({region}) refused: {code}")
                 remember_refused(refused, instance_type, subnet['availability_zone'])
@@ -1887,7 +1910,7 @@ def settle(repo, instance_id, instance_type, subnet, job_id, labels, token, regi
 
 
 # ---------------------------------------------------------------- policy
-def claim(repo, job_id, vcpus, *, production=False, kvm=False):
+def claim(repo, job_id, vcpus, *, production=False, kvm=False, nested=False):
     """The claim's nonce if this invocation may launch for the job (see CLAIM_SECONDS), else None.
 
     The claim records the vCPUs of the host it launches, so a launch EC2 does not list yet counts its own size against
@@ -1897,6 +1920,8 @@ def claim(repo, job_id, vcpus, *, production=False, kvm=False):
         nonce = 'prod-' + nonce  # the consistent claim identifies the single lane before EC2 lists the host
     elif kvm:
         nonce = 'kvm-' + nonce   # identifies in-flight KVM metal launches before EC2 lists the host
+    elif nested:
+        nonce = 'nv-' + nonce    # identifies in-flight nested launches for their cap
     try:
         dynamodb.put_item(
             TableName=os.environ['CLAIMS_TABLE'],
@@ -2267,6 +2292,7 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=Fal
     kvm = size == KVM_SIZE
     if kvm and (repo != KVM_REPO or not cfg.get('kvm_max')):
         return 'ineligible kvm job', None, None
+    nested = size == NESTED_SIZE
     max_hosts, max_vcpus, mode = int(cfg['max']), cfg.get('max_vcpus'), ''
     if budget:
         # Refill and drain to now, and decide the mode counting the host this job would add.
@@ -2299,6 +2325,13 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=Fal
             print(f"{repo}: at its KVM cap of {cfg['kvm_max']} runners; job {job_id} waits{mode}")
             count_refusal('kvm-hosts')
             return 'kvm cap', None, None
+    if nested:
+        # Decisions of one cap scope are serialized (decision_lock), so hosts plus unseen claims hold the cap.
+        up = {i['InstanceId'] for i in running if tag(i, 'Size') == NESTED_SIZE}
+        pending = {job for job in unseen if claimed[job][0].startswith('nv-')}
+        if len(up) + len(pending) >= int(cfg.get('nested_max') or 0):
+            print(f"{repo}: at its nested cap of {cfg.get('nested_max') or 0} runners; job {job_id} waits{mode}")
+            return 'nested cap', None, None
     if len(in_use) >= max_hosts:
         print(f"{repo}: at its cap of {max_hosts} runners; job {job_id} waits{mode}")
         return 'cap', None, None
@@ -2359,7 +2392,7 @@ def decide(repo, cfg, pat, job_id, size, live, busy, record=None, *, recheck=Fal
         finally:
             release(repo, KVM_LANE_CLAIM, lane)
     else:
-        nonce = claim(repo, job_id, need, production=False)
+        nonce = claim(repo, job_id, need, production=False, nested=nested)
     if not nonce:
         return 'claimed', None, None
     return None, nonce, need
@@ -2522,7 +2555,7 @@ def reap(repo, cfg, pat, live, runners, complete=True, pooled_dead=None, sweep_o
         age = t - instance['LaunchTime']
         runner = runners.get(instance_id)
         reason, idle = None, False
-        boot_grace = KVM_BOOT_GRACE if tag(instance, 'Size') == KVM_SIZE else BOOT_GRACE
+        boot_grace = KVM_BOOT_GRACE if tag(instance, 'Size') in (KVM_SIZE, NESTED_SIZE) else BOOT_GRACE
         if age > MAX_LIFETIME:
             reason = f'older than {MAX_LIFETIME}'
         elif runner is None and complete and age > boot_grace and not registered_now(repo, instance_id, pat, path):
@@ -3665,7 +3698,7 @@ FREE_SECONDS = 3 * 60           # a machine up for longer has taken a job, or ne
 PRUNED = 80                     # old items a sweep deletes at most, two for each job: more than 40 do not start in a minute
 OPEN_GONE = ('not queued', 'ineligible production job', 'ineligible kvm job')
 STARTED = ('in_progress', 'completed')   # GitHub's word that a job does not wait any more
-LANES = (PROD_SIZE, KVM_SIZE)   # they wait for their own lane by design, whatever room the pool has
+LANES = (PROD_SIZE, KVM_SIZE, NESTED_SIZE)   # they wait for their own lane by design, whatever room the pool has
 
 
 def listening():
@@ -3830,7 +3863,7 @@ def short_of_hosts(repos, book, hosts):
     free, own = collections.Counter(), set()
     for host in hosts:
         repo, size, by = tag(host, 'Repo'), tag(host, 'Size'), book['ran'].get(host['InstanceId'], (None,))[0]
-        boot = KVM_BOOT_GRACE.total_seconds() if size == KVM_SIZE else FREE_SECONDS
+        boot = KVM_BOOT_GRACE.total_seconds() if size in (KVM_SIZE, NESTED_SIZE) else FREE_SECONDS
         if by is None and repo in repos and t - host['LaunchTime'].timestamp() < boot:
             free[pool(repo, size)] += 1
         if by in (None, tag(host, 'JobId')):
@@ -3901,7 +3934,8 @@ def with_room(repos, book, hosts, jobs, later=()):
         slow = bool(group and throttled[group] and size != PROD_SIZE)   # production does not wait for the budget
         most, vcpus = limits(cfg, slow) if group else (int(cfg['max']), cfg.get('max_vcpus'))
         room = (counter[repo, 'hosts'] < most and (vcpus is None or counter[repo, 'vcpus'] + need <= int(vcpus))
-                and (size != KVM_SIZE or counter[repo, KVM_SIZE] < int(cfg.get('kvm_max') or 0)))
+                and (size != KVM_SIZE or counter[repo, KVM_SIZE] < int(cfg.get('kvm_max') or 0))
+                and (size != NESTED_SIZE or counter[repo, NESTED_SIZE] < int(cfg.get('nested_max') or 0)))
         budget_holds = False
         if room and slow:   # one host of any size may run alone, as in group_capacity_check()
             free = int(budget_groups()[group]['throttled_vcpus']) - counter[scope, 'vcpus']

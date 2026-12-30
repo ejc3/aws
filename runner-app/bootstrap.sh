@@ -122,9 +122,32 @@ sysctl -w kernel.unprivileged_userns_clone=1 || true
 # credential or registering with GitHub: a host without /dev/kvm, local NVMe Btrfs scratch, tmpfs,
 # or delegated cgroup v2 controllers refuses to register and powers off.
 KVM_HOST=0
+NESTED_HOST=0
 case ",$LABELS," in
   *,kvm,*) KVM_HOST=1 ;;
+  *,nested,*) KVM_HOST=1 NESTED_HOST=1 ;;
 esac
+
+# A nested host runs a pull request's code in VMs whose rootless network traffic is made by host processes of the
+# runner user, which a hop limit of 1 does not stop (dolphin-labs #13147). Refuse that user the instance metadata
+# service, and anything forwarded to it, before the runner registers; if the rule cannot be set, do not register.
+if [ "$NESTED_HOST" = 1 ]; then
+  command -v nft >/dev/null 2>&1 || { apt-get update -q && apt-get install -y -q nftables; }
+  nft -f - <<'NFT_EOF'
+table inet github_runner_metadata {
+  chain output {
+    type filter hook output priority 0; policy accept;
+    meta skuid runner ip daddr 169.254.169.254 reject
+    meta skuid runner ip6 daddr fd00:ec2::254 reject
+  }
+  chain forward {
+    type filter hook forward priority 0; policy accept;
+    ip daddr 169.254.169.254 reject
+    ip6 daddr fd00:ec2::254 reject
+  }
+}
+NFT_EOF
+fi
 
 if [ "$KVM_HOST" = 1 ]; then
   KVM_DEVICE=${FCVM_KVM_DEVICE:-/dev/kvm}
