@@ -1453,14 +1453,19 @@ To onboard a new rented MacRun unit safely without breaking simulator jobs (#146
    and `/Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist` (every 30 min as root), which restarts
    `fseventsd` whenever its resident or compressed memory reaches 512 MiB (#1725: a 22-day `fseventsd` leak on
    `macrun-unit-06` consumed ~19 GiB and starved parallel iOS Simulators).
-3. `--verify` tests the toolchain under the runner service's exact `.path` (`env -i`), requires the Xcode that
+3. `--disable-spotlight` places `~/actions-runner/_work/.metadata_never_index` as `runner` and disables Spotlight
+   indexing and activity on `/System/Volumes/Data` via `mdutil` as root (#1788: `mds` and `mds_stores` indexed runner
+   checkouts and burned ~23 CPU-hours on `macrun-unit-06`).
+4. `--verify` tests the toolchain under the runner service's exact `.path` (`env -i`), requires the Xcode that
    dolphin-labs' workflows pin (27.2, 27B52) to be the selected one, creates and boots a throwaway
    `iOS 26.5` simulator, plays a CoreAudio test, checks free disk (`>= 50 GiB`), confirms zero code-signing identities,
-   and confirms `fseventsd-guard` is installed, valid (`plutil -lint`), and loaded in `launchd`. (Running with no mode
-   flag runs `--provision`, `--install-fseventsd-guard`, and `--verify` in order.)
-4. `--register` runs `--verify` first and registers the runner in **staged** mode with only its unit label
+   confirms `fseventsd-guard` is installed, valid (`plutil -lint`), and loaded in `launchd`, confirms Spotlight indexing
+   is disabled on `/System/Volumes/Data` with `~/actions-runner/_work/.metadata_never_index`, and runs `--hw-check`.
+   (Running with no mode flag runs `--provision`, `--install-fseventsd-guard`, `--disable-spotlight`, and `--verify` in
+   order.)
+5. `--register` runs `--verify` first and registers the runner in **staged** mode with only its unit label
    (`macrun-unit-NN`), so it cannot pull queued CI jobs until targeted smoke jobs pass.
-5. `--promote` re-runs `--verify`, checks the runner is `online`, and adds `ios-pool`, `ios-simulator`, `ios-fast`,
+6. `--promote` re-runs `--verify`, checks the runner is `online`, and adds `ios-pool`, `ios-simulator`, `ios-fast`,
    `ios-audio`, and `bare-metal`; then add the unit to `runner-app.tf`, `scripts/simulator-listeners.sh`, and
    `scripts/bare-metal-runners.sh`.
 

@@ -163,9 +163,68 @@ class MacRunSetupTests(unittest.TestCase):
         self.assertIn("/usr/bin/mdutil -i off /System/Volumes/Data", decoded)
         self.assertIn("/usr/bin/mdutil -d /System/Volumes/Data", decoded)
         self.assertIn("/usr/bin/mdutil -s /System/Volumes/Data", decoded)
+        self.assertIn('<<<"$status"', decoded)
         self.assertNotIn("actions-runner", decoded)
         self.assertNotIn("mdutil -E", decoded)
         self.assertNotIn("mdutil -X", decoded)
+
+    def test_sudo_stdin_rejects_empty_and_accepts_password_without_trailing_newline(self):
+        for empty_in in ("", "\n"):
+            res, ssh_calls, _ = self.run_script(
+                ["macrun-unit-06", "runner@100.88.71.75", "--install-fseventsd-guard"],
+                env_extra={"MACRUN_SUDO_STDIN": "1"},
+                stdin_text=empty_in,
+            )
+            self.assertNotEqual(res.returncode, 0, repr(empty_in))
+            self.assertEqual(ssh_calls, [], repr(empty_in))
+
+        res_no_nl, ssh_calls, _ = self.run_script(
+            ["macrun-unit-06", "runner@100.88.71.75", "--install-fseventsd-guard"],
+            env_extra={"MACRUN_SUDO_STDIN": "1"},
+            stdin_text="FAKE_SUDO_PASS",
+        )
+        self.assertEqual(res_no_nl.returncode, 0, res_no_nl.stderr)
+        self.assertEqual(len(ssh_calls), 1)
+        self.assertEqual(ssh_calls[0]["stdin"], "FAKE_SUDO_PASS\n")
+
+    def test_verify_spotlight_check_handles_multiline_mdutil_and_marker_symlinks(self):
+        _, ssh_calls, _ = self.run_script(["macrun-unit-17", "runner@100.79.165.111", "--verify"])
+        check = ssh_calls[0]["stdin"]
+        snippet = (
+            check[check.index("fail() {"):].splitlines()[0] + "\n"
+            + check[check.index('echo "[verify] 7. Spotlight'):check.index("\nCHECK")]
+        )
+        # Replace macOS absolute binary paths with stubbed PATH lookups for offline Linux execution.
+        snippet = snippet.replace("/usr/bin/mdutil", "mdutil").replace("/usr/bin/grep", "grep")
+
+        cases = [
+            ("/System/Volumes/Data:\n\tIndexing disabled.\n", 0, "file", True),
+            ("/System/Volumes/Data:\n\tIndexing and searching disabled.\n\textra trailing line\n", 0, "file", True),
+            ("/System/Volumes/Data:\n\tIndexing enabled.\n", 0, "file", False),
+            ("Error: unknown indexing state.\n", 1, "file", False),
+            ("/System/Volumes/Data:\n\tIndexing disabled.\n", 0, "missing", False),
+            ("/System/Volumes/Data:\n\tIndexing disabled.\n", 0, "symlink", False),
+        ]
+        for md_out, md_rc, marker_kind, expected_ok in cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp, "home")
+                work = home / "actions-runner" / "_work"
+                work.mkdir(parents=True)
+                marker = work / ".metadata_never_index"
+                if marker_kind == "file":
+                    marker.write_text("")
+                elif marker_kind == "symlink":
+                    target = Path(tmp, "target")
+                    target.write_text("")
+                    marker.symlink_to(target)
+                bin_dir = Path(tmp, "bin")
+                bin_dir.mkdir()
+                md = bin_dir / "mdutil"
+                md.write_text(f"#!/usr/bin/env bash\nprintf '%s' {json.dumps(md_out)}\nexit {md_rc}\n")
+                md.chmod(0o755)
+                env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}:{os.environ['PATH']}")
+                res = subprocess.run(["bash", "-euo", "pipefail", "-c", snippet], env=env, capture_output=True, text=True)
+                self.assertEqual(res.returncode == 0, expected_ok, (md_out, md_rc, marker_kind, res.stderr))
 
     def assert_valid_guard_installer_payload(self, installer_text):
         self.assertIn("exec </dev/null", installer_text)

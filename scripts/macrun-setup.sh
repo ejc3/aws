@@ -69,7 +69,8 @@ run_remote_root_script() {
   local script="$1"
   if [ "${MACRUN_SUDO_STDIN:-0}" = "1" ]; then
     if [ "$SUDO_PASS_READ" -eq 0 ]; then
-      IFS= read -r SUDO_PASS || { echo "MACRUN_SUDO_STDIN=1 requires a sudo password line on stdin" >&2; exit 1; }
+      IFS= read -r SUDO_PASS || [ -n "$SUDO_PASS" ]
+      [ -n "$SUDO_PASS" ] || { echo "MACRUN_SUDO_STDIN=1 requires a non-empty sudo password line on stdin" >&2; exit 1; }
       SUDO_PASS_READ=1
     fi
     # sudo -k forces -S to consume the password line from stdin; exec </dev/null closes stdin inside root's shell;
@@ -116,6 +117,7 @@ printf '/opt/homebrew/opt/python@3.12/bin:/opt/homebrew/opt/node@22/bin:/opt/hom
 [ ! -L "\$HOME/actions-runner/_work" ] || { echo "refusing symlink at \$HOME/actions-runner/_work" >&2; exit 1; }
 mkdir -p "\$HOME/actions-runner/_work"
 [ ! -L "\$HOME/actions-runner/_work/.metadata_never_index" ] || { echo "refusing symlink at \$HOME/actions-runner/_work/.metadata_never_index" >&2; exit 1; }
+[ ! -e "\$HOME/actions-runner/_work/.metadata_never_index" ] || [ -f "\$HOME/actions-runner/_work/.metadata_never_index" ] || { echo "refusing non-regular file at \$HOME/actions-runner/_work/.metadata_never_index" >&2; exit 1; }
 : > "\$HOME/actions-runner/_work/.metadata_never_index"
 echo "[macrun-setup] provision complete"
 REMOTE
@@ -216,6 +218,7 @@ remote_disable_spotlight() {
 [ ! -L "$HOME/actions-runner/_work" ] || { echo "refusing symlink at $HOME/actions-runner/_work" >&2; exit 1; }
 mkdir -p "$HOME/actions-runner/_work"
 [ ! -L "$HOME/actions-runner/_work/.metadata_never_index" ] || { echo "refusing symlink at $HOME/actions-runner/_work/.metadata_never_index" >&2; exit 1; }
+[ ! -e "$HOME/actions-runner/_work/.metadata_never_index" ] || [ -f "$HOME/actions-runner/_work/.metadata_never_index" ] || { echo "refusing non-regular file at $HOME/actions-runner/_work/.metadata_never_index" >&2; exit 1; }
 : > "$HOME/actions-runner/_work/.metadata_never_index"
 REMOTE
 
@@ -232,7 +235,7 @@ umask 022
 
 status=$(/usr/bin/mdutil -s /System/Volumes/Data)
 printf '%s\n' "$status"
-printf '%s\n' "$status" | /usr/bin/grep -qiE 'Indexing( and searching)? disabled' || {
+/usr/bin/grep -qiE 'Indexing( and searching)? disabled' <<<"$status" || {
   echo "Spotlight indexing is still enabled on /System/Volumes/Data" >&2
   exit 1
 }
@@ -327,7 +330,8 @@ echo "[verify] 6. fseventsd memory guard installed and loaded (#1725)"
 /bin/launchctl print system/com.dolphinlabs.fseventsd-guard >/dev/null 2>&1 || fail "com.dolphinlabs.fseventsd-guard is not loaded (run --install-fseventsd-guard)"
 
 echo "[verify] 7. Spotlight indexing disabled on /System/Volumes/Data (#1788)"
-/usr/bin/mdutil -s /System/Volumes/Data | /usr/bin/grep -qiE 'Indexing( and searching)? disabled' || fail "Spotlight indexing is enabled on /System/Volumes/Data (run --disable-spotlight)"
+spotlight_status=\$(/usr/bin/mdutil -s /System/Volumes/Data) || fail "mdutil -s /System/Volumes/Data failed"
+/usr/bin/grep -qiE 'Indexing( and searching)? disabled' <<<"\$spotlight_status" || fail "Spotlight indexing is enabled on /System/Volumes/Data (run --disable-spotlight): \$spotlight_status"
 [ -d "\$HOME/actions-runner" ] && [ ! -L "\$HOME/actions-runner" ] && [ ! -L "\$HOME/actions-runner/_work" ] && [ ! -L "\$HOME/actions-runner/_work/.metadata_never_index" ] && [ -f "\$HOME/actions-runner/_work/.metadata_never_index" ] || fail "missing ~/actions-runner/_work/.metadata_never_index (run --disable-spotlight)"
 CHECK
 
