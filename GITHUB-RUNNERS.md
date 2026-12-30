@@ -1648,7 +1648,7 @@ deployment preceded bootstrap publication; the PAT grant and broad runner SSM at
 remained until real CI acceptance and old-boot drain. This source contains the later
 [gated IAM cutoff](#runner-iam-cutoff), so do not republish a legacy PAT-reading document.
 The independent `iam:PassRole` escalation is closed: fcvm's controller may pass only
-`github-runner-instance-role`, and Pattern C's only `github-app-runner-instance-role`, each
+`github-runner-instance-role`, and Pattern C's only `github-app-runner-instance-role` (dolphin-labs' hosts `github-app-runner-dolphin-labs-role`), each
 only to EC2. Explicit denies protect against another policy allowing any other role or
 service.
 
@@ -1806,7 +1806,7 @@ reviewed Terraform removal plan after both acceptance stages pass.
 |--|--|--|--|--|
 | **GitHub PAT** | `/github-runner/pat`, SSM `SecureString` | GitHub-issued, stored in AWS | `github-runner-lambda-role` after the gated IAM cutoff; legacy job-host access is removed in that stage | populated out of band; refresh can persist it in protected TF state despite `ignore_changes = [value]` |
 | **Webhook HMAC** | `random_password.github_webhook` → Lambda env `WEBHOOK_SECRET` *and* the GitHub hook's `configuration.secret` | shared, both sides | the webhook Lambda; GitHub signs with it | Terraform generates it; both sides written in one apply. Rotate with `terraform apply -replace='random_password.github_webhook[0]'` |
-| **Registration token** | controller-created instance-bound SSM parameter, deleted before job startup | GitHub-issued, short-lived | the controller that created it and that booting instance (`github-runner-instance-role` for fcvm, `github-app-runner-instance-role` for Pattern C) | GitHub API, ~1h lifetime; controller removes expired leftovers |
+| **Registration token** | controller-created instance-bound SSM parameter, deleted before job startup | GitHub-issued, short-lived | the controller that created it and that booting instance (`github-runner-instance-role` for fcvm, `github-app-runner-instance-role` for Pattern C, `github-app-runner-dolphin-labs-role` for dolphin-labs' hosts there) | GitHub API, ~1h lifetime; controller removes expired leftovers |
 | **OIDC federation** | no secret — thumbprint pinned on the provider | GitHub asserts, AWS verifies | n/a | exact owner-approved environment trust on `github-actions-ami-builder` |
 | **`dev_to_runner` SSH key** | private in SSM `SecureString` `/dev-servers/runner-ssh-key`, public baked into runner `authorized_keys` | AWS-internal (dev box → runner) | dev-server role fetches the private key | TF-generated `tls_private_key` (ED25519) |
 | **`fcvm-ec2` keypair** | EC2 keypair `fcvm-ec2` (launch `KeyName`); public key baked into runner `authorized_keys` | AWS-internal (operator → runner) | whoever holds `~/.ssh/fcvm-ec2` (the jumpbox operator) | manual EC2 keypair, never rotated |
@@ -1882,7 +1882,7 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
 - **`github-app-runner-dolphin-labs-role`** (`dolphin-labs-ci-store.tf`; dolphin-labs' own hosts in Pattern C): the policy of
   `github-app-runner-instance-role` below, by reference, plus listing the CI store and reading `build/`, and `vm/` from a
   host in Ohio. The controller may launch only hosts tagged `Repo=dolphin-labs-hq/dolphin-labs` with it. Films and Maps
-  share those hosts, so their jobs can read the store too. Nothing secret may be put in it.
+  share those hosts, as any repository added to the Dolphin pool would, so their jobs can read the store too. Nothing secret may be put in it.
 - **`github-actions-terraform`** (main and staging): explicit Deny `*`, no AWS
   authority, state, or secret payload access. Old CodeArtifact token/publisher
   resource-policy grants are removed; repositories and packages are retained.

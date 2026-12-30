@@ -15,7 +15,8 @@
 # other's prefix.
 # WHO READS. dolphin-labs' app runners, by their instance role: so any code a job there runs, a pull request's and its
 # dependencies' included. dolphin-films and dolphin-maps share those hosts (GITHUB-RUNNERS.md, "Dolphin organization Linux
-# pool"), so their jobs can read it when GitHub gives them one. No job of another owner can. Nothing secret may be put here.
+# pool"), as any repository added to that pool would, so their jobs can read it when GitHub gives them one. No job of
+# another owner can. Nothing secret may be put here.
 #
 # THREE RULES FOR THE WRITING WORKFLOWS, which nothing here can hold them to: never a pull_request_target trigger or any
 # other way to check out a branch that is not main (such a run carries main's identity); no artifact or cache that a pull
