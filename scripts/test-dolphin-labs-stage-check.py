@@ -30,21 +30,39 @@ class AccessTests(unittest.TestCase):
         app = block(TF, "cloudflare_zero_trust_access_application", "dolphin_labs_stage_check")
         self.assertRegex(app, r'(?m)^  domain\s*= "dolphin-labs-stage\.cc-games\.workers\.dev"$')
         self.assertNotRegex(app, r'\b(destinations|self_hosted_domains)\s*=')
-        # The same staging Worker on its dolphin-labs.dev hostname (dolphin-labs-stage-zone.tf, dolphin-labs#3501) is the one
-        # other application that admits the CI token, with the same four policies; nothing else may name it.
-        self.assertEqual(EVERYTHING.count(policy_id), 2)
-        zone = block((ROOT / "dolphin-labs-stage-zone.tf").read_text(), "cloudflare_zero_trust_access_application",
-                     "dolphin_labs_stage_zone")
+        # The same staging Worker on its dolphin-labs.dev hostname (dolphin-labs-stage-zone.tf, dolphin-labs#3501), and the
+        # Worker ahead of it (dolphin-front-stage, dolphin-labs#13103), are the only other applications that admit the CI
+        # token, with the same four policies; nothing else may name it.
+        self.assertEqual(EVERYTHING.count(policy_id), 3)
+        stage_zone = (ROOT / "dolphin-labs-stage-zone.tf").read_text()
+        front = block(stage_zone, "cloudflare_zero_trust_access_application", "dolphin_front_stage")
+        self.assertIn("domain           = local.dolphin_front_stage_hostname", front)
+        self.assertNotRegex(front, r'\b(destinations|self_hosted_domains)\s*=')
+        self.assertIn('dolphin_front_stage_hostname     = "gww-front-stage.dolphin-labs.dev"', stage_zone)
+        front_sub = block(stage_zone, "cloudflare_workers_script_subdomain", "dolphin_front_stage")
+        self.assertIn('script_name      = "dolphin-front-stage"', front_sub)
+        self.assertIn("enabled          = false", front_sub)
+        self.assertIn("previews_enabled = false", front_sub)
+        self.assertIn("to = cloudflare_workers_script_subdomain.dolphin_front_stage", stage_zone)
+        self.assertIn('id = "${var.cloudflare_account_id}/dolphin-front-stage"', stage_zone)
+        domain = block(stage_zone, "cloudflare_workers_custom_domain", "dolphin_front_stage")
+        self.assertIn("zone_id    = var.dolphin_zone_id", domain)
+        self.assertIn("hostname   = local.dolphin_front_stage_hostname", domain)
+        self.assertIn('service    = "dolphin-front-stage"', domain)
+        self.assertIn("cloudflare_zero_trust_access_application.dolphin_front_stage", domain)
+        self.assertIn("cloudflare_workers_script_subdomain.dolphin_front_stage", domain)
+        zone = block(stage_zone, "cloudflare_zero_trust_access_application", "dolphin_labs_stage_zone")
         self.assertIn("domain           = local.dolphin_labs_stage_zone_hostname", zone)
-        self.assertIn('dolphin_labs_stage_zone_hostname = "gww-stage.dolphin-labs.dev"',
-                      (ROOT / "dolphin-labs-stage-zone.tf").read_text())
-        self.assertIn('service    = "dolphin-labs-stage"', (ROOT / "dolphin-labs-stage-zone.tf").read_text())
+        self.assertNotRegex(zone, r'\b(destinations|self_hosted_domains)\s*=')
+        self.assertIn('dolphin_labs_stage_zone_hostname = "gww-stage.dolphin-labs.dev"', stage_zone)
+        self.assertIn('service    = "dolphin-labs-stage"', stage_zone)
         self.assertEqual(EVERYTHING.count("cloudflare_zero_trust_access_service_token.dolphin_labs_stage_check.id"), 1)
         shared = block(STAGE, "cloudflare_zero_trust_access_application", "workers_stage")
         policy = r"id\s*=\s*(cloudflare_zero_trust_access_policy\.\w+\.id),?\s+precedence\s*=\s*(\d+)"
         self.assertNotIn(policy_id, shared)
         self.assertEqual(re.findall(policy, app), re.findall(policy, shared) + [(policy_id, "4")])
         self.assertEqual(re.findall(policy, zone), re.findall(policy, app))
+        self.assertEqual(re.findall(policy, front), re.findall(policy, app))
         self.assertIn('for name in local.workers_stage_names', shared)
         self.assertIn('"dolphin-labs-stage"', STAGE)
 
