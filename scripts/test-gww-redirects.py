@@ -96,10 +96,17 @@ class ServingTests(unittest.TestCase):
         self.assertNotRegex(self.CODE, r"(?i)vercel-dns|76\.76\.21\.\d+")
 
     def test_the_routes_are_unconditional_and_go_to_the_production_worker(self):
-        self.assertIn('gww_worker = "dolphin-labs-prod"', TF)
+        self.assertIn('gww_worker         = "dolphin-labs-prod"', TF)
+        # Pages alone through the Worker ahead of the site's (dolphin-labs#13103); sockets, APIs and files never.
+        self.assertIn('gww_pages_worker   = "dolphin-front"', TF)
+        self.assertIn('gww_past_the_front = ["/api/*", "/internal/*", "/_next/*", "/data/*"]', TF)
         route = block("cloudflare_workers_route", "gww")
-        self.assertIn('for_each = toset(["gamesworthwatching.com/*", "www.gamesworthwatching.com/*"])', route)
-        self.assertIn("script   = local.gww_worker", route)
+        self.assertRegex(route, r'"gamesworthwatching\.com/\*"\s+= local\.gww_pages_worker\n')
+        self.assertRegex(route, r'"www\.gamesworthwatching\.com/\*"\s+= local\.gww_worker\n')
+        self.assertIn("depends_on = [cloudflare_workers_route.gww_past_the_front]", route)
+        past = block("cloudflare_workers_route", "gww_past_the_front")
+        self.assertIn('pattern  = "gamesworthwatching.com${each.value}"', past)
+        self.assertIn("script   = local.gww_worker", past)
 
     def test_there_is_no_switch_or_variable_pointing_at_vercel(self):
         self.assertNotIn("_on_cloudflare", TF)
