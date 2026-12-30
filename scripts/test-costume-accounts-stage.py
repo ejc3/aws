@@ -35,11 +35,11 @@ def policies(app):
 
 
 class SwitchTests(unittest.TestCase):
-    def test_the_address_is_on_the_rest_off_and_each_needs_the_one_before_it(self):
+    def test_the_address_and_keys_are_on_the_mail_off_and_each_needs_the_one_before_it(self):
         names = re.findall(r'^variable "(\w+)"', HOST, re.M)
         self.assertEqual(names, [f"costume_accounts_stage_{step}_enabled" for step in ("address", "keys", "mail")])
         for before, name in zip([None, *names], names):
-            on = "true" if name == "costume_accounts_stage_address_enabled" else "false"
+            on = "false" if name == "costume_accounts_stage_mail_enabled" else "true"
             self.assertIn(f"  default     = {on}\n", block(HOST, f'variable "{name}"'))
             if before:
                 self.assertIn(f"condition     = !var.{name} || var.{before}\n", block(HOST, f'variable "{name}"'))
