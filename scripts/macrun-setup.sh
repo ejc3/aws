@@ -3,11 +3,12 @@
 # macrun-setup -- provision, verify, stage-register and promote a rented MacRun bare-metal CI runner
 # for dolphin-labs-hq (#1466, #1468).
 #
-#   scripts/macrun-setup.sh <unit> <ssh-dest>                          provision + install fseventsd-guard + verify (does not register)
+#   scripts/macrun-setup.sh <unit> <ssh-dest>                          provision + install fseventsd-guard + disable Spotlight + verify (does not register)
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --provision              install required brew packages, Rust and iOS runtime
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --install-fseventsd-guard install root LaunchDaemon that restarts fseventsd if it leaks >= 512 MiB (#1725)
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --disable-spotlight      disable Spotlight indexing on /System/Volumes/Data and mark ~/actions-runner/_work (#1788)
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --hw-check               read-only hardware health check (abrupt reboots, PMU vddmain_uvlo, panics, thermals; #1768)
-#   scripts/macrun-setup.sh <unit> <ssh-dest> --verify                 check toolchain, runner PATH, iOS 26.5 sim boot, audio, disk, no signing keys, fseventsd-guard, hw-check
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --verify                 check toolchain, runner PATH, iOS 26.5 sim boot, audio, disk, no signing keys, fseventsd-guard, Spotlight, hw-check
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --register               verify, then register with ONLY <unit> label (staged; takes no pool jobs yet)
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --promote                verify, then add pool labels (ios-pool, ios-simulator, ios-fast, ios-audio, bare-metal)
 #
@@ -43,7 +44,7 @@ GUARD_SCRIPT="${SCRIPT_DIR}/macrun-fseventsd-guard.sh"
 HW_CHECK_SCRIPT="${SCRIPT_DIR}/macrun-hw-check.sh"
 
 usage() {
-  echo "usage: macrun-setup.sh macrun-unit-NN USER@HOST [--provision|--install-fseventsd-guard|--hw-check|--verify|--register|--promote]" >&2
+  echo "usage: macrun-setup.sh macrun-unit-NN USER@HOST [--provision|--install-fseventsd-guard|--disable-spotlight|--hw-check|--verify|--register|--promote]" >&2
   exit 2
 }
 
@@ -55,11 +56,32 @@ MODE=${3:---default}
 [[ $DEST =~ ^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.:_-]*$ ]] || { echo "invalid ssh dest: $DEST" >&2; exit 2; }
 
 case "$MODE" in
-  --default|--provision|--install-fseventsd-guard|--hw-check|--verify|--register|--promote) ;;
+  --default|--provision|--install-fseventsd-guard|--disable-spotlight|--hw-check|--verify|--register|--promote) ;;
   *) usage ;;
 esac
 
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15)
+SUDO_PASS=""
+SUDO_PASS_READ=0
+trap 'unset SUDO_PASS' EXIT
+
+run_remote_root_script() {
+  local script="$1"
+  if [ "${MACRUN_SUDO_STDIN:-0}" = "1" ]; then
+    if [ "$SUDO_PASS_READ" -eq 0 ]; then
+      IFS= read -r SUDO_PASS || [ -n "$SUDO_PASS" ]
+      [ -n "$SUDO_PASS" ] || { echo "MACRUN_SUDO_STDIN=1 requires a non-empty sudo password line on stdin" >&2; exit 1; }
+      SUDO_PASS_READ=1
+    fi
+    # sudo -k forces -S to consume the password line from stdin; exec </dev/null closes stdin inside root's shell;
+    # a trailing sudo -k clears any cached timestamp. printf is a bash builtin, so SUDO_PASS stays off argv.
+    printf '%s\n' "$SUDO_PASS" | ssh -T "${SSH_OPTS[@]}" "$DEST" "sudo -k -S -p '' /bin/bash -c $(printf '%q' "$script"); rc=\$?; sudo -k 2>/dev/null || true; exit \$rc"
+  elif ssh "${SSH_OPTS[@]}" "$DEST" 'sudo -n true' </dev/null >/dev/null 2>&1; then
+    ssh "${SSH_OPTS[@]}" "$DEST" "sudo -n /bin/bash -c $(printf '%q' "$script")" </dev/null
+  else
+    ssh -tt "${SSH_OPTS[@]}" "$DEST" "sudo -k /bin/bash -c $(printf '%q' "$script"); rc=\$?; sudo -k 2>/dev/null || true; exit \$rc"
+  fi
+}
 
 remote_provision() {
   ssh "${SSH_OPTS[@]}" "$DEST" bash -seuo pipefail <<REMOTE
@@ -89,9 +111,14 @@ if ! xcrun simctl list runtimes | grep -q "iOS ${REQUIRED_IOS_VERSION}"; then
 fi
 
 echo "[macrun-setup] writing ~/actions-runner/.env and .path..."
-[ -d "\$HOME/actions-runner" ] || { echo "missing \$HOME/actions-runner" >&2; exit 1; }
+[ -d "\$HOME/actions-runner" ] && [ ! -L "\$HOME/actions-runner" ] || { echo "missing or symlinked \$HOME/actions-runner" >&2; exit 1; }
 printf 'LANG=C.UTF-8\n' > "\$HOME/actions-runner/.env"
 printf '/opt/homebrew/opt/python@3.12/bin:/opt/homebrew/opt/node@22/bin:/opt/homebrew/bin:%s/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Library/Apple/usr/bin\n' "\$HOME" > "\$HOME/actions-runner/.path"
+[ ! -L "\$HOME/actions-runner/_work" ] || { echo "refusing symlink at \$HOME/actions-runner/_work" >&2; exit 1; }
+mkdir -p "\$HOME/actions-runner/_work"
+[ ! -L "\$HOME/actions-runner/_work/.metadata_never_index" ] || { echo "refusing symlink at \$HOME/actions-runner/_work/.metadata_never_index" >&2; exit 1; }
+[ ! -e "\$HOME/actions-runner/_work/.metadata_never_index" ] || [ -f "\$HOME/actions-runner/_work/.metadata_never_index" ] || { echo "refusing non-regular file at \$HOME/actions-runner/_work/.metadata_never_index" >&2; exit 1; }
+: > "\$HOME/actions-runner/_work/.metadata_never_index"
 echo "[macrun-setup] provision complete"
 REMOTE
 }
@@ -180,16 +207,42 @@ done
 /bin/launchctl print system/com.dolphinlabs.fseventsd-guard | grep -E "state =|last exit code|run interval|program ="
 INSTALLER
 
-  if [ "${MACRUN_SUDO_STDIN:-0}" = "1" ]; then
-    # sudo -k forces -S to consume the password line from stdin; exec </dev/null closes stdin inside root's shell;
-    # a trailing sudo -k clears any cached timestamp.
-    ssh -T "${SSH_OPTS[@]}" "$DEST" "sudo -k -S -p '' /bin/bash -c $(printf '%q' "$root_installer"); rc=\$?; sudo -k 2>/dev/null || true; exit \$rc"
-  elif ssh "${SSH_OPTS[@]}" "$DEST" 'sudo -n true' </dev/null >/dev/null 2>&1; then
-    ssh "${SSH_OPTS[@]}" "$DEST" "sudo -n /bin/bash -c $(printf '%q' "$root_installer")" </dev/null
-  else
-    ssh -tt "${SSH_OPTS[@]}" "$DEST" "sudo -k /bin/bash -c $(printf '%q' "$root_installer"); rc=\$?; sudo -k 2>/dev/null || true; exit \$rc"
-  fi
+  run_remote_root_script "$root_installer"
   echo "[macrun-setup] installed com.dolphinlabs.fseventsd-guard on ${UNIT}"
+}
+
+remote_disable_spotlight() {
+  # Mark the runner work tree as non-indexed as the runner user (never write inside $HOME as root).
+  ssh "${SSH_OPTS[@]}" "$DEST" bash -seuo pipefail <<'REMOTE'
+[ -d "$HOME/actions-runner" ] && [ ! -L "$HOME/actions-runner" ] || { echo "missing or symlinked $HOME/actions-runner" >&2; exit 1; }
+[ ! -L "$HOME/actions-runner/_work" ] || { echo "refusing symlink at $HOME/actions-runner/_work" >&2; exit 1; }
+mkdir -p "$HOME/actions-runner/_work"
+[ ! -L "$HOME/actions-runner/_work/.metadata_never_index" ] || { echo "refusing symlink at $HOME/actions-runner/_work/.metadata_never_index" >&2; exit 1; }
+[ ! -e "$HOME/actions-runner/_work/.metadata_never_index" ] || [ -f "$HOME/actions-runner/_work/.metadata_never_index" ] || { echo "refusing non-regular file at $HOME/actions-runner/_work/.metadata_never_index" >&2; exit 1; }
+: > "$HOME/actions-runner/_work/.metadata_never_index"
+REMOTE
+
+  local root_spotlight
+  IFS= read -r -d '' root_spotlight <<'SPOTLIGHT' || true
+exec </dev/null
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 022
+
+/usr/bin/mdutil -i off /System/Volumes/Data
+/usr/bin/mdutil -d /System/Volumes/Data
+/usr/bin/mdutil -i off / >/dev/null 2>&1 || true
+
+status=$(/usr/bin/mdutil -s /System/Volumes/Data)
+printf '%s\n' "$status"
+/usr/bin/grep -qiE 'Indexing( and searching)? disabled' <<<"$status" || {
+  echo "Spotlight indexing is still enabled on /System/Volumes/Data" >&2
+  exit 1
+}
+SPOTLIGHT
+
+  run_remote_root_script "$root_spotlight"
+  echo "[macrun-setup] disabled Spotlight indexing on ${UNIT}"
 }
 
 remote_hw_check() {
@@ -275,12 +328,17 @@ echo "[verify] 6. fseventsd memory guard installed and loaded (#1725)"
 [ -f /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist ] || fail "missing /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist (run --install-fseventsd-guard)"
 /usr/bin/plutil -lint /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist >/dev/null || fail "invalid com.dolphinlabs.fseventsd-guard.plist"
 /bin/launchctl print system/com.dolphinlabs.fseventsd-guard >/dev/null 2>&1 || fail "com.dolphinlabs.fseventsd-guard is not loaded (run --install-fseventsd-guard)"
+
+echo "[verify] 7. Spotlight indexing disabled on /System/Volumes/Data (#1788)"
+spotlight_status=\$(/usr/bin/mdutil -s /System/Volumes/Data) || fail "mdutil -s /System/Volumes/Data failed"
+/usr/bin/grep -qiE 'Indexing( and searching)? disabled' <<<"\$spotlight_status" || fail "Spotlight indexing is enabled on /System/Volumes/Data (run --disable-spotlight): \$spotlight_status"
+[ -d "\$HOME/actions-runner" ] && [ ! -L "\$HOME/actions-runner" ] && [ ! -L "\$HOME/actions-runner/_work" ] && [ ! -L "\$HOME/actions-runner/_work/.metadata_never_index" ] && [ -f "\$HOME/actions-runner/_work/.metadata_never_index" ] || fail "missing ~/actions-runner/_work/.metadata_never_index (run --disable-spotlight)"
 CHECK
 
-echo "[verify] 7. Hardware health check (abrupt reboots, PMU faults, panics, thermals; #1768)"
+echo "[verify] 8. Hardware health check (abrupt reboots, PMU faults, panics, thermals; #1768)"
 printf '%s' '${hw_b64}' | /usr/bin/base64 -D | env -i HOME="\$HOME" PATH="\$RUNNER_PATH" LANG=C.UTF-8 bash -seuo pipefail || { echo "FAIL: hardware health check failed" >&2; exit 1; }
 
-echo "VERIFY_OK: ${UNIT} ready (iOS ${REQUIRED_IOS_VERSION} sim booted, CoreAudio ok, 0 signing keys, fseventsd-guard installed, hw-check ok)"
+echo "VERIFY_OK: ${UNIT} ready (iOS ${REQUIRED_IOS_VERSION} sim booted, CoreAudio ok, 0 signing keys, fseventsd-guard installed, spotlight disabled, hw-check ok)"
 REMOTE
 }
 
@@ -335,6 +393,7 @@ case "$MODE" in
   --default)
     remote_provision
     remote_install_fseventsd_guard
+    remote_disable_spotlight
     remote_verify
     ;;
   --provision)
@@ -342,6 +401,9 @@ case "$MODE" in
     ;;
   --install-fseventsd-guard)
     remote_install_fseventsd_guard
+    ;;
+  --disable-spotlight)
+    remote_disable_spotlight
     ;;
   --hw-check)
     remote_hw_check
