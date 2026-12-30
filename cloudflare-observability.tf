@@ -60,9 +60,9 @@ resource "aws_secretsmanager_secret_policy" "cloudflare_observability_token" {
       Principal = "*"
       Action    = "secretsmanager:GetSecretValue"
       Resource  = aws_secretsmanager_secret.cloudflare_observability_token.arn
-      # spend-crawl.tf (Browser Run) and dolphin-speed-analytics.tf (hardcoded Worker/RUM quantiles for dolphin-reconcile)
-      # read GraphQL with this read-only token. Named here, not in cloudflare_observability_readers, so each gains this
-      # secret's read and no other grant that list feeds.
+      # spend-crawl.tf (Browser Run) and dolphin-speed-analytics.tf (one-way Dolphin/Speed exporter) read GraphQL with
+      # this read-only token. Named here, not in cloudflare_observability_readers, so each gains this secret's read and
+      # no other grant that list feeds.
       Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.cloudflare_observability_readers, [aws_iam_role.spend_crawl.arn, aws_iam_role.dolphin_speed_analytics.arn]) } }
     }]
   })

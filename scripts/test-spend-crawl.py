@@ -817,7 +817,10 @@ class Terraform(unittest.TestCase):
         self.assertNotRegex(AI_TF, r"search_fetch_api_key_readers\s*=\s*[^\n]*spend_crawl")
         cf = (ROOT / "cloudflare-observability.tf").read_text()
         pol = cf.split('resource "aws_secretsmanager_secret_policy" "cloudflare_observability_token"')[1].split("\n}\n")[0]
-        self.assertIn("[aws_iam_role.spend_crawl.arn]", pol)
+        self.assertIn(
+            "concat(local.games_mp_admin_principals, local.cloudflare_observability_readers, [aws_iam_role.spend_crawl.arn, aws_iam_role.dolphin_speed_analytics.arn])",
+            pol,
+        )
         self.assertNotRegex(cf, r"cloudflare_observability_readers\s*=\s*\[[^\]]*spend_crawl")
         exa = TF.split('resource "aws_secretsmanager_secret_policy" "spend_crawl_exa"')[1].split("\n}\n")[0]
         self.assertIn("concat(local.games_mp_admin_principals, [aws_iam_role.spend_crawl.arn])", exa)
