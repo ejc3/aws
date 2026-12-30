@@ -292,18 +292,21 @@ PODMANSYS
   # capture (see the script's docstring). Tested offline by scripts/test-atuin-agent-hooks.py.
   atuin_agent_hooks_py = file("${path.module}/scripts/atuin-agent-hooks.py")
 
-  # opencode with DeepSeek on Amazon Bedrock, for ubuntu on the metal boxes and every account in the nextjs-ct
-  # containers (nextjs-ct-user-data.tf runs opencode_user_setup as each one). dev-server-role grants exactly
-  # deepseek.v3.2 and deepseek.r1-v1:0 (dev-instance-common.tf), nextjs-dev-role the same two (dev-ai-services.tf);
-  # the opencode() function in ~/.zshrc (user_shell_env) points opencode at the instance role. The pinned release goes to
+  # opencode with abliteration.ai (default) and DeepSeek on Amazon Bedrock, for ubuntu on the metal boxes and every
+  # account in the nextjs-ct containers (nextjs-ct-user-data.tf runs opencode_user_setup as each one). dev-server-role
+  # grants exactly deepseek.v3.2 and deepseek.r1-v1:0 (dev-instance-common.tf), nextjs-dev-role the same two
+  # (dev-ai-services.tf), and both roles (including every nextjs-ct container) read abliteration/api-key for ABLIT_KEY;
+  # the opencode() function in ~/.zshrc (user_shell_env) supplies AWS_PROFILE and ABLIT_KEY. The pinned release goes to
   # ~/.opencode/bin, which the managed PATH puts ahead of any other copy (ARM also has a
   # pnpm-managed one, on PATH only through its hand-written ~/.zshenv), so every box runs
-  # this version. A default config is written only where none exists: an existing one may carry
-  # other settings (remote-claw's). opencode_user_setup is user-agnostic: it runs as whichever account it sets up.
-  # OpenCode 2 (owner, 2026-10-22): its own installer (opencode.ai/v2/install; the v1 one refuses 2.x) into the same
-  # ~/.opencode/bin, and the same config works unchanged. `opencode --version` prints "opencode v2.1.2", so the check
-  # compares the last word without its "v".
-  opencode_version    = "2.1.2"
+  # this version. A default config is written when none exists; an existing opencode.jsonc that still names the
+  # previous managed default (amazon-bedrock/deepseek.v3.2) is updated in place to the ablated model without touching
+  # other settings (such as remote-claw's Bedrock models). opencode_user_setup is user-agnostic: it runs as whichever
+  # account it sets up.
+  # OpenCode 2 (owner, 2026-10-22; bumped to 2.7.0, 2026-12-30): its own installer (opencode.ai/v2/install; the v1 one
+  # refuses 2.x) into the same ~/.opencode/bin, and the same config works unchanged. `opencode --version` prints
+  # "opencode v2.7.0", so the check compares the last word without its "v".
+  opencode_version    = "2.7.0"
   opencode_user_setup = <<-OPENCODE
 set -e
 # Only ~/.opencode/bin ahead of the system dirs, so the installer's own version check looks at
@@ -319,15 +322,16 @@ if [ ! -e ~/.config/opencode/opencode.jsonc ] && [ ! -e ~/.config/opencode/openc
   cat > ~/.config/opencode/opencode.jsonc <<'JSON'
 {
   "$schema": "https://opencode.ai/config.json",
-  // DeepSeek on Amazon Bedrock through this box's instance role (ejc3/aws grants deepseek.v3.2 and
-  // deepseek.r1-v1:0 to the metal boxes and nextjs). deepseek.v3.2 invokes in us-west-2. The opencode()
-  // function in ~/.zshrc supplies the AWS profile that makes opencode use the instance role.
+  // abliteration.ai (ABLIT_KEY from Secrets Manager) is the default model; DeepSeek on Amazon Bedrock
+  // (us-west-2) stays configured as a fallback through this box's instance role.
   "provider": { "amazon-bedrock": { "options": { "region": "us-west-2" } } },
-  "model": "amazon-bedrock/deepseek.v3.2",
-  "small_model": "amazon-bedrock/deepseek.v3.2",
+  "model": "abliteration-ai/abliterated-model-large-v2",
+  "small_model": "abliteration-ai/abliterated-model-large-v2",
   "autoupdate": false
 }
 JSON
+elif [ -f ~/.config/opencode/opencode.jsonc ] && grep -q '"amazon-bedrock/deepseek\.v3\.2"' ~/.config/opencode/opencode.jsonc; then
+  sed -i 's|"model": "amazon-bedrock/deepseek\.v3\.2"|"model": "abliteration-ai/abliterated-model-large-v2"|g; s|"small_model": "amazon-bedrock/deepseek\.v3\.2"|"small_model": "abliteration-ai/abliterated-model-large-v2"|g' ~/.config/opencode/opencode.jsonc
 fi
 OPENCODE
   opencode_setup      = "sudo -u ubuntu -H bash <<'OPENCODESETUP' || echo \"WARNING: opencode setup failed\"\n${local.opencode_user_setup}OPENCODESETUP\n"

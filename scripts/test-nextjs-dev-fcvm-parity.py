@@ -36,8 +36,12 @@ class ParityTests(unittest.TestCase):
                       read("constellation-account.tf"))  # the metal boxes' grant
         secrets = TF.split("nextjs_dev_parity_secrets = concat(", 1)[1].split("\n  )\n", 1)[0]
         for name in ("turso_api_token", "claw_master_backup_key", "dolphin_relay_signup", "dolphin_maps_pems",
-                     "claw_master_dashboard_agent_access", "abliteration_api_key", "instabox_api_key", "dolphin_films"):
+                     "claw_master_dashboard_agent_access", "instabox_api_key", "dolphin_films"):
             self.assertIn(f"aws_secretsmanager_secret.{name}", secrets, name)
+        self.assertNotIn("abliteration_api_key", secrets)
+        self.assertIn('Sid      = "ReadTheAbliterationKey"', TF)
+        self.assertIn("Resource = aws_secretsmanager_secret.abliteration_api_key.arn", TF)
+        self.assertNotIn("abliteration_admin_api_key", TF)
         self.assertIn('if startswith(k, "nonprod/")', secrets)  # never production's
 
     def test_members_are_denied_everything_the_policy_adds(self):

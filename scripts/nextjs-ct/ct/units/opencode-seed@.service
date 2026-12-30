@@ -1,0 +1,16 @@
+[Unit]
+Description=Seed OpenCode sessions mirroring Claude Code folders for %i
+After=opencode-web@%i.service claude-rc@%i.service network-online.target
+Wants=opencode-web@%i.service
+
+[Service]
+Type=oneshot
+User=%i
+Environment=HOME=/home/%i
+WorkingDirectory=/home/%i
+ExecCondition=/bin/sh -c 'test -s /home/%i/.config/opencode/service.json'
+ExecStart=/usr/local/bin/opencode-seed-session --from /home/%i/.local/state/agents-start/dirs
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

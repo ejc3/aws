@@ -292,16 +292,17 @@ locals {
       { (local.nextjs_domain) = "ssh.${local.nextjs_domain}" },
       local.dolphin_tunnel_id == null ? {} : { (local.dolphin_domain) = "ssh.${local.dolphin_domain}" },
     )
-    pinned_routes = { for h, r in local.nextjs_pinned_routes : h => r if contains(keys(local.nextjs_zone_tunnel), r.zone) }
-    opencode_web  = local.opencode_web
-    route_access = {
-      (local.opencode_web.hostname) = {
-        required = true, teamName = "ejc3", audTag = [cloudflare_zero_trust_access_application.opencode_web.aud]
-      }
-      ("ssh.${local.nextjs_domain}") = {
-        required = true, teamName = "ejc3", audTag = [cloudflare_zero_trust_access_application.cc_games_ssh.aud]
-      }
-    }
+    pinned_routes      = { for h, r in local.nextjs_pinned_routes : h => r if contains(keys(local.nextjs_zone_tunnel), r.zone) }
+    opencode_web       = local.opencode_web
+    opencode_web_users = local.opencode_web_users
+    route_access = merge(
+      local.opencode_web_route_access,
+      {
+        ("ssh.${local.nextjs_domain}") = {
+          required = true, teamName = "ejc3", audTag = [cloudflare_zero_trust_access_application.cc_games_ssh.aud]
+        }
+      },
+    )
     session_policy      = local.nextjs_ct_session_policy
     session_policy_arns = { for u, pol in aws_iam_policy.nextjs_ct_member : u => [pol.arn] }
     member_box_ips      = local.nextjs_ct_member_box_ips
@@ -763,7 +764,10 @@ resource "aws_s3_object" "nextjs_ct_user_data" {
   content      = local.nextjs_ct_user_data
   content_type = "text/x-shellscript"
   tags         = { Name = "nextjs-ct-user-data" }
-  depends_on   = [cloudflare_zero_trust_access_application.opencode_web]
+  depends_on = [
+    cloudflare_zero_trust_access_application.opencode_web,
+    cloudflare_zero_trust_access_application.opencode_web_member,
+  ]
 
   lifecycle {
     precondition {

@@ -22,7 +22,9 @@
 #   owner whom the claw-master dashboard admits, both its Access policy and the Worker's KV allowlist, claw-master-dashboard-site.tf. dolphin_privacy_forward is optional: where
 #   Dolphin Maps's privacy alias forwards, dolphin-labs-email.tf. family_restore_codes is optional: a mailbox
 #   that is opened on the owner's own phone alone, family-owner-sign-in.tf. vex_watch is optional: the people besides the owner whom the
-#   VEX Watch site admits, its Access policy and the Worker's KV allowlist, vex-watch-site.tf.)
+#   VEX Watch site admits, its Access policy and the Worker's KV allowlist, vex-watch-site.tf. nextjs_user_emails is
+#   optional: map of nextjs-ct Unix account name -> email address for per-account Cloudflare Access policies such as
+#   OpenCode web, opencode-web.tf; ejc3 and skevh default from owner and dolphin_steve when omitted.)
 #
 # Terraform reads it into locals (local.people, and the names the configuration already used) wherever an address is needed.
 # Every machine that plans (both jumpboxes, the Stop hook) has the administration role and can read it; a dev box cannot plan
@@ -72,6 +74,14 @@ locals {
   fcvm_fleet_account_email    = nonsensitive(local.people.fcvm_fleet_account)    # root email of the fcvm-fleet member account
   astryx_account_email        = nonsensitive(local.people.astryx_account)        # root email of the astryx member account
   family_account_email        = nonsensitive(local.people.family_account)        # root email of the Family member account
+  nextjs_user_emails = merge(
+    coalesce(try(nonsensitive(tostring(local.people.dolphin_steve)), null), "") != "" ? { skevh = nonsensitive(tostring(local.people.dolphin_steve)) } : {},
+    try(nonsensitive(tomap(local.people.nextjs_user_emails)), null) != null ? {
+      for k, v in nonsensitive(tomap(local.people.nextjs_user_emails)) : k => tostring(v)
+      if v != null && tostring(v) != ""
+    } : {},
+    { ejc3 = local.browser_manager_owner },
+  )
 }
 
 # Fail the plan, naming the key and never the value, if the secret is missing, empty, or still lacks a key. An empty Access

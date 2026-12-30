@@ -10,6 +10,7 @@ config. Offline.
 """
 import os
 import json
+import sys
 import types
 import re
 import subprocess
@@ -65,14 +66,15 @@ class OpencodeWebTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
 
-    def test_only_the_owner_enables_the_service_without_overwriting_model_or_password(self):
-        web = PROVISION.split("# The phone's browser reaches", 1)[1].split("/usr/local/bin/user-agents-seed", 1)[0]
-        self.assertIn('[ "$OWNER" = true ]', web)
-        self.assertIn('.opencode_web.user // empty', web)
+    def test_configured_accounts_enable_the_service_without_overwriting_model_or_password(self):
+        web = PROVISION.split("# Each account configured in opencode_web_users", 1)[1].split("/usr/local/bin/user-agents-seed", 1)[0]
+        self.assertIn('.opencode_web_users[$u] != null or .opencode_web.user == $u', web)
         self.assertIn('/usr/local/bin/opencode-web-setup "$U"', web)
         setup = (ROOT / "scripts/nextjs-ct/ct/opencode-web-setup").read_text()
-        self.assertIn('systemctl enable --now "opencode-web@$U.service" "opencode-web-proxy@$U.service"', setup)
+        self.assertIn('systemctl enable --now "opencode-web@$U.service"', setup)
+        self.assertIn('systemctl enable --now "opencode-web-proxy@$U.service"', setup)
         self.assertIn('service set hostname 127.0.0.1', setup)
+        self.assertIn('opencode-seed@$U.timer', setup)
         self.assertNotIn("service set password", web)
         self.assertNotIn("opencode.json", web)
         unit = (ROOT / "scripts/nextjs-ct/ct/units/opencode-web@.service").read_text()
@@ -80,16 +82,26 @@ class OpencodeWebTests(unittest.TestCase):
         self.assertIn("ExecStartPre=/home/%i/.opencode/bin/opencode service stop", unit)
         self.assertIn("Restart=on-failure", unit)
 
-    def test_the_exact_host_has_an_owner_only_gate_before_setup_is_published(self):
+    def test_every_exact_host_has_its_own_access_gate_before_setup_is_published(self):
         web = (ROOT / "opencode-web.tf").read_text()
         self.assertRegex(web, r'hostname\s*= "opencode\.\$\{local.nextjs_domain\}"')
         self.assertRegex(web, r'user\s*= one\(local.nextjs_ct_owners\)')
         self.assertIn("domain           = local.opencode_web.hostname", web)
         self.assertIn("include          = [{ email = { email = local.browser_manager_owner } }]", web)
         self.assertIn("policies = [{ id = cloudflare_zero_trust_access_policy.opencode_web_owner.id, precedence = 1 }]", web)
+        self.assertIn('hostname   = "opencode-${u}.${local.nextjs_domain}"', web)
+        self.assertIn("distinct([local.browser_manager_owner, local.nextjs_user_emails[each.key]])", web)
+        self.assertIn("policies = [{ id = cloudflare_zero_trust_access_policy.opencode_web_member[each.key].id, precedence = 1 }]", web)
         self.assertNotIn('decision         = "bypass"', web)
+        self.assertNotIn("cc_games_service", web)
+        self.assertIn("local.opencode_web_route_access", CT)
         obj = CT.split('resource "aws_s3_object" "nextjs_ct_user_data" {', 1)[1]
-        self.assertIn("depends_on   = [cloudflare_zero_trust_access_application.opencode_web]", obj)
+        self.assertIn("cloudflare_zero_trust_access_application.opencode_web,", obj)
+        self.assertIn("cloudflare_zero_trust_access_application.opencode_web_member,", obj)
+
+    def test_opencode_seed_users_match_owner_request(self):
+        nextjs = (ROOT / "nextjs-user-data.tf").read_text()
+        self.assertIn('nextjs_opencode_seed_users = ["colton", "connor", "ejc3"]', nextjs)
 
 
 class OpencodeProxyTests(unittest.TestCase):
@@ -118,8 +130,110 @@ class OpencodeProxyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.proxy.configuration(self.spec, "", "10.88.3.1", Path("/run/private"))
 
+    def test_spec_lookup_selects_only_that_account_and_rejects_others(self):
+        cfg = {
+            "opencode_web": {"hostname": "opencode.example.com", "user": "ejc3", "port": 49374, "proxy_port": 49375},
+            "opencode_web_users": {
+                "ejc3": {"hostname": "opencode.example.com", "port": 49374, "proxy_port": 49375},
+                "colton": {"hostname": "opencode-colton.example.com", "port": 49374, "proxy_port": 49375},
+            },
+        }
+        self.assertEqual(self.proxy.spec_for_user(cfg, "colton")["hostname"], "opencode-colton.example.com")
+        self.assertEqual(self.proxy.spec_for_user(cfg, "ejc3")["hostname"], "opencode.example.com")
+        with self.assertRaises(ValueError):
+            self.proxy.spec_for_user(cfg, "stranger")
+
     def test_expired_access_session_worker(self):
         subprocess.run(["node", str(ROOT / "scripts/test-opencode-access-worker.cjs")], check=True)
+
+
+class OpencodeSeedSessionTests(unittest.TestCase):
+    def setUp(self):
+        path = ROOT / "scripts/nextjs-ct/ct/opencode-seed-session"
+        self.seeder = types.ModuleType("opencode_seed_session")
+        exec(compile(path.read_text(), str(path), "exec"), self.seeder.__dict__)
+
+    def test_default_title_prefers_tmux_window_and_disambiguates_short_worktree_leaves(self):
+        self.assertEqual(
+            self.seeder.default_title("/home/connor/starfall-arena", {"/home/connor/starfall-arena": "*Connor* Starfall Arena"}),
+            "*Connor* Starfall Arena",
+        )
+        self.assertEqual(self.seeder.default_title("/home/ejc3/wt-foo.abc/w", {}), "wt-foo.abc/w")
+        self.assertEqual(self.seeder.default_title("/home/colton/colton-games", {}), "colton-games")
+
+    def test_seeding_is_idempotent_and_authenticates_against_loopback(self):
+        import base64
+        import http.server
+        import threading
+        import urllib.parse
+
+        password = "seed-test-password"
+        want_auth = "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode()
+        sessions = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, code, payload):
+                raw = json.dumps(payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.headers.get("Authorization") != want_auth:
+                    return self._send(401, {"error": "unauthorized"})
+                parsed = urllib.parse.urlparse(self.path)
+                if parsed.path == "/api/info":
+                    return self._send(200, {"version": "2.7.0"})
+                if parsed.path == "/api/session":
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    d = (qs.get("directory") or [""])[0]
+                    matches = [s for s in sessions if s["location"]["directory"] == d]
+                    return self._send(200, {"data": matches})
+                return self._send(404, {})
+
+            def do_POST(self):
+                if self.headers.get("Authorization") != want_auth:
+                    return self._send(401, {"error": "unauthorized"})
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode())
+                item = {"id": f"ses_{len(sessions) + 1}", "title": body["title"], "location": body["location"]}
+                sessions.append(item)
+                return self._send(200, {"data": item})
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as home:
+                root = Path(home)
+                repo_a = root / "colton-games"
+                repo_b = root / "wt-test" / "w"
+                repo_a.mkdir(parents=True)
+                repo_b.mkdir(parents=True)
+                (root / ".config/opencode").mkdir(parents=True)
+                (root / ".config/opencode/service.json").write_text(json.dumps({"port": port, "password": password}))
+                dirs_file = root / "dirs"
+                dirs_file.write_text(f"{repo_a}\n{repo_b}\n{root / 'missing'}\n")
+                env = dict(os.environ, HOME=home)
+                script = str(ROOT / "scripts/nextjs-ct/ct/opencode-seed-session")
+                r1 = subprocess.run([sys.executable, script, "--from", str(dirs_file)], env=env, capture_output=True, text=True)
+                self.assertEqual(r1.returncode, 0, r1.stderr)
+                self.assertEqual(len(sessions), 2)
+                self.assertEqual(sessions[0]["title"], "colton-games")
+                self.assertEqual(sessions[1]["title"], "wt-test/w")
+                # Second run must not create duplicate sessions.
+                r2 = subprocess.run([sys.executable, script, "--from", str(dirs_file)], env=env, capture_output=True, text=True)
+                self.assertEqual(r2.returncode, 0, r2.stderr)
+                self.assertEqual(len(sessions), 2)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class OpencodeFunctionTests(unittest.TestCase):
@@ -222,13 +336,37 @@ class OpencodeSetupTests(unittest.TestCase):
             out = subprocess.run(["bash", "-c", check, "x", printed], capture_output=True, text=True).stdout.strip()
             self.assertEqual(out, want, printed)
 
-    def test_the_default_model_is_one_the_role_may_invoke(self):
+    def test_the_default_model_is_ablated_and_bedrock_fallback_stays_configured(self):
         nextjs = AI.split('resource "aws_iam_policy" "nextjs_dev_bedrock_deepseek"', 1)[1].split("\n}\n", 1)[0]
-        models = re.findall(r'"(?:small_)?model": "amazon-bedrock/([^"]+)"', user_setup())
-        self.assertTrue(models)
-        for model in models:
+        setup = user_setup()
+        default_json = setup.split("<<'JSON'\n", 1)[1].split("\nJSON\n", 1)[0]
+        models = re.findall(r'"(?:small_)?model": "([^"]+)"', default_json)
+        self.assertEqual(models, ["abliteration-ai/abliterated-model-large-v2", "abliteration-ai/abliterated-model-large-v2"])
+        self.assertIn('"amazon-bedrock": { "options": { "region": "us-west-2" } }', default_json)
+        # Bedrock DeepSeek remains authorized on both roles as a fallback.
+        for model in ("deepseek.v3.2", "deepseek.r1-v1:0"):
             self.assertIn('"arn:aws:bedrock:*::foundation-model/%s"' % model, IAM, model)
             self.assertIn('"arn:aws:bedrock:*::foundation-model/%s"' % model, nextjs, model)
+
+    def test_existing_default_deepseek_config_migrates_without_clobbering_custom_settings(self):
+        # Run the config block of opencode_user_setup against a fake home with (a) default DeepSeek config,
+        # (b) a custom config carrying remote-claw Bedrock models and a different chosen model.
+        setup = user_setup()
+        cfg_block = setup[setup.index("if [ ! -e ~/.config/opencode/opencode.jsonc"):]
+        with tempfile.TemporaryDirectory() as home:
+            cfg = Path(home) / ".config/opencode/opencode.jsonc"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text('{\n  "provider": { "amazon-bedrock": { "options": { "region": "us-west-2" }, "models": { "custom": {} } } },\n'
+                           '  "model": "amazon-bedrock/deepseek.v3.2",\n  "small_model": "amazon-bedrock/deepseek.v3.2"\n}\n')
+            subprocess.run(["bash", "-euo", "pipefail", "-c", cfg_block], env={"HOME": home, "PATH": "/usr/bin:/bin"}, check=True)
+            out = cfg.read_text()
+            self.assertIn('"model": "abliteration-ai/abliterated-model-large-v2"', out)
+            self.assertIn('"small_model": "abliteration-ai/abliterated-model-large-v2"', out)
+            self.assertIn('"custom": {}', out)
+            # A custom model choice is never overwritten.
+            cfg.write_text('{\n  "model": "amazon-bedrock/deepseek.r1-v1:0"\n}\n')
+            subprocess.run(["bash", "-euo", "pipefail", "-c", cfg_block], env={"HOME": home, "PATH": "/usr/bin:/bin"}, check=True)
+            self.assertIn('"model": "amazon-bedrock/deepseek.r1-v1:0"', cfg.read_text())
 
     def test_the_metal_boxes_run_it_as_ubuntu(self):
         line = re.search(r"^  opencode_setup += (.*)$", USER_DATA, re.M).group(1)

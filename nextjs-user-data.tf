@@ -47,11 +47,11 @@ locals {
     } : u => z if contains(keys(local.nextjs_zone_tunnel), z)
   }
 
-  # Cross-zone routes published by the container host as well as the legacy setup.
-  # Only this reviewed list can map an account's service into the other project's zone.
+  # Cross-zone and dedicated service routes published by the container host as well as the legacy setup.
+  # Only this reviewed list can map an account's service onto an exact hostname.
   nextjs_pinned_routes = {
-    (local.opencode_web.hostname) = {
-      zone = local.nextjs_domain, port = local.opencode_web.proxy_port, user = local.opencode_web.user, dir = "/home/${local.opencode_web.user}"
+    for u, spec in local.opencode_web_users : spec.hostname => {
+      zone = local.nextjs_domain, port = spec.proxy_port, user = u, dir = "/home/${u}"
     }
   }
   nextjs_pinned_rows = join("\n", [
@@ -92,6 +92,9 @@ locals {
   # Accounts whose boot-launched folders also get a Codex thread (codex-seed@<user>), so each
   # folder shows up in their Codex app. Deliberately not everyone: skevh is left out.
   nextjs_codex_seed_users = ["colton", "connor", "colin", "ejc3"]
+  # Accounts whose Claude Code folders also get OpenCode sessions (opencode-seed@<user>), so every
+  # active repository/worktree from agents-start appears in their OpenCode web UI (owner, 2026-12-30).
+  nextjs_opencode_seed_users = ["colton", "connor", "ejc3"]
 
   # The owner uses the instance key pair from the phone to reach these three accounts.
   # Member entries disable forwarding of the owner’s local SSH agent.

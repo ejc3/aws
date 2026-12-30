@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""opencode-seed-session [--from FILE] [<dir> ...]
+
+Make sure the running local OpenCode shared server (opencode-web@<user>.service) has at least one
+non-archived root session for each directory where Claude Code keeps a session (from
+~/.local/state/agents-start/dirs, live tmux windows in session `main`, or explicit paths).
+
+A directory that already has a non-archived root session is left alone. Otherwise one session is
+created via POST /api/session on loopback (zero model turns, instant, idempotent) with a title
+matching the Claude Code tmux window name when available, or a readable folder name.
+"""
+import base64
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+
+DEFAULT_PORT = 49374
+READY_TIMEOUT = 20
+
+
+def load_service(home):
+    path = Path(home) / ".config/opencode/service.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    password = data.get("password") or ""
+    if not password:
+        raise RuntimeError("OpenCode service.json has no password")
+    port = int(data.get("port") or DEFAULT_PORT)
+    if not 1024 <= port <= 65535:
+        raise RuntimeError(f"invalid OpenCode port: {port}")
+    # Never dial off loopback even if service.json were edited.
+    return f"http://127.0.0.1:{port}", password
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"unexpected redirect: {msg}", headers, fp)
+
+
+class Client:
+    def __init__(self, base_url, password):
+        self.base_url = base_url.rstrip("/")
+        token = base64.b64encode(("opencode:" + password).encode("utf-8")).decode("ascii")
+        self.headers = {"Authorization": f"Basic {token}", "Accept": "application/json"}
+        # Bypass environment proxies and refuse redirects so Basic credentials never leave loopback.
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+    def request(self, method, path, body=None, timeout=15):
+        data = None
+        headers = dict(self.headers)
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.base_url + path, data=data, headers=headers, method=method)
+        with self.opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            return json.loads(raw) if raw else {}
+
+    def wait_ready(self, timeout=READY_TIMEOUT):
+        deadline = time.monotonic() + timeout
+        last_err = None
+        while time.monotonic() < deadline:
+            try:
+                info = self.request("GET", "/api/info", timeout=5)
+                if isinstance(info, dict) and info.get("version"):
+                    return info
+            except Exception as exc:
+                last_err = exc
+            time.sleep(0.5)
+        raise RuntimeError(f"OpenCode server at {self.base_url} did not become ready: {last_err}")
+
+    def has_session(self, directory):
+        query = urllib.parse.urlencode({
+            "directory": directory,
+            "archived": "false",
+            "parentID": "null",
+            "limit": "1",
+        })
+        resp = self.request("GET", "/api/session?" + query)
+        if not isinstance(resp, dict) or not isinstance(resp.get("data"), list):
+            raise RuntimeError("unexpected /api/session response shape")
+        return bool(resp["data"])
+
+    def create_session(self, directory, title):
+        resp = self.request("POST", "/api/session", {
+            "location": {"directory": directory},
+            "title": title,
+        })
+        return (resp or {}).get("data") or {}
+
+
+def tmux_window_titles(tmux_bin="tmux"):
+    """Best-effort map of realpath(pane_current_path) -> tmux window name from session `main`."""
+    try:
+        r = subprocess.run(
+            [tmux_bin, "list-windows", "-t", "main", "-F", "#{pane_current_path}\t#{window_name}"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if r.returncode != 0:
+        return {}
+    titles = {}
+    for line in r.stdout.splitlines():
+        path, sep, name = line.partition("\t")
+        if not sep:
+            continue
+        path, name = path.strip(), name.strip()
+        if path and name and os.path.isdir(path):
+            titles.setdefault(os.path.realpath(path), name)
+    return titles
+
+
+def default_title(real_dir, titles=None):
+    if titles and real_dir in titles:
+        return titles[real_dir]
+    base = os.path.basename(real_dir.rstrip("/"))
+    parent = os.path.basename(os.path.dirname(real_dir.rstrip("/")))
+    # Linked worktrees often use a 1-2 character leaf such as `<worktree>/w`; include the parent name.
+    if len(base) <= 2 and parent:
+        return f"{parent}/{base}"
+    return base or real_dir
+
+
+def fallback_dirs(home):
+    """When ~/.local/state/agents-start/dirs does not exist yet, collect the same set agents-start uses."""
+    dirs = []
+    user = os.path.basename(home.rstrip("/"))
+    if os.access("/usr/local/bin/agent-dir", os.X_OK):
+        try:
+            r = subprocess.run(["/usr/local/bin/agent-dir", user], capture_output=True, text=True, timeout=5)
+            if r.returncode == 0 and r.stdout.strip():
+                dirs.append(r.stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    extra = Path(home) / ".config/agent-extra-dirs"
+    if extra.is_file():
+        for line in extra.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if s and not s.startswith("#"):
+                dirs.append(s)
+    if os.access("/usr/local/bin/agent-active-dirs", os.X_OK):
+        try:
+            r = subprocess.run(["/usr/local/bin/agent-active-dirs", "--home", home],
+                               capture_output=True, text=True, timeout=60)
+            if r.returncode == 0:
+                dirs.extend(line.strip() for line in r.stdout.splitlines() if line.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return dirs
+
+
+def collect_dirs(argv, home, titles):
+    dirs = []
+    from_files = []
+    args = list(argv)
+    while args:
+        a = args.pop(0)
+        if a == "--from":
+            if not args:
+                raise SystemExit("opencode-seed-session: --from requires a path")
+            path = args.pop(0)
+            from_files.append(path)
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    dirs.extend(line.strip() for line in fh if line.strip() and not line.startswith("#"))
+        else:
+            dirs.append(a)
+    if from_files and not dirs:
+        dirs.extend(fallback_dirs(home))
+    if from_files:
+        # Also pick up any live Claude Code tmux windows opened in session `main` since agents-start ran.
+        home_real = os.path.realpath(home)
+        for path in titles:
+            if path == home_real or path.startswith(home_real + "/"):
+                dirs.append(path)
+    out = []
+    seen = set()
+    for d in dirs:
+        if not os.path.isdir(d):
+            print(f"opencode-seed-session: {d} is not a directory, skipped", file=sys.stderr)
+            continue
+        real = os.path.realpath(d)
+        if real not in seen:
+            seen.add(real)
+            out.append(real)
+    return out
+
+
+def seed_dirs(client, dirs, titles=None):
+    created = 0
+    failed = 0
+    for real in dirs:
+        try:
+            if client.has_session(real):
+                continue
+            title = default_title(real, titles)
+            info = client.create_session(real, title)
+            created += 1
+            print(f"opencode-seed-session: seeded {real} ({title}) -> {info.get('id', '?')}")
+        except Exception as exc:
+            failed += 1
+            print(f"opencode-seed-session: {real}: {exc}", file=sys.stderr)
+    return created, failed
+
+
+def main(argv):
+    home = os.environ.get("HOME") or str(Path.home())
+    titles = tmux_window_titles()
+    dirs = collect_dirs(argv, home, titles)
+    if not dirs:
+        print("opencode-seed-session: nothing to seed")
+        return 0
+    state_dir = Path(os.environ.get("XDG_STATE_HOME") or Path(home) / ".local/state") / "opencode-seed-session"
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock_fd = os.open(state_dir / "seed.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        with os.fdopen(lock_fd, "r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            base_url, password = load_service(home)
+            client = Client(base_url, password)
+            client.wait_ready()
+            _, failed = seed_dirs(client, dirs, titles)
+            return 1 if failed else 0
+    except Exception as exc:
+        print(f"opencode-seed-session: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
