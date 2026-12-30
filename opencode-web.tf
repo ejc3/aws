@@ -12,7 +12,7 @@ locals {
   }
 
   opencode_web_member_users = [
-    for u in local.nextjs_ct_member_users : u if coalesce(try(local.nextjs_user_emails[u], null), "") != ""
+    for u in local.nextjs_ct_member_users : u if try(coalesce(local.nextjs_user_emails[u]), "") != ""
   ]
 
   opencode_web_users = merge(

@@ -75,7 +75,7 @@ locals {
   astryx_account_email        = nonsensitive(local.people.astryx_account)        # root email of the astryx member account
   family_account_email        = nonsensitive(local.people.family_account)        # root email of the Family member account
   nextjs_user_emails = merge(
-    coalesce(try(nonsensitive(tostring(local.people.dolphin_steve)), null), "") != "" ? { skevh = nonsensitive(tostring(local.people.dolphin_steve)) } : {},
+    try(coalesce(nonsensitive(tostring(local.people.dolphin_steve))), "") != "" ? { skevh = nonsensitive(tostring(local.people.dolphin_steve)) } : {},
     try(nonsensitive(tomap(local.people.nextjs_user_emails)), null) != null ? {
       for k, v in nonsensitive(tomap(local.people.nextjs_user_emails)) : k => tostring(v)
       if v != null && tostring(v) != ""
