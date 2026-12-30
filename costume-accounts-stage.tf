@@ -9,8 +9,8 @@
 #   - Two documents with no sign-in: the federation issuer's OpenID configuration and its public signing keys, which AWS reads and
 #     which hold public keys and URLs only. No other path is open, and opening one is another reviewed change.
 #
-# THREE SWITCHES, all off, each needing the one before it. Turning one on is a change of its default here, in review. README, "Costume
-# Party's accounts on staging", has the order and the checks.
+# THREE SWITCHES, each needing the one before it: the address is on, the keys and the mail are off. Turning one on is a change of its
+# default here, in review. README, "Costume Party's accounts on staging", has the order and the checks.
 #   costume_accounts_stage_address_enabled  the hostname. Only once dolphin-labs' first deploy has made the Worker, which a custom
 #                                           domain and the import below name.
 #   costume_accounts_stage_keys_enabled     the KMS keys and the lock tables (costume-accounts-stage-keys.tf). Only once the two
@@ -20,7 +20,7 @@
 
 variable "costume_accounts_stage_address_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Give the Worker costume-accounts-stage its address, behind Access. Only after dolphin-labs' first deploy of it."
 }
 
