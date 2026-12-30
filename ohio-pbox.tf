@@ -147,12 +147,22 @@ resource "aws_security_group" "ohio_pbox" {
   description = "On-demand parallel compute box: SSH only"
   vpc_id      = aws_vpc.ohio_pbox.id
 
+  # Closed to the public internet: reached only from our jumpboxes, dev boxes, and Ohio VPC peers.
   ingress {
-    description = "SSH"
+    description = "SSH from jumpboxes, dev boxes, and Ohio pbox VPC"
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = sort(distinct(concat(
+      [aws_vpc.ohio_pbox.cidr_block],
+      [for ip in concat(
+        aws_eip.jumpbox[*].public_ip,
+        aws_eip.jumpbox_2[*].public_ip,
+        aws_eip.nextjs_dev[*].public_ip,
+        aws_eip.x86_dev[*].public_ip,
+        local.fcvm_arm_active_public_ips,
+      ) : "${ip}/32"],
+    )))
   }
 
   egress {

@@ -135,13 +135,9 @@ locals {
     resource_tags       = []
   }
   security_hub_open_ssh_groups = {
-    "us-west-1" = concat(
-      [aws_security_group.nextjs_dev.arn],
-      aws_security_group.firecracker_dev[*].arn,
-      [module.pbox_fallback_us_west_1.security_group_arn],
-    )
-    "us-west-2" = [module.pbox_fallback_us_west_2.security_group_arn]
-    "us-east-1" = [module.pbox_fallback_us_east_1.security_group_arn]
+    "us-west-1" = [aws_security_group.nextjs_dev.arn]
+    "us-west-2" = []
+    "us-east-1" = []
   }
 
   # The staging account runs the same modules/security-region, so the same controls are by design there for the same
@@ -286,7 +282,7 @@ locals {
 
   security_hub_rules_by_region = {
     for region, arns in local.security_hub_open_ssh_groups : region => {
-      for rule in concat(local.security_hub_rules, [merge(local.security_hub_open_ssh_rule, { resource_ids = arns })]) :
+      for rule in concat(local.security_hub_rules, length(arns) > 0 ? [merge(local.security_hub_open_ssh_rule, { resource_ids = arns })] : []) :
       rule.name => rule
     }
   }
