@@ -91,27 +91,81 @@ class MacRunSetupTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2, bad)
             self.assertEqual(ssh_calls, [])
 
-    def test_default_provisions_installs_guard_and_verifies_without_registering(self):
+    def test_default_provisions_installs_guard_disables_spotlight_and_verifies_without_registering(self):
         result, ssh_calls, gh_calls = self.run_script(["macrun-unit-17", "runner@100.79.165.111"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        # provision, sudo -n check, install_fseventsd_guard, verify
-        self.assertEqual(len(ssh_calls), 4)
+        # provision, sudo -n check, install_fseventsd_guard, runner .metadata_never_index, sudo -n check, disable_spotlight, verify
+        self.assertEqual(len(ssh_calls), 7)
         self.assertIn("python@3.12", ssh_calls[0]["stdin"])
         self.assertIn("brew install --quiet", ssh_calls[0]["stdin"])
         self.assertIn("</dev/null", ssh_calls[0]["stdin"])
         self.assertIn('xcodebuild -downloadPlatform iOS -buildVersion "23F77" </dev/null', ssh_calls[0]["stdin"])
+        self.assertIn(".metadata_never_index", ssh_calls[0]["stdin"])
         self.assertIn("sudo -n true", " ".join(ssh_calls[1]["argv"]))
         self.assertIn("sudo -n /bin/bash -c ", " ".join(ssh_calls[2]["argv"]))
         self.assertIn("com.dolphinlabs.fseventsd-guard.plist", " ".join(ssh_calls[2]["argv"]))
-        self.assertIn("env -i HOME=", ssh_calls[3]["stdin"])
-        self.assertIn("python3.12 --version", ssh_calls[3]["stdin"])
-        self.assertIn("xcrun simctl boot", ssh_calls[3]["stdin"])
-        self.assertIn("0 valid identities found", ssh_calls[3]["stdin"])
-        self.assertIn("/usr/local/libexec/fseventsd-guard.sh", ssh_calls[3]["stdin"])
-        self.assertIn("/Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist", ssh_calls[3]["stdin"])
-        self.assertIn("/usr/bin/plutil -lint /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist", ssh_calls[3]["stdin"])
-        self.assertIn("/bin/launchctl print system/com.dolphinlabs.fseventsd-guard", ssh_calls[3]["stdin"])
+        self.assertIn(".metadata_never_index", ssh_calls[3]["stdin"])
+        self.assertNotIn("sudo", " ".join(ssh_calls[3]["argv"]))
+        self.assertIn("sudo -n true", " ".join(ssh_calls[4]["argv"]))
+        self.assertIn("sudo -n /bin/bash -c ", " ".join(ssh_calls[5]["argv"]))
+        self.assertIn("/usr/bin/mdutil", " ".join(ssh_calls[5]["argv"]))
+        self.assertIn("env -i HOME=", ssh_calls[6]["stdin"])
+        self.assertIn("python3.12 --version", ssh_calls[6]["stdin"])
+        self.assertIn("xcrun simctl boot", ssh_calls[6]["stdin"])
+        self.assertIn("0 valid identities found", ssh_calls[6]["stdin"])
+        self.assertIn("/usr/local/libexec/fseventsd-guard.sh", ssh_calls[6]["stdin"])
+        self.assertIn("/Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist", ssh_calls[6]["stdin"])
+        self.assertIn("/usr/bin/plutil -lint /Library/LaunchDaemons/com.dolphinlabs.fseventsd-guard.plist", ssh_calls[6]["stdin"])
+        self.assertIn("/bin/launchctl print system/com.dolphinlabs.fseventsd-guard", ssh_calls[6]["stdin"])
+        self.assertIn("/usr/bin/mdutil -s /System/Volumes/Data", ssh_calls[6]["stdin"])
+        self.assertIn(".metadata_never_index", ssh_calls[6]["stdin"])
         self.assertEqual(gh_calls, [])
+
+    def test_default_stdin_mode_reuses_password_for_both_root_steps_off_argv(self):
+        result, ssh_calls, gh_calls = self.run_script(
+            ["macrun-unit-06", "runner@100.88.71.75"],
+            env_extra={"MACRUN_SUDO_STDIN": "1"},
+            stdin_text="FAKE_SUDO_PASS\n",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(gh_calls, [])
+        # provision, guard (root), runner .metadata_never_index, spotlight (root), verify
+        self.assertEqual(len(ssh_calls), 5)
+        for idx in (1, 3):
+            exec_cmd = " ".join(ssh_calls[idx]["argv"])
+            self.assertIn("sudo -k -S -p '' /bin/bash -c ", exec_cmd)
+            self.assertEqual(ssh_calls[idx]["stdin"], "FAKE_SUDO_PASS\n")
+            self.assertNotIn("FAKE_SUDO_PASS", exec_cmd)
+
+    def test_disable_spotlight_marks_work_as_runner_and_disables_volume_as_root(self):
+        result, ssh_calls, gh_calls = self.run_script(
+            ["macrun-unit-06", "runner@100.88.71.75", "--disable-spotlight"],
+            env_extra={"MACRUN_SUDO_STDIN": "1"},
+            stdin_text="FAKE_SUDO_PASS\n",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(gh_calls, [])
+        self.assertEqual(len(ssh_calls), 2)
+        # First SSH runs as runner (never root) to place .metadata_never_index with symlink checks.
+        self.assertNotIn("sudo", " ".join(ssh_calls[0]["argv"]))
+        self.assertIn('! -L "$HOME/actions-runner/_work"', ssh_calls[0]["stdin"])
+        self.assertIn('! -L "$HOME/actions-runner/_work/.metadata_never_index"', ssh_calls[0]["stdin"])
+        self.assertIn(': > "$HOME/actions-runner/_work/.metadata_never_index"', ssh_calls[0]["stdin"])
+        # Second SSH runs root mdutil commands with stdin password off argv and no writes to $HOME.
+        exec_cmd = " ".join(ssh_calls[1]["argv"])
+        self.assertIn("sudo -k -S -p '' /bin/bash -c ", exec_cmd)
+        self.assertEqual(ssh_calls[1]["stdin"], "FAKE_SUDO_PASS\n")
+        self.assertNotIn("FAKE_SUDO_PASS", exec_cmd)
+        remote_cmd = ssh_calls[1]["argv"][-1]
+        inner = remote_cmd.split("/bin/bash -c ", 1)[1].split("; rc=", 1)[0]
+        decoded = subprocess.run(["bash", "-c", "printf '%s' " + inner], capture_output=True, text=True, check=True).stdout
+        self.assertIn("exec </dev/null", decoded)
+        self.assertIn("/usr/bin/mdutil -i off /System/Volumes/Data", decoded)
+        self.assertIn("/usr/bin/mdutil -d /System/Volumes/Data", decoded)
+        self.assertIn("/usr/bin/mdutil -s /System/Volumes/Data", decoded)
+        self.assertNotIn("actions-runner", decoded)
+        self.assertNotIn("mdutil -E", decoded)
+        self.assertNotIn("mdutil -X", decoded)
 
     def assert_valid_guard_installer_payload(self, installer_text):
         self.assertIn("exec </dev/null", installer_text)
