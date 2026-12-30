@@ -450,6 +450,28 @@ class SecurityHubAutomation(unittest.TestCase):
                     self.assertNotIn("x86_dev", ingress, (path, ingress))
                     self.assertNotIn("firecracker", ingress, (path, ingress))
                     self.assertNotIn("fcvm_arm", ingress, (path, ingress))
+            # Also check standalone ingress rule resources targeting this group (root vs module-scoped).
+            if path.startswith("modules/"):
+                mod_dir = (ROOT / path).parent
+                scope = sorted(mod_dir.glob("*.tf"))
+            else:
+                scope = [f for f in tf_files() if "modules" not in f.relative_to(ROOT).parts]
+            ref = re.compile(r"aws_security_group\.%s(\[\d+\])?\.id" % name)
+            for other in scope:
+                other_text = strip_comments(other.read_text())
+                for kind in ("aws_security_group_rule", "aws_vpc_security_group_ingress_rule"):
+                    for _, body in blocks(other_text, r'resource "%s" "[^"]+"' % kind):
+                        if not ref.search(body):
+                            continue
+                        if kind == "aws_security_group_rule" and attr(body, "type") != '"ingress"':
+                            continue
+                        self.assertNotIn("0.0.0.0/0", body, (other, kind, name))
+                        self.assertNotIn("::/0", body, (other, kind, name))
+                        if name in ("jumpbox_2", "firecracker_dev"):
+                            self.assertNotIn("nextjs_dev", body, (other, kind, name))
+                            self.assertNotIn("x86_dev", body, (other, kind, name))
+                            self.assertNotIn("firecracker_dev_ohio", body, (other, kind, name))
+                            self.assertNotIn("fcvm_arm", body, (other, kind, name))
 
     def test_security_hub_limits(self):
         orders = [r["order"] for r in self.rules] + [self.ssh["order"]]
