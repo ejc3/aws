@@ -385,7 +385,7 @@ resource "aws_ssm_association" "opencode_fcvm_ohio" {
   parameters = {
     executionTimeout = "300"
     commands = join("\n", [
-      "set -euo pipefail",
+      "set -eu",
       "export PATH=\"$PATH:/usr/local/bin:/snap/bin\"",
       "tmp=$(mktemp)",
       "trap 'rm -f \"$tmp\"' EXIT",

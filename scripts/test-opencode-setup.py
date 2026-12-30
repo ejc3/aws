@@ -301,6 +301,10 @@ class OpencodeFcvmTests(unittest.TestCase):
         policy_block = tf.split('resource "aws_secretsmanager_secret_policy" "opencode_web_fcvm_tunnel_token"', 1)[1].split("\n}\n", 1)[0]
         self.assertNotIn("ec2:SourceInstanceARN", policy_block)
         self.assertIn("--from /home/ubuntu/.local/state/fcvm-claude/repos", tf)
+        # AWS-RunShellScript runs under /bin/sh (dash on Ubuntu), which rejects -o pipefail.
+        ssm_block = tf.split('resource "aws_ssm_association" "opencode_fcvm_ohio"', 1)[1]
+        self.assertIn('"set -eu",', ssm_block)
+        self.assertNotIn("pipefail", ssm_block)
         # Never run apt/dpkg/snap on fcvm-metal-arm.
         self.assertNotRegex(tf, r"\b(apt-get|dpkg|snap)\s+(install|update|upgrade)")
 
