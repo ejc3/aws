@@ -69,6 +69,20 @@ resource "cloudflare_zero_trust_access_application" "dolphin_front_stage" {
   ]
 }
 
+# The Worker's own URLs, workers.dev and previews, held off: Access covers the hostname above and not those, and
+# dolphin-front-stage has a service binding to dolphin-labs-stage that bypasses its Access gates.
+import {
+  to = cloudflare_workers_script_subdomain.dolphin_front_stage
+  id = "${var.cloudflare_account_id}/dolphin-front-stage"
+}
+
+resource "cloudflare_workers_script_subdomain" "dolphin_front_stage" {
+  account_id       = var.cloudflare_account_id
+  script_name      = "dolphin-front-stage"
+  enabled          = false
+  previews_enabled = false
+}
+
 # dolphin-labs' cloudflare-stage.yml deploys the Worker ("Deploy dolphin-front-stage"). It must exist before this is
 # created: Cloudflare refuses a domain for a Worker it does not have.
 resource "cloudflare_workers_custom_domain" "dolphin_front_stage" {
@@ -76,8 +90,11 @@ resource "cloudflare_workers_custom_domain" "dolphin_front_stage" {
   zone_id    = var.dolphin_zone_id
   hostname   = local.dolphin_front_stage_hostname
   service    = "dolphin-front-stage"
-  # Gated before it answers anything.
-  depends_on = [cloudflare_zero_trust_access_application.dolphin_front_stage]
+  # Protected, and with no other address, before it answers anything.
+  depends_on = [
+    cloudflare_zero_trust_access_application.dolphin_front_stage,
+    cloudflare_workers_script_subdomain.dolphin_front_stage,
+  ]
 }
 
 resource "cloudflare_account_token" "dolphin_labs_ci_zone_analytics" {
