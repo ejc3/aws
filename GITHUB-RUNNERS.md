@@ -1171,7 +1171,8 @@ controller (Pattern B) is untouched; these repos have their own (`runner-app.tf`
   `github-app-runner-profile`), not fcvm's: its only Allow is `ssm:GetParameter` and
   `ssm:DeleteParameter` on the `/github-runner/bootstrap/*` parameter tagged with the calling
   instance's ARN, with explicit denies for any other parameter. No SSM agent policy, no EC2
-  reads, no S3 (fcvm's role may write session records to the security-records bucket and
+  reads, no S3 but dolphin-labs' hosts reading its CI store, by a role of their own (`dolphin-labs-ci-store.tf`; fcvm's role
+  may write session records to the security-records bucket and
   describe ENIs; an app job can do neither), no PATs, no Secrets Manager. Every writer on
   these (private) repos can run code here, so they must not be made public while these
   runners are attached.
@@ -1862,7 +1863,7 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
   the runner subnets, with
   `github-app-runner-sg`, `github-app-runner-profile`, IMDSv2 and tag `Role=github-app-runner`;
   terminate only instances with that tag; `iam:PassRole` only on
-  `github-app-runner-instance-role`, only to EC2 (explicit deny on any other role); write and
+  `github-app-runner-instance-role` and `github-app-runner-dolphin-labs-role`, only to EC2 (explicit deny on any other role); write and
   delete only the instance-bound `/github-runner/bootstrap/*` credential.
 - **`github-app-runner-image-lambda`** (the prebuilt image pipeline): `RunInstances` only from Canonical's images, as
   `Name=github-app-runner-image-builder` hosts of three listed types with IMDSv2, the builder profile and an encrypted
@@ -1878,8 +1879,10 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
 - **`dolphin-labs-ci-store-write-vm`** and **`dolphin-labs-ci-store-write-build`** (`dolphin-labs-ci-store.tf`): each is
   taken by OIDC from one workflow file on dolphin-labs' `main` (`vm-snapshot.yml`, `build-results.yml`) and writes one
   prefix of the CI store in us-east-2. The bucket's policy refuses every other writer but administration.
-- **`dolphin-labs-ci-store-read`**: taken by OIDC from any pull request's run of dolphin-labs, so by whoever can edit a
-  workflow there. It lists and reads that store and nothing else. Nothing secret may be put in the store.
+- **`github-app-runner-dolphin-labs-role`** (`dolphin-labs-ci-store.tf`; dolphin-labs' own hosts in Pattern C): the policy of
+  `github-app-runner-instance-role` below, by reference, plus listing the CI store and reading `build/`, and `vm/` from a
+  host in Ohio. The controller may launch only hosts tagged `Repo=dolphin-labs-hq/dolphin-labs` with it. Films and Maps
+  share those hosts, so their jobs can read the store too. Nothing secret may be put in it.
 - **`github-actions-terraform`** (main and staging): explicit Deny `*`, no AWS
   authority, state, or secret payload access. Old CodeArtifact token/publisher
   resource-policy grants are removed; repositories and packages are retained.
@@ -1989,7 +1992,8 @@ reconcile ran clean.
   `github-app-runner-instance-role`, whose only permission is to read and then delete the
   bootstrap credential tagged with its own instance ARN. It cannot read any other parameter,
   PAT or secret, list EC2 or network interfaces, write to S3, or touch fcvm's registration
-  table (checked with `simulate-principal-policy`).
+  table (checked with `simulate-principal-policy`). dolphin-labs' hosts have `github-app-runner-dolphin-labs-role`, which can
+  also list and read that repository's CI store, and write nothing there.
 
 **What it cannot do**: register runners or touch webhooks (the per-repo tokens are readable
 only by Pattern C's controller and administrators, verified by `simulate-principal-policy`

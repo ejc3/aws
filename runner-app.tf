@@ -420,7 +420,8 @@ resource "aws_iam_instance_profile" "runner_app" {
 # Launch, tag and terminate only github-app-runner instances, only from Canonical's images or this
 # account's own images tagged Purpose=github-app-runner-image (runner-app-image.tf), only into the
 # runner subnets with github-app-runner-sg and github-app-runner-profile (whose
-# role can consume its own bootstrap credential and nothing else). Broker a host's own
+# role can consume its own bootstrap credential and nothing else), or for dolphin-labs' hosts the profile of their own
+# that also reads its CI store (dolphin-labs-ci-store.tf). Broker a host's own
 # bootstrap credential exactly as fcvm's controller does. Read only the served repos'
 # controller tokens.
 resource "aws_iam_role_policy" "runner_app_lambda" {
@@ -512,6 +513,18 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         }
       },
       {
+        # dolphin-labs' hosts have a profile of their own, which also reads its CI store (dolphin-labs-ci-store.tf), and no
+        # host tagged with another repository may be launched with it.
+        Sid      = "LaunchDolphinLabsInstance"
+        Effect   = "Allow"
+        Action   = "ec2:RunInstances"
+        Resource = [for r in local.runner_app_regions : "arn:aws:ec2:${r}:${data.aws_caller_identity.current.account_id}:instance/*"]
+        Condition = {
+          StringEquals = { "aws:RequestTag/Role" = "github-app-runner", "aws:RequestTag/Repo" = local.dolphin_labs_ci_store_repo, "ec2:MetadataHttpTokens" = "required" }
+          ArnEquals    = { "ec2:InstanceProfile" = aws_iam_instance_profile.runner_app_dolphin_labs[0].arn }
+        }
+      },
+      {
         Sid      = "LaunchTaggedAppENI"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
@@ -572,7 +585,7 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Sid      = "PassRunnerRoleToEC2Only"
         Effect   = "Allow"
         Action   = "iam:PassRole"
-        Resource = aws_iam_role.runner_app_instance[0].arn
+        Resource = [aws_iam_role.runner_app_instance[0].arn, aws_iam_role.runner_app_dolphin_labs[0].arn]
         Condition = {
           StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" }
         }
@@ -581,7 +594,7 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
         Sid         = "DenyPassingOtherRoles"
         Effect      = "Deny"
         Action      = "iam:PassRole"
-        NotResource = aws_iam_role.runner_app_instance[0].arn
+        NotResource = [aws_iam_role.runner_app_instance[0].arn, aws_iam_role.runner_app_dolphin_labs[0].arn]
       },
       {
         # The same instance-bound handoff fcvm uses (runner-bootstrap.tf): created only after
@@ -779,7 +792,7 @@ resource "aws_lambda_function" "runner_app" {
     }
   }
 
-  depends_on = [aws_iam_role_policy.runner_app_lambda]
+  depends_on = [aws_iam_role_policy.runner_app_lambda, aws_iam_role_policy.runner_app_dolphin_labs, aws_iam_role_policy.runner_app_dolphin_labs_ci_store]
 }
 
 # Scheduled reconcile and tick off the webhook delivery slot (#1258): runs the exact same code
@@ -807,7 +820,7 @@ resource "aws_lambda_function" "runner_app_reconcile" {
 
   tags = { Name = "github-app-runner-reconcile" }
 
-  depends_on = [aws_iam_role_policy.runner_app_lambda]
+  depends_on = [aws_iam_role_policy.runner_app_lambda, aws_iam_role_policy.runner_app_dolphin_labs, aws_iam_role_policy.runner_app_dolphin_labs_ci_store]
 }
 
 # Deliveries arrive asynchronously from the front. No retry after an error: a retry after a

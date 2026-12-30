@@ -96,7 +96,7 @@ class GrantTests(unittest.TestCase):
         # Dolphin account (dolphin_redis, which calls no model), or is in the fcvm-fleet account
         # (its runtime hosts, tiles, renders hosts, gpuboxes and isolated image factory call no model), or is the boot-race ECS
         # container instance or dedicated benchmark driver worker (neither calls Bedrock models).
-        not_here = {"dev_server", "jumpbox_admin", "runner", "runner_app_instance", "ami_builder", "runner_app_image_builder",
+        not_here = {"dev_server", "jumpbox_admin", "runner", "runner_app_instance", "runner_app_dolphin_labs", "ami_builder", "runner_app_image_builder",
                     "mac_instance", "dolphin_redis", "fcvm_fleet_host", "fcvm_fleet_tile",
                     "fcvm_fleet_prod_host", "fcvm_fleet_prod_tile", "fcvm_fleet_gpubox", "fcvm_fleet_renders", "fcvm_fleet_prod_renders", "fcvm_ami_builder",
                     "fcvm_ami_renders_builder",

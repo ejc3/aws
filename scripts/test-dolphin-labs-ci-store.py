@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dolphin-labs-ci-store.tf: one workflow on main writes each prefix of dolphin-labs' CI store, a pull request only reads.
+"""dolphin-labs-ci-store.tf: one workflow on main writes each prefix of dolphin-labs' CI store, and its own runners only read.
 
 Terraform's console renders the file's own policies in an empty module (no providers, credentials or network), and a small
 evaluator of exactly the operators they use decides each request. That is evidence about the policy text, not a live refusal.
@@ -23,6 +23,7 @@ FILES = "dolphin-labs-hq/dolphin-labs/.github/workflows/"
 
 BUCKET = "arn:aws:s3:::example-store"
 WRITERS = {p: f"arn:aws:iam::111122223333:role/write-{p}" for p in ("vm", "build")}
+OHIO = "vpc-ohio"  # stands for the Ohio runners' network
 READER, ADMIN, OTHER = (f"arn:aws:iam::111122223333:role/{n}" for n in ("read", "admin", "other"))
 
 
@@ -41,8 +42,7 @@ def rendered():
         "bucket": doc("aws_s3_bucket_policy", "dolphin_labs_ci_store", "policy"),
         "write_trust": each % doc("aws_iam_role", "dolphin_labs_ci_store_write", "assume_role_policy"),
         "write": each % doc("aws_iam_role_policy", "dolphin_labs_ci_store_write", "policy"),
-        "read_trust": doc("aws_iam_role", "dolphin_labs_ci_store_read", "assume_role_policy"),
-        "read": doc("aws_iam_role_policy", "dolphin_labs_ci_store_read", "policy"),
+        "read": doc("aws_iam_role_policy", "runner_app_dolphin_labs_ci_store", "policy"),
     }
     text = re.search(r"^locals \{\n.*?^\}", TF, re.M | re.S).group(0) + "\nlocals {\n"
     text += "  given = %s\n" % json.dumps({"bucket": BUCKET, "writers": {p: {"arn": a} for p, a in WRITERS.items()}})
@@ -51,6 +51,7 @@ def rendered():
         for real, stand_in in (("aws_s3_bucket.dolphin_labs_ci_store.arn", "local.given.bucket"),
                                ("aws_iam_role.dolphin_labs_ci_store_write", "local.given.writers"),
                                ("aws_iam_openid_connect_provider.github.arn", '"github"'),
+                               ("aws_vpc.ohio_runner[0].id", json.dumps(OHIO)),
                                ("each.", "")):
             value = value.replace(real, stand_in)
         text += "  %s = %s\n" % (name, value)
@@ -89,10 +90,10 @@ def verdict(policy, action, target, context):
     return "Deny" if "Deny" in effects else "Allow" if "Allow" in effects else None
 
 
-def allowed(who, policy, action, key=None, tls="true"):
+def allowed(who, policy, action, key=None, tls="true", network=OHIO):
     """The role's own policy says yes and the bucket's does not say no."""
     target = f"{BUCKET}/{key}" if key else BUCKET
-    context = {"aws:PrincipalArn": who, "aws:SecureTransport": tls}
+    context = {"aws:PrincipalArn": who, "aws:SecureTransport": tls, "aws:Ec2InstanceSourceVpc": network}
     return verdict(policy, action, target, context) == "Allow" and verdict(P["bucket"], action, target, context) != "Deny"
 
 
@@ -137,8 +138,22 @@ class WhoWritesTests(unittest.TestCase):
     def test_the_reader_reads_both_prefixes_and_changes_nothing(self):
         for key in ("vm/a", "build/a"):
             self.assertTrue(allowed(READER, P["read"], "s3:GetObject", key))
+            for action in ("s3:PutObject", "s3:DeleteObject"):
+                self.assertFalse(allowed(READER, P["read"], action, key), action)
         self.assertTrue(allowed(READER, P["read"], "s3:ListBucket"))
         self.assertEqual({a for s in P["read"]["Statement"] for a in many(s["Action"])}, {"s3:GetObject", "s3:ListBucket"})
+
+    def test_a_snapshot_is_read_only_from_the_ohio_runners_network(self):
+        for network in ("vpc-other", ""):
+            self.assertFalse(allowed(READER, P["read"], "s3:GetObject", "vm/a", network=network))
+            self.assertTrue(allowed(READER, P["read"], "s3:GetObject", "build/a", network=network))
+
+    def test_the_reader_is_the_runners_role_with_the_shared_roles_policy_as_it_is(self):
+        role, same = resource("aws_iam_role", "runner_app_dolphin_labs"), resource("aws_iam_role_policy", "runner_app_dolphin_labs")
+        self.assertRegex(role, r"assume_role_policy\s*= aws_iam_role\.runner_app_instance\[0\]\.assume_role_policy\n")
+        self.assertRegex(same, r"policy\s*= aws_iam_role_policy\.runner_app_instance\[0\]\.policy\n")
+        self.assertEqual(len(re.findall(r"^\s*role\s*= aws_iam_role\.runner_app_dolphin_labs\b", TF, re.M)), 3, "two policies and the profile")
+        self.assertNotIn(":pull_request", TF)
 
 
 class WhoMayTakeARoleTests(unittest.TestCase):
@@ -154,11 +169,6 @@ class WhoMayTakeARoleTests(unittest.TestCase):
             self.assertFalse(admits(trust, REPO_SUB + ":ref:refs/heads/example", FILES + file + "@refs/heads/example"))
             self.assertFalse(admits(trust, REPO_SUB + ":environment:example", main))
             self.assertFalse(admits(trust, MAIN_SUB, main, aud="example"))
-
-    def test_the_reader_is_a_pull_request_of_this_repository(self):
-        self.assertTrue(admits(P["read_trust"], REPO_SUB + ":pull_request"))
-        self.assertFalse(admits(P["read_trust"], MAIN_SUB))
-        self.assertFalse(admits(P["read_trust"], "repo:example/dolphin-labs:pull_request"))
 
 
 class BucketTests(unittest.TestCase):

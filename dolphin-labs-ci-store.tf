@@ -13,8 +13,9 @@
 # dolphin-labs-hq/dolphin-labs, by GitHub OIDC, with no key anywhere. The bucket's policy refuses every other principal's
 # writes, and changes to the bucket, but administration's, whatever its own policies say. It refuses each writer the
 # other's prefix.
-# WHO READS. Pull requests' runs, merge queue batches among them. Whoever can edit a workflow in a pull request can take
-# the reader role for that run, and so read everything here, and write nothing. Nothing secret may be put here.
+# WHO READS. dolphin-labs' app runners, by their instance role: so any code a job there runs, a pull request's and its
+# dependencies' included. dolphin-films and dolphin-maps share those hosts (GITHUB-RUNNERS.md, "Dolphin organization Linux
+# pool"), so their jobs can read it when GitHub gives them one. No job of another owner can. Nothing secret may be put here.
 #
 # THREE RULES FOR THE WRITING WORKFLOWS, which nothing here can hold them to: never a pull_request_target trigger or any
 # other way to check out a branch that is not main (such a run carries main's identity); no artifact or cache that a pull
@@ -27,10 +28,9 @@
 #   Reading snapshots: 500 jobs a day, 900 ranges each: $5.50. Request metrics $4.80, alarms $0.60.
 #   Five snapshots a day come to about $23, 14 to $35, 24 to $50. The two alarms ring at $23 of storage and at $0.50 of
 #   requests a day ($15 a month), so with both at their line the whole is under $45.
-#   NOT IN IT: transfer out of us-east-2, which neither alarm sees and S3's metrics cannot tell from free reads. One
-#   13.8 GB snapshot costs $0.28 to our runners in us-west-1 (where launches go when Ohio refuses) and about $1.24 to a
-#   machine outside AWS: 500 such reads a day are $140 or $620 a day. So a job reads vm/ only on a machine in us-east-2.
-#   The jobs hold that, not this file.
+#   NOT IN IT: transfer out of us-east-2, which neither alarm sees, as S3's metrics cannot tell it from free reads. vm/ is
+#   given only to hosts in Ohio for that reason (below). What is left is build/ read from us-west-1, $0.02 a GB, and
+#   somebody copying the store out on purpose, $0.09 a GB.
 
 locals {
   dolphin_labs_ci_store_repo = "dolphin-labs-hq/dolphin-labs"
@@ -173,7 +173,7 @@ resource "aws_iam_role" "dolphin_labs_ci_store_write" {
   tags = { Name = "dolphin-labs-ci-store-write-${each.key}", Project = "dolphin-labs" }
 }
 
-# Listing is the whole bucket's for all three roles: S3 answers a lookup that finds nothing with 404 only to who may
+# Listing is the whole bucket's for the writers and the reader: S3 answers a lookup that finds nothing with 404 only to who may
 # list the bucket, and with 403 otherwise, and a build cache must be able to tell a miss from a refusal.
 resource "aws_iam_role_policy" "dolphin_labs_ci_store_write" {
   for_each = local.dolphin_labs_ci_store
@@ -198,39 +198,47 @@ resource "aws_iam_role_policy" "dolphin_labs_ci_store_write" {
   })
 }
 
-# The reader: any pull request's run of dolphin-labs, whatever its workflow file says.
-resource "aws_iam_role" "dolphin_labs_ci_store_read" {
-  name                 = "dolphin-labs-ci-store-read"
-  description          = "Assumed by ${local.dolphin_labs_ci_store_repo} pull requests' runs via GitHub OIDC: read the CI store"
-  max_session_duration = 3600
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Federated = aws_iam_openid_connect_provider.github.arn }
-      Action    = "sts:AssumeRoleWithWebIdentity"
-      Condition = {
-        StringEquals = {
-          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = replace(local.dolphin_labs_main_sub, ":ref:refs/heads/main", ":pull_request")
-        }
-      }
-    }]
-  })
-  tags = { Name = "dolphin-labs-ci-store-read", Project = "dolphin-labs" }
+# The reader: dolphin-labs' own app runners, through an instance role and profile of their own (runner-app.tf launches that
+# repository's hosts with it, every other repository's with the shared one). By the host and not by GitHub OIDC: a pull
+# request's job would need `id-token: write` for that, and the same token leases run.cloud simulators
+# (run-cloud-broker.tf) and reads dolphin-labs' evidence ledger.
+resource "aws_iam_role" "runner_app_dolphin_labs" {
+  count              = var.enable_github_runner ? 1 : 0
+  name               = "github-app-runner-dolphin-labs-role"
+  description        = "dolphin-labs' app runners: the shared app runner role's rights, and reading the CI store"
+  assume_role_policy = aws_iam_role.runner_app_instance[0].assume_role_policy
+  tags               = { Name = "github-app-runner-dolphin-labs-role", Project = "dolphin-labs" }
 }
 
-resource "aws_iam_role_policy" "dolphin_labs_ci_store_read" {
-  name = "read"
-  role = aws_iam_role.dolphin_labs_ci_store_read.id
+# The shared role's own policy, by reference: a change there reaches this role too.
+resource "aws_iam_role_policy" "runner_app_dolphin_labs" {
+  count  = var.enable_github_runner ? 1 : 0
+  name   = aws_iam_role_policy.runner_app_instance[0].name
+  role   = aws_iam_role.runner_app_dolphin_labs[0].id
+  policy = aws_iam_role_policy.runner_app_instance[0].policy
+}
+
+resource "aws_iam_role_policy" "runner_app_dolphin_labs_ci_store" {
+  count = var.enable_github_runner ? 1 : 0
+  name  = "read-ci-store"
+  role  = aws_iam_role.runner_app_dolphin_labs[0].id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "Read"
+        Sid      = "ReadBuildResults"
         Effect   = "Allow"
         Action   = "s3:GetObject"
-        Resource = [for prefix in keys(local.dolphin_labs_ci_store) : "${aws_s3_bucket.dolphin_labs_ci_store.arn}/${prefix}/*"]
+        Resource = "${aws_s3_bucket.dolphin_labs_ci_store.arn}/build/*"
+      },
+      {
+        # Only a host in the Ohio runners' network (EC2 puts it in the credentials it gives a host): a snapshot read
+        # from us-west-1, where launches go when Ohio refuses, costs $0.28 in transfer. Such a job does without.
+        Sid       = "ReadSnapshotsInOhio"
+        Effect    = "Allow"
+        Action    = "s3:GetObject"
+        Resource  = "${aws_s3_bucket.dolphin_labs_ci_store.arn}/vm/*"
+        Condition = { StringEquals = { "aws:Ec2InstanceSourceVpc" = aws_vpc.ohio_runner[0].id } }
       },
       {
         Sid      = "List"
@@ -240,6 +248,12 @@ resource "aws_iam_role_policy" "dolphin_labs_ci_store_read" {
       },
     ]
   })
+}
+
+resource "aws_iam_instance_profile" "runner_app_dolphin_labs" {
+  count = var.enable_github_runner ? 1 : 0
+  name  = "github-app-runner-dolphin-labs-profile"
+  role  = aws_iam_role.runner_app_dolphin_labs[0].name
 }
 
 # ============================================ size and requests
@@ -304,7 +318,6 @@ output "dolphin_labs_ci_store" {
   value = {
     CI_STORE_BUCKET               = aws_s3_bucket.dolphin_labs_ci_store.bucket
     CI_STORE_REGION               = aws_s3_bucket.dolphin_labs_ci_store.region
-    CI_STORE_READ_ROLE_ARN        = aws_iam_role.dolphin_labs_ci_store_read.arn
     CI_STORE_VM_WRITE_ROLE_ARN    = aws_iam_role.dolphin_labs_ci_store_write["vm"].arn
     CI_STORE_BUILD_WRITE_ROLE_ARN = aws_iam_role.dolphin_labs_ci_store_write["build"].arn
   }

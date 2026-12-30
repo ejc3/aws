@@ -152,7 +152,7 @@ class KvmLaunchAndIsolationTests(KvmEnvCleanup):
         self.assertEqual(kw["InstanceType"], "m7gd.metal")
         self.assertEqual(kw["ImageId"], "ami-kvm-ohio")
         self.assertEqual(kw["InstanceMarketOptions"], {"MarketType": "spot", "SpotOptions": {"SpotInstanceType": "one-time"}})
-        self.assertEqual(kw["IamInstanceProfile"], {"Name": "github-app-runner-profile"})
+        self.assertEqual(kw["IamInstanceProfile"], {"Name": "github-app-runner-dolphin-labs-profile"})  # dolphin-labs' own
         tags = {t["Key"]: t["Value"] for t in kw["TagSpecifications"][0]["Tags"]}
         self.assertEqual(tags["Repo"], DOLPHIN)
         self.assertEqual(tags["Size"], mod.KVM_SIZE)

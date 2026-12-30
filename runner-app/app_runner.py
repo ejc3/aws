@@ -79,6 +79,9 @@ DOLPHIN_GROUP_NAME = 'dolphin-linux'
 PROD_REPO = 'dolphin-labs-hq/dolphin-labs'
 PROD_WORKFLOW = '.github/workflows/cloudflare-stage.yml'
 PROD_WORKFLOW_REF = f'{PROD_REPO}/{PROD_WORKFLOW}@refs/heads/main'
+# The repos whose hosts boot with an instance profile of their own; every other repo's take the shared INSTANCE_PROFILE.
+# dolphin-labs' also reads its CI store (dolphin-labs-ci-store.tf). Here and not in the environment, which is near its 4 KB.
+REPO_PROFILES = {PROD_REPO: 'github-app-runner-dolphin-labs-profile'}
 PROD_JOB = 'build and deploy dolphin-labs-prod'
 PROD_SIZE = 'prod-l'
 # `s` (2xlarge, 8 vCPUs) in the landing lane: the jobs of a merge queue batch, main's CI and a release that use a core
@@ -1790,7 +1793,7 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
                     'Groups': [group],
                     'AssociatePublicIpAddress': True, 'Ipv6AddressCount': 1,
                 }],
-                IamInstanceProfile={'Name': os.environ['INSTANCE_PROFILE']},
+                IamInstanceProfile={'Name': REPO_PROFILES.get(repo) or os.environ['INSTANCE_PROFILE']},
                 BlockDeviceMappings=[{'DeviceName': root_device, 'Ebs': {
                     'VolumeSize': VOLUME_GB, 'VolumeType': 'gp3', 'DeleteOnTermination': True, 'Encrypted': True}}],
                 UserData=data,

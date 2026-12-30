@@ -370,7 +370,7 @@ class TerraformTests(unittest.TestCase):
 
     def test_every_ec2_arn_in_the_controllers_policy_follows_the_region_list(self):
         self.assertEqual(sorted(set(re.findall(r'arn:aws:ec2:([^:"]*):', self.POLICY))), ["${r}"])
-        self.assertEqual(len(re.findall(r"for r in local\.runner_app_regions", self.POLICY)), 10)
+        self.assertEqual(len(re.findall(r"for r in local\.runner_app_regions", self.POLICY)), 11)
         launch_net = self.statement("LaunchIntoRunnerSubnetsWithAppGroup")
         self.assertIn("concat(local.runner_app_subnet_arns, local.runner_app_sg_arns)", launch_net)
         self.assertIn('"ec2:Subnet" = local.runner_app_subnet_arns', self.statement("LaunchTaggedAppENI"))
@@ -385,7 +385,7 @@ class TerraformTests(unittest.TestCase):
         self.assertIn('"ec2:MetadataHttpTokens" = "required"', instance)
         self.assertIn('"ec2:InstanceProfile" = aws_iam_instance_profile.runner_app[0].arn', instance)
         self.assertIn('"aws:ResourceTag/Role" = "github-app-runner"', self.statement("TerminateAppRunnersOnly"))
-        self.assertIn('NotResource = aws_iam_role.runner_app_instance[0].arn', self.POLICY)
+        self.assertIn('NotResource = [aws_iam_role.runner_app_instance[0].arn, aws_iam_role.runner_app_dolphin_labs[0].arn]', self.POLICY)
         describe = self.statement("DescribeInstances")
         self.assertIn('"aws:RequestedRegion" = local.runner_app_regions', describe)
 
