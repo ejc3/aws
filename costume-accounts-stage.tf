@@ -9,7 +9,7 @@
 #   - Two documents with no sign-in: the federation issuer's OpenID configuration and its public signing keys, which AWS reads and
 #     which hold public keys and URLs only. No other path is open, and opening one is another reviewed change.
 #
-# THREE SWITCHES, each needing the one before it: the address and the keys are on, the mail is off. Turning one on is a change of its
+# THREE SWITCHES, each needing the one before it, and all on. Turning one on was a change of its
 # default here, in review. README, "Costume Party's accounts on staging", has the order and the checks.
 #   costume_accounts_stage_address_enabled  the hostname. Only once dolphin-labs' first deploy has made the Worker, which a custom
 #                                           domain and the import below name.
@@ -36,7 +36,7 @@ variable "costume_accounts_stage_keys_enabled" {
 
 variable "costume_accounts_stage_mail_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Make the sending domain and the mail role of Costume's accounts on staging. Needs costume_accounts_stage_keys_enabled."
   validation {
     condition     = !var.costume_accounts_stage_mail_enabled || var.costume_accounts_stage_keys_enabled
