@@ -696,3 +696,6 @@ jobs:
 
       - name: Weekly sandbox benchmark OIDC role, probe Lambda, and Spot reaper (sandbox-bench.tf, offline)
         run: python3 -S -B scripts/test-sandbox-bench.py
+
+      - name: "Dolphin speed analytics proxy: hardcoded Worker/RUM queries, exact-role invoke, no account token in Dolphin (dolphin-speed-analytics.tf)"
+        run: python3 -S -B scripts/test-dolphin-speed-analytics.py
