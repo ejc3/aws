@@ -30,9 +30,17 @@ class AccessTests(unittest.TestCase):
         app = block(TF, "cloudflare_zero_trust_access_application", "dolphin_labs_stage_check")
         self.assertRegex(app, r'(?m)^  domain\s*= "dolphin-labs-stage\.cc-games\.workers\.dev"$')
         self.assertNotRegex(app, r'\b(destinations|self_hosted_domains)\s*=')
-        # The same staging Worker on its dolphin-labs.dev hostname (dolphin-labs-stage-zone.tf, dolphin-labs#3501) is the one
-        # other application that admits the CI token, with the same four policies; nothing else may name it.
-        self.assertEqual(EVERYTHING.count(policy_id), 2)
+        # The same staging Worker on its dolphin-labs.dev hostname (dolphin-labs-stage-zone.tf, dolphin-labs#3501), and the
+        # Worker ahead of it (dolphin-front-stage, dolphin-labs#13103), are the only other applications that admit the CI
+        # token, with the same four policies; nothing else may name it.
+        self.assertEqual(EVERYTHING.count(policy_id), 3)
+        stage_zone = (ROOT / "dolphin-labs-stage-zone.tf").read_text()
+        front = block(stage_zone, "cloudflare_zero_trust_access_application", "dolphin_front_stage")
+        self.assertIn("domain           = local.dolphin_front_stage_hostname", front)
+        self.assertIn('dolphin_front_stage_hostname     = "gww-front-stage.dolphin-labs.dev"', stage_zone)
+        domain = block(stage_zone, "cloudflare_workers_custom_domain", "dolphin_front_stage")
+        self.assertIn('service    = "dolphin-front-stage"', domain)
+        self.assertIn("depends_on = [cloudflare_zero_trust_access_application.dolphin_front_stage]", domain)
         zone = block((ROOT / "dolphin-labs-stage-zone.tf").read_text(), "cloudflare_zero_trust_access_application",
                      "dolphin_labs_stage_zone")
         self.assertIn("domain           = local.dolphin_labs_stage_zone_hostname", zone)
@@ -45,6 +53,7 @@ class AccessTests(unittest.TestCase):
         self.assertNotIn(policy_id, shared)
         self.assertEqual(re.findall(policy, app), re.findall(policy, shared) + [(policy_id, "4")])
         self.assertEqual(re.findall(policy, zone), re.findall(policy, app))
+        self.assertEqual(re.findall(policy, front), re.findall(policy, app))
         self.assertIn('for name in local.workers_stage_names', shared)
         self.assertIn('"dolphin-labs-stage"', STAGE)
 
