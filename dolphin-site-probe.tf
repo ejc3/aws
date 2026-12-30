@@ -8,6 +8,7 @@
 #
 #   Individual Workers Metadata Read-Only   dolphin-labs-prod alone (Workers Logs)
 #   Analytics Read                          gamesworthwatching.com alone (GraphQL httpRequestsAdaptiveGroups)
+#   Account Analytics Read                  account-level GraphQL analytics (RUM rumPerformanceEventsAdaptiveGroups, Worker CPU/wall workersInvocationsAdaptive)
 # On 2026-11-13 the scoped token returned production counts; querying another Worker gave zero and an unfiltered query
 # still counted only production. Zone analytics works on this Free zone.
 #
@@ -42,6 +43,11 @@ resource "cloudflare_account_token" "dolphin_site_probe" {
       effect            = "allow"
       permission_groups = [{ id = local.cloudflare_observability_zone_groups.analytics_read }]
       resources         = jsonencode({ "com.cloudflare.api.account.zone.${var.gww_zone_id}" = "*" })
+    },
+    {
+      effect            = "allow"
+      permission_groups = [{ id = local.cloudflare_observability_account_groups.account_analytics_read }]
+      resources         = jsonencode({ "com.cloudflare.api.account.${var.cloudflare_account_id}" = "*" })
     },
   ]
 }

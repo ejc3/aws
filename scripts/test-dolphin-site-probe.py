@@ -27,13 +27,16 @@ class TokenTests(unittest.TestCase):
         self.assertIn("provider   = cloudflare.token_minter", tok)
         groups = re.findall(r"\{ id = (local\.[\w.]+) \}", tok)
         self.assertEqual(groups, ["local.dolphin_site_probe_worker_read",
-                                  "local.cloudflare_observability_zone_groups.analytics_read"])
+                                  "local.cloudflare_observability_zone_groups.analytics_read",
+                                  "local.cloudflare_observability_account_groups.account_analytics_read"])
         self.assertIn('dolphin_site_probe_worker_read = "afa629b86102452b8b744a5485b870e1"', TF)
         self.assertRegex(TF, r'dolphin_site_probe_worker_id\s*= "95ade2c68e2c4c0388494692d9aaa38b"')
         self.assertIn('analytics_read          = "9c88f9c5bce24ce7af9a958ba9c504db"', OBSERVABILITY)
+        self.assertIn('account_analytics_read     = "b89a480218d04ceb98b4fe57ca29dc1f"', OBSERVABILITY)
         resources = re.findall(r'"(com\.cloudflare\.[^"]+)" = "\*"', tok)
         self.assertEqual(resources, ["com.cloudflare.edge.worker.script.${local.dolphin_site_probe_worker_id}",
-                                     "com.cloudflare.api.account.zone.${var.gww_zone_id}"])
+                                     "com.cloudflare.api.account.zone.${var.gww_zone_id}",
+                                     "com.cloudflare.api.account.${var.cloudflare_account_id}"])
         self.assertIn('"com.cloudflare.api.account.${var.cloudflare_account_id}" = {', tok)
         self.assertNotRegex(tok, r"(?i)write|edit")
 
