@@ -207,6 +207,19 @@ class DolphinBootstrapTests(unittest.TestCase):
                     else:
                         self.assertRegex(body, r"(?m)^  provider\s+= aws\.dolphin$", f"{path.name}: {kind}")
                 continue
+            if path.name == "lights-owners.tf":
+                # The id is in the names of the two buckets of records there, once. What is allowed is allowed to Lights' own user and
+                # job in the constellation account, by their own policies; in the management account everybody is only refused.
+                text = path.read_text()
+                self.assertEqual(text.count("local.dolphin_account_id"), 1, path.name)
+                self.assertIn('site => "dolphin-lights-claims-${site}-${local.dolphin_account_id}" if on', text)
+                self.assertNotRegex(text, r"aws_organizations_account\.dolphin|arn:aws:iam::|sts:AssumeRole|aws\.dolphin\b", path.name)
+                for body in re.findall(r'^resource "\w+" "\w+" \{\n(.*?)^\}', text, re.M | re.S):
+                    if re.search(r"(?m)^  provider\s+= aws\.constellation$", body):
+                        self.assertNotIn("Principal", body, path.name)
+                    else:
+                        self.assertNotIn('"Allow"', body, path.name)
+                continue
             text = path.read_text()
             self.assertNotIn("aws_organizations_account.dolphin", text, path.name)
             self.assertNotIn("local.dolphin_account_id", text, path.name)
