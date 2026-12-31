@@ -25,13 +25,13 @@
 # Production's half is also guarded from the constellation account's own administrator (lights-prod-guard.tf). Staging's is not.
 #
 # The code is lights-erasure/index.mjs, built in dolphin-labs (apps/lights/erasure, `pnpm --filter @lights/erasure bundle`)
-# at commit c666041ea4aa, and changes only by a pull request here: no CI role may update it, since whoever can change it can
+# at commit c5b8d5161b92, and changes only by a pull request here: no CI role may update it, since whoever can change it can
 # empty the archives. scripts/test-lights-erasure.py holds the file to its sha256. To check it against the source, build that
 # commit and take the sha256 of apps/lights/erasure/dist/index.mjs (the script prints the zip's, which isn't this one).
 #
 # That build also removes the records of whose a deleted sign-in was, once ERASURE_CLAIMS_BUCKET names their bucket. A site gets
 # both when lights-owners.tf turns it on. Until then it keeps the build before (lights-erasure/before-claims/index.mjs, commit
-# 100b03f5e8), which refuses a record that names claims. Take that one out with production's switch.
+# c912ccd16029, on the branch lights-erasure-production-build), which refuses a record that names claims. Take that one out with production's switch.
 #
 # With accounts on, a deletion is two records, so the stop at 25 comes at about 12 deletions in one run. It stays at 25: nobody
 # has accounts yet, and a stop removes nothing and alarms. Look at it again before production's accounts are turned on.
@@ -80,8 +80,8 @@ locals {
 
   # The reviewed builds, and which one each site runs.
   lights_erasure_builds = {
-    claims = { file = "lights-erasure/index.mjs", sha256 = "c191f01121aaef2810279d74580215d2b82cbd0fd97d75cbc8141ffca1b86726" }
-    before = { file = "lights-erasure/before-claims/index.mjs", sha256 = "b31e14c0253a12ff3e4a5e2e4af699198660a8dfc70f81595dd2101de139c90c" }
+    claims = { file = "lights-erasure/index.mjs", sha256 = "efb7a29fe99695a1d04a842d7afd96d616f188f9193d3727566560271ef7b390" }
+    before = { file = "lights-erasure/before-claims/index.mjs", sha256 = "871d8f7ba1900d5d373f0d216fe96352e77d0e549115976c6a11a3ea2728555b" }
   }
   lights_erasure_build = { for k, s in local.lights_erasure_sites : k => contains(keys(local.lights_owners_sites), k) ? "claims" : "before" }
 
