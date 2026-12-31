@@ -1,0 +1,124 @@
+// Makes the two signing keys of Lights' accounts on staging and two made-up people, and stores them in Secrets Manager, once:
+//   node scripts/lights-accounts-stage-key.mjs
+// and beside them, whenever the list changes, the addresses that test people have from Apple (Hide My Email), read from stdin:
+//   read -rs A && printf %s "$A" | node scripts/lights-accounts-stage-key.mjs testers; unset A
+// Run it on the primary jumpbox (README, "Lights' accounts on staging"). The container is in the Dolphin account, where dolphin-aws made it
+// empty (its lights-accounts-stage.tf), and is reached there as scripts/workers-stage-secrets.sh does.
+// The first key signs one thing, the service's tokens to AWS STS. The second signs its app tokens, which tell Lights' site who is asking.
+// The two people are for the checks: each has an address where no mail can come, and one code that never changes. All are named
+// `lights-stage-...`, nothing of Family's or Costume Party's accepts them, and the loader refuses theirs here.
+// Everything goes from this process to the AWS CLI's stdin, and the account's session to its environment. None of it is ever on a command
+// line, in a file or printed. A container with a value is left alone, but that `testers` puts its list beside the rest, or in place of the
+// one before. Lights' key at Apple is not in it: the loader reads that where it is kept (lights-apple-key.tf).
+import { spawnSync } from "node:child_process";
+import { randomBytes, randomInt, webcrypto } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { aws as secretsManager } from "./family-identity-stage-key.mjs";
+
+export const CONTAINER = "workers-stage/lights-accounts";
+const AT = ["--region", "us-west-1", "--secret-id", CONTAINER];
+const ROLE = "arn:aws:iam::484888470752:role/OrganizationAccountAccessRole";
+
+// Secrets Manager stores a second value under one token only if it is the same value, so of two runs at once the later is refused.
+const FIRST = "lights-accounts-stage-first-signing-keys";
+/** The label of a value that is not the current one yet. */
+const NEXT = "LIGHTS_ACCOUNTS_NEXT";
+
+const run = (command, args) => spawnSync(command, args, { encoding: "utf8" });
+
+/** The AWS CLI as the administering role in the Dolphin account, or why not. */
+export function inDolphin(sh = run, secrets = secretsManager) {
+  const got = sh("aws", ["sts", "assume-role", "--role-arn", ROLE, "--role-session-name", "lights-accounts-stage-key", "--region", "us-west-1", "--output", "json"]);
+  if (got.status !== 0) throw new Error(`no session in the Dolphin account: ${got.stderr.trim()}`);
+  let session;
+  try {
+    session = JSON.parse(got.stdout).Credentials;
+  } catch {
+    session = null; // said without the answer, which may hold a credential
+  }
+  if (
+    typeof session?.AccessKeyId !== "string" || !session.AccessKeyId ||
+    typeof session.SecretAccessKey !== "string" || !session.SecretAccessKey ||
+    typeof session.SessionToken !== "string" || !session.SessionToken
+  ) throw new Error("no session in the Dolphin account: the answer could not be read");
+  const env = {
+    AWS_ACCESS_KEY_ID: session.AccessKeyId,
+    AWS_SECRET_ACCESS_KEY: session.SecretAccessKey,
+    AWS_SESSION_TOKEN: session.SessionToken,
+    AWS_PROFILE: undefined, // either would make the CLI ignore the session
+    AWS_DEFAULT_PROFILE: undefined,
+  };
+  return (args, input) => secrets(args, input, env);
+}
+
+const drawn = (n, from) => Array.from({ length: n }, () => from[randomInt(from.length)]).join("");
+const person = (who) =>
+  `lights-stage-${who}-${drawn(32, "abcdefghijklmnopqrstuvwxyz0123456789")}@family-smoke.invalid ${drawn(16, "23456789ABCDEFGHJKMNPQRSTVWXYZ")}`;
+
+/** The container's value, in the service's formats (dolphin-labs services/identity/src/provider-keys.ts, token.ts and stage-codes.ts). */
+export async function newValue() {
+  const pair = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const { kty, crv, x, y, d } = await webcrypto.subtle.exportKey("jwk", pair.privateKey);
+  const kid = `lights-stage-${new Date().toISOString().slice(0, 10)}`;
+  return JSON.stringify({
+    AWS_FEDERATION_SIGNING_KEYS: JSON.stringify([{ kid, jwk: { kty, crv, x, y, d } }]),
+    APP_TOKEN_KEY: `${kid}:${randomBytes(32).toString("hex")}`,
+    CHECK_ACCOUNTS: `${person("one")}\n${person("other")}`,
+  });
+}
+
+/** Stores new keys and people unless there are some, or unless AWS did not plainly say there are none. Returns what to say. */
+export async function make(aws) {
+  const held = aws(["describe-secret", ...AT, "--query", "length(keys(VersionIdsToStages || `{}`))", "--output", "text"]);
+  if (held.status !== 0) throw new Error(`could not read ${CONTAINER}: ${held.stderr.trim()}`);
+  if (held.stdout.trim() !== "0") return `${CONTAINER} already has a value; nothing was made`;
+  const put = aws(["put-secret-value", ...AT, "--client-request-token", FIRST, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], await newValue());
+  if (put.status !== 0) throw new Error(`could not store the keys: ${put.stderr.trim()}`);
+  return `${CONTAINER}: two new signing keys and two made-up people are stored. Next: scripts/workers-stage-secrets.sh lights-accounts`;
+}
+
+/**
+ * Stores the whole list of the test people's addresses beside the keys, which stay as they are. Returns what to say, never an address.
+ * The new value becomes the current one only if the current one is still the one that was read, which Secrets Manager checks and does in one
+ * step: of two runs at once the later is refused, and neither puts back what the other replaced.
+ */
+export function testers(given, aws) {
+  const all = given.trim().split(/\s+/);
+  if (all.length > 12 || new Set(all).size !== all.length || !all.every((a) => /^[a-z0-9._-]{1,64}@privaterelay\.appleid\.com$/.test(a)))
+    throw new Error("what came on stdin is not one to twelve different relay addresses of Apple's; nothing was stored");
+  const got = aws(["get-secret-value", ...AT, "--query", "[VersionId, SecretString]", "--output", "json"]);
+  if (got.status !== 0) throw new Error(`could not read ${CONTAINER}: ${got.stderr.trim()}`);
+  let read;
+  let value;
+  try {
+    let text;
+    [read, text] = JSON.parse(got.stdout);
+    value = JSON.parse(text);
+  } catch {
+    value = null; // the parser's own message would quote the value
+  }
+  if (typeof read !== "string" || !read || typeof value?.AWS_FEDERATION_SIGNING_KEYS !== "string" || typeof value.APP_TOKEN_KEY !== "string")
+    throw new Error(`${CONTAINER} does not hold Lights' two keys; make them first`);
+  const put = aws(
+    ["put-secret-value", ...AT, "--version-stages", NEXT, "--secret-string", "file:///dev/stdin", "--query", "VersionId", "--output", "text"],
+    JSON.stringify({ ...value, TEST_ADDRESSES: all.join(" ") }),
+  );
+  if (put.status !== 0) throw new Error(`could not store the addresses: ${put.stderr.trim()}`);
+  const moved = put.stdout.trim();
+  if (!moved) throw new Error("could not store the addresses: Secrets Manager returned no version id");
+  const current = aws(["update-secret-version-stage", ...AT, "--version-stage", "AWSCURRENT", "--move-to-version-id", moved, "--remove-from-version-id", read]);
+  if (current.status !== 0) throw new Error(`the addresses are not in use, since the container could not be changed, or was changed by somebody else meanwhile. Run this again: ${current.stderr.trim()}`);
+  return `${CONTAINER}: the test people's addresses are stored, ${all.length} in all. Next: scripts/workers-stage-secrets.sh lights-accounts`;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const [what, ...more] = process.argv.slice(2);
+    if (more.length || (what !== undefined && what !== "testers")) throw new Error("usage: lights-accounts-stage-key.mjs [testers]");
+    console.log(what ? testers(readFileSync(0, "utf8"), inDolphin()) : await make(inDolphin()));
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}
