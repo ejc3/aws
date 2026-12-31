@@ -32,7 +32,7 @@ variable "lights_accounts_stage_address_enabled" {
 
 variable "lights_accounts_stage_mail_dns_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Make the DNS records of the sending domain of Lights' accounts on staging. Needs lights_accounts_stage_address_enabled, and the domain that dolphin-aws makes at Amazon."
   validation {
     condition     = !var.lights_accounts_stage_mail_dns_enabled || var.lights_accounts_stage_address_enabled
