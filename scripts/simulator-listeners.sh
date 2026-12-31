@@ -31,9 +31,10 @@
 #                        Out of the pool from 2026-12-06 to 2026-12-14 (#1285: its data volume filled and it took jobs
 #                        without starting a step); back once its VM was restarted and cleaned (dolphin-labs #6312), with
 #                        mac-vm-setup.sh kidsports-ci --simulator-slots installing the hourly disk cleaner that VM never
-#                        had. Retired from heavyweight `ios-pool` jobs on 2026-12-14 (owner, #1374: 4 vCPU, 8 GB RAM,
-#                        USB flash disk, Xcode 27A9275): carries `ios-simulator` without `ios-pool`, like `air-1`, so it
-#                        takes light `ios-simulator`-only jobs and never `native.yml`'s swift test or UI shards.
+#                        had. Retired from heavyweight `ios-pool` jobs on 2026-12-14 (#1374: 4 vCPU, 8 GB RAM, slow USB
+#                        flash disk, Xcode 27A9275), then returned to `ios-pool` and `ios-queue` on 2026-12-31 (owner)
+#                        after moving `/Volumes/Scratch` to the new 2 TB NVMe SSD with 6 vCPU, 16 GB RAM, Xcode 27B52
+#                        and the iOS 26.5 simulator runtime.
 #   macrun-unit-06       a rented MacRun M6 (owner, 2026-11-29; 12 cores, 16 GB, Xcode 27.2, iOS 26.5 and 27.2
 #                        simulators), on MacRun's private Tailscale network, shared to the owner's tailnet one way (it
 #                        cannot start connections into it). Registered by hand on the machine itself (its own user
@@ -66,8 +67,8 @@ CHECK="repos/$CI_ORG/dolphin-labs/actions/workflows/mac-ready.yml"
 # Plain words, not an associative array: a Mac's /bin/bash is 3.2.
 MANAGED=(
   "ios-simulator:mini-4 mini-3 macbook-kidsports-1 macrun-unit-06 macrun-unit-17 air-1"
-  "ios-pool:mini-4 macrun-unit-06 macrun-unit-17 air-1"
-  "ios-queue:mini-4 mini-3 macrun-unit-06 macrun-unit-17 air-1"
+  "ios-pool:mini-4 macbook-kidsports-1 macrun-unit-06 macrun-unit-17 air-1"
+  "ios-queue:mini-4 mini-3 macbook-kidsports-1 macrun-unit-06 macrun-unit-17 air-1"
   "ios-fast:mini-4 mini-3 macrun-unit-06 macrun-unit-17"
   "ios-audio:mini-4 macrun-unit-06 macrun-unit-17"
 )

@@ -4168,7 +4168,7 @@ retired, and the script deregisters them). To rebuild them, run
 the build tools in the guest (no signing keychain: its runners run pull requests' code), then registers each missing runner with the
 `dolphin-labs-hq` organization. GitHub supplies `self-hosted`, `macOS` and `ARM64`. The script adds
 `ios-pool`, `mini` and the legacy `gww-ios` label. Registration uses the operator's org-admin GitHub login.
-Every Mac that serves dolphin-labs' CI (`mini-4`, `mini-3`, `air-1`, `macrun-unit-06`, `macrun-unit-17`) carries
+Every Mac that serves dolphin-labs' CI (`mini-4`, `mini-3`, `macbook-kidsports-1`, `air-1`, `macrun-unit-06`, `macrun-unit-17`) carries
 `ios-queue`, which its merge queue batches ask for, so a batch's swift test takes whichever is free. `mini-3` carries
 `ios-queue` and `gww-ios` but not `ios-pool` or `mini`: no dolphin-labs PR job (they ask for `ios-pool`) and no
 dolphin-maps job (they ask for `mini`) takes it, so one runner is always the batches' own. A TestFlight
@@ -4185,8 +4185,9 @@ pool VM (`kidsports-ci`, as its own `admin`; the owner, 2026-11-27: "MacBook Pro
 rented `macrun-unit-06`. The MacBook's runner was out from 2026-12-06 to 2026-12-14 (#1285: its VM's data volume
 filled, and it took dolphin-labs Mac jobs without starting a step); it came back once its VM was restarted, its disk
 cleaned, and the hourly disk cleaner installed there (dolphin-labs #6312), and was retired from heavyweight `ios-pool`
-jobs on 2026-12-14 (owner, #1374/#1375: 4 vCPU, 8 GB RAM, USB flash disk, Xcode 27A9275) so it keeps `ios-simulator`
-alone for light jobs, while the Air's `air-1` (6 vCPU, 18 GB RAM, internal NVMe, Xcode 27B52) joined `ios-pool`. A job that may run on any Mac's simulator asks
+jobs on 2026-12-14 (owner, #1374/#1375: 4 vCPU, 8 GB RAM, USB flash disk, Xcode 27A9275), then returned to `ios-pool`
+and `ios-queue` on 2026-12-31 (owner) after moving to the new 2 TB NVMe SSD with 6 vCPU, 16 GB RAM and Xcode 27B52,
+alongside the Air's `air-1` (6 vCPU, 18 GB RAM, internal NVMe, Xcode 27B52). A job that may run on any Mac's simulator asks
 for `[self-hosted, macOS, ios-pool, ios-simulator]` and takes whichever is free, so several such jobs run at once; a job that needs the mini keeps `mini-simulator`. `scripts/simulator-listeners.sh` (an org-admin gh login,
 `--dry-run` to look first) keeps the label on exactly those runners and on no other, through the runner-labels
 API only: it never registers a runner or mints a token. It gives a label only to a Mac that dolphin-labs' `mac-ready.yml` has passed for
@@ -4291,8 +4292,8 @@ running, at most once every 15 minutes per runner. A runner stopped on purpose (
 alone. It logs corrections of 5 seconds or more and each kickstart, to `/Library/Logs/ci-runner-keepalive.log`.
 
 The MacBook also has one registered runner, `macbook-kidsports-1` in its `kidsports-ci` VM, with custom labels
-`ios-simulator` and `macbook` (retired from heavyweight `ios-pool` jobs on 2026-12-14, #1374; it takes light
-`ios-simulator`-only jobs like `air-1` and never `native.yml`'s swift test or UI suites). It is registered by kid-sports-highlights' `scripts/ci-vm.sh`: a re-registration
+`ios-simulator`, `ios-pool`, `ios-queue` and `macbook` (returned to `ios-pool` and `ios-queue` on 2026-12-31 after
+upgrading to 6 vCPU / 16 GB RAM / 2 TB NVMe SSD / Xcode 27B52). It is registered by kid-sports-highlights' `scripts/ci-vm.sh`: a re-registration
 (`config.sh --replace`) resets its labels. Run `scripts/simulator-listeners.sh` after one: it puts back `ios-simulator`,
 `ios-pool`, `ios-queue`, `ios-fast` and `ios-audio` on exactly the runners its `MANAGED` list names for each (#1364). Its guest gets the same disk cleaner, runner
 keepalive, test slots, coreaudiod check and microphone decision as the mini's VM from
