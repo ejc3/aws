@@ -231,18 +231,18 @@ resource "github_actions_environment_variable" "lights_accounts_stage_url" {
 
 # ============================================================ the routes, behind lights_accounts_stage_routes_enabled
 
-# What is beneath one of the app's addresses stays behind Access, with the host's own policies: `<path>/*` is what is under the path and not
+# What is beneath one of the app's addresses, or the site's, stays behind Access with the host's own policies alone: `<path>/*` is what is under the path and not
 # the path itself, and the more specific application wins. The service has nothing there either and answers 404.
 resource "cloudflare_zero_trust_access_application" "lights_accounts_stage_beneath" {
   for_each         = local.lights_accounts_stage_routes
   account_id       = var.cloudflare_account_id
-  name             = "Lights staging accounts: beneath the app's addresses (protected)"
+  name             = "Lights staging accounts: beneath the app's and the site's addresses (protected)"
   type             = "self_hosted"
   domain           = "${local.lights_accounts_stage_hostname}/${local.lights_accounts_stage_app_paths[0]}/*"
   session_duration = "24h"
 
   destinations = [
-    for path in local.lights_accounts_stage_app_paths : { type = "public", uri = "${local.lights_accounts_stage_hostname}/${path}/*" }
+    for path in concat(local.lights_accounts_stage_app_paths, local.lights_accounts_stage_site_paths) : { type = "public", uri = "${local.lights_accounts_stage_hostname}/${path}/*" }
   ]
 
   policies = [
@@ -337,5 +337,8 @@ resource "cloudflare_zero_trust_access_application" "lights_accounts_stage_site"
     { id = cloudflare_zero_trust_access_policy.lights_accounts_stage_check[each.key].id, precedence = 4 },
     { id = cloudflare_zero_trust_access_policy.lights_accounts_stage_site[each.key].id, precedence = 5 },
   ]
-  depends_on = [cloudflare_workers_custom_domain.lights_accounts_stage]
+  depends_on = [
+    cloudflare_workers_custom_domain.lights_accounts_stage,
+    cloudflare_zero_trust_access_application.lights_accounts_stage_beneath,
+  ]
 }

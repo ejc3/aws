@@ -142,13 +142,14 @@ class RouteTests(unittest.TestCase):
     def test_what_is_beneath_one_stays_behind_the_hosts_own_policies_and_is_closed_first(self):
         beneath = resource(HOST, ACCESS, "lights_accounts_stage_beneath")
         self.assertIn("""  destinations = [
-    for path in local.lights_accounts_stage_app_paths : { type = "public", uri = "${local.lights_accounts_stage_hostname}/${path}/*" }
+    for path in concat(local.lights_accounts_stage_app_paths, local.lights_accounts_stage_site_paths) : { type = "public", uri = "${local.lights_accounts_stage_hostname}/${path}/*" }
   ]
 """, beneath)
         self.assertEqual(policies(beneath), HOSTS_OWN)
-        before = resource(HOST, ACCESS, "lights_accounts_stage_app").split("depends_on = [", 1)[1]
-        for first in ("cloudflare_workers_custom_domain.lights_accounts_stage,", ACCESS + ".lights_accounts_stage_beneath,"):
-            self.assertIn(first, before)
+        for opened in ("app", "site"):
+            before = resource(HOST, ACCESS, f"lights_accounts_stage_{opened}").split("depends_on = [", 1)[1]
+            for first in ("cloudflare_workers_custom_domain.lights_accounts_stage,", ACCESS + ".lights_accounts_stage_beneath,"):
+                self.assertIn(first, before)
 
     def test_the_sites_token_opens_its_two_addresses_and_only_the_site_has_it(self):
         self.assertIn('lights_accounts_stage_site_paths = ["v1/identity/held", "v1/keys"]', HOST)

@@ -2883,7 +2883,7 @@ as Costume Party's, just above, and those rules hold here as well, but for this:
   its one place. The three of staging's people never go to production, nor into a file, a pull request, a log or a chat.
 - **Thirteen of the app's addresses answer without the Access sign-in once `lights_accounts_stage_routes_enabled` is on,** each named by itself. The list is
   dolphin-labs' (`services/identity/scripts/deploy-check.mjs`, `lights`, `opens`) and changes in both places in one review. What is beneath one stays behind
-  Access. What Lights' server asks (`/v1/keys`, `/v1/identity/held`) does too, and the site's token opens those two and no other.
+  Access. What Lights' server asks (`/v1/keys`, `/v1/identity/held`) does too, and the site's token opens those two, nothing beneath them and no other.
 - **Tests:** `scripts/test-lights-accounts-stage.py` and `scripts/test-lights-accounts-stage-key.mjs` in `lambda-tests.yml`.
 
 ### The Dolphin Redis (dolphin-redis.tf here, redis.tf in dolphin-aws)
