@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import test from "node:test";
-import { CONTAINER, google, make, newValue } from "./costume-accounts-stage-key.mjs";
+import { CONTAINER, google, make, newValue, signIn } from "./costume-accounts-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const failed = (stderr) => ({ status: 254, stdout: "", stderr });
@@ -71,4 +71,36 @@ test("what is no such secret, or has no keys to stand beside, stores nothing", (
   }
   const both = JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: "[]", APP_TOKEN_KEY: "k" });
   assert.throws(() => google(good, (args) => (args[0] === "get-secret-value" ? ok(both) : failed("example refusal"))), /could not store the secret: example refusal/);
+});
+
+test("the sign-in's two secrets go in on stdin beside what is there, once, and are never shown", async () => {
+  const keys = { ...JSON.parse(await newValue()), GOOGLE_CLIENT_SECRET: `GOCSPX-${"x".repeat(28)}` };
+  const calls = [];
+  const said = await signIn((args, input) => (calls.push([args, input]), ok(args[0] === "get-secret-value" ? JSON.stringify(keys) : "")));
+  assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value"]);
+  const [args, input] = calls[1];
+  assert.match(args[args.indexOf("--client-request-token") + 1], /^costume-[a-z-]{24,56}$/);
+  const { OIDC_SIGNING_KEYS, OIDC_SECRET, ...rest } = JSON.parse(input);
+  assert.deepEqual(rest, keys);
+  const [{ kid, jwk }, ...more] = JSON.parse(OIDC_SIGNING_KEYS);
+  assert.deepEqual([more, jwk.crv], [[], "P-256"]);
+  assert.match(kid, /^costume-stage-sign-in-\d{4}-\d{2}-\d{2}$/);
+  assert.notEqual(jwk.d, JSON.parse(keys.AWS_FEDERATION_SIGNING_KEYS)[0].jwk.d);
+  assert.match(OIDC_SECRET, /^[0-9a-f]{64}$/);
+  const shown = JSON.stringify([calls[0], args, said]);
+  for (const secret of [jwk.d, OIDC_SECRET]) assert.equal(shown.includes(secret), false);
+
+  // never in place of the ones there are
+  const both = { ...keys, OIDC_SIGNING_KEYS, OIDC_SECRET };
+  for (const [held, says] of [
+    [both, /already holds/],
+    [{ ...keys, OIDC_SECRET }, /not the other/],
+    [{}, /make them first/],
+  ]) {
+    const asked = [];
+    const out = await signIn((a) => (asked.push(a[0]), ok(JSON.stringify(held)))).catch((e) => e.message);
+    assert.match(out, says);
+    assert.deepEqual(asked, ["get-secret-value"]);
+  }
+  await assert.rejects(signIn((a) => (a[0] === "get-secret-value" ? ok(JSON.stringify(keys)) : failed("example refusal"))), /could not store the sign-in's secrets: example refusal/);
 });

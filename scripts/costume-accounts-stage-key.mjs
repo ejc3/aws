@@ -2,11 +2,14 @@
 //   node scripts/costume-accounts-stage-key.mjs
 // and beside them, whenever there is a new one, the secret of Costume's Google web client on staging, which it reads from stdin:
 //   read -rs S && printf %s "$S" | node scripts/costume-accounts-stage-key.mjs google; unset S
+// and, once dolphin-labs' deploy check lets the Worker hold them, the two secrets of signing in inside the app, once:
+//   node scripts/costume-accounts-stage-key.mjs sign-in
 // Run it on the primary jumpbox, after the apply that makes the container (README, "Costume Party's accounts on staging").
 // The first signs one thing, the service's tokens to AWS STS (costume-accounts-stage-keys.tf). The second signs its app tokens, which
 // tell Costume's server who is asking. Both are Costume's own: nothing of Family's accepts them, and the loader refuses Family's here.
 // They go from this process to the AWS CLI's stdin and are never on a command line, in a file or printed. A container with a value is
-// left alone, except that `google` puts Google's secret beside its two keys, or in place of the one before.
+// left alone, except that `google` puts Google's secret beside its two keys, or in place of the one before, and `sign-in` adds its two.
+// `sign-in` never replaces them: another key or secret would sign out everybody who is signed in with the app.
 import { randomBytes, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -18,13 +21,18 @@ const AT = ["--region", "us-west-1", "--secret-id", CONTAINER];
 // Secrets Manager stores a second value under one token only if it is the same value, so of two runs at once the later is refused.
 const FIRST = "costume-accounts-stage-first-signing-keys";
 
-/** The container's value, in the service's formats (dolphin-labs services/identity/src/provider-keys.ts and src/token.ts). */
-export async function newValue() {
+async function signingKey(kid) {
   const pair = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const { kty, crv, x, y, d } = await webcrypto.subtle.exportKey("jwk", pair.privateKey);
-  const kid = `costume-stage-${new Date().toISOString().slice(0, 10)}`;
+  return JSON.stringify([{ kid, jwk: { kty, crv, x, y, d } }]);
+}
+const today = () => new Date().toISOString().slice(0, 10);
+
+/** The container's value, in the service's formats (dolphin-labs services/identity/src/provider-keys.ts and src/token.ts). */
+export async function newValue() {
+  const kid = `costume-stage-${today()}`;
   return JSON.stringify({
-    AWS_FEDERATION_SIGNING_KEYS: JSON.stringify([{ kid, jwk: { kty, crv, x, y, d } }]),
+    AWS_FEDERATION_SIGNING_KEYS: await signingKey(kid),
     APP_TOKEN_KEY: `${kid}:${randomBytes(32).toString("hex")}`,
   });
 }
@@ -39,10 +47,8 @@ export async function make(run = aws) {
   return `${CONTAINER}: two new signing keys are stored. Next: scripts/workers-stage-secrets.sh costume-accounts`;
 }
 
-/** Stores the secret of Google's web client beside the two keys, which stay as they are. Returns what to say, never the secret. */
-export function google(given, run = aws) {
-  const secret = given.trim();
-  if (!/^GOCSPX-[A-Za-z0-9_-]{20,64}$/.test(secret)) throw new Error("what came on stdin is not the secret of a Google web client (GOCSPX-...); nothing was stored");
+/** What the container holds, which must have Costume's two keys. */
+function heldKeys(run) {
   const held = run(["get-secret-value", ...AT, "--query", "SecretString", "--output", "text"]);
   if (held.status !== 0) throw new Error(`could not read ${CONTAINER}: ${held.stderr.trim()}`);
   let value;
@@ -52,6 +58,30 @@ export function google(given, run = aws) {
     value = null; // the parser's own message would quote the value
   }
   if (typeof value?.AWS_FEDERATION_SIGNING_KEYS !== "string" || typeof value.APP_TOKEN_KEY !== "string") throw new Error(`${CONTAINER} does not hold Costume's two keys; make them first`);
+  return value;
+}
+
+/**
+ * Adds what the service's sign-in for the app needs (dolphin-labs services/identity/src/provider.ts): the key that signs its access
+ * tokens, and the secret that its refresh tokens and nonces are made with. Returns what to say.
+ */
+export async function signIn(run = aws) {
+  const value = heldKeys(run);
+  const there = ["OIDC_SIGNING_KEYS", "OIDC_SECRET"].filter((name) => value[name] !== undefined);
+  if (there.length === 2) return `${CONTAINER} already holds the sign-in's two secrets; nothing was made`;
+  if (there.length) throw new Error(`${CONTAINER} holds ${there[0]} and not the other of the sign-in's two secrets; nothing was made`);
+  const more = { OIDC_SIGNING_KEYS: await signingKey(`costume-stage-sign-in-${today()}`), OIDC_SECRET: randomBytes(32).toString("hex") };
+  // the same token each time, so that of two runs at once the later is refused
+  const put = run(["put-secret-value", ...AT, "--client-request-token", "costume-accounts-stage-first-sign-in-secrets", "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], JSON.stringify({ ...value, ...more }));
+  if (put.status !== 0) throw new Error(`could not store the sign-in's secrets: ${put.stderr.trim()}`);
+  return `${CONTAINER}: the sign-in's two secrets are stored beside the two keys. Next: scripts/workers-stage-secrets.sh costume-accounts`;
+}
+
+/** Stores the secret of Google's web client beside the two keys, which stay as they are. Returns what to say, never the secret. */
+export function google(given, run = aws) {
+  const secret = given.trim();
+  if (!/^GOCSPX-[A-Za-z0-9_-]{20,64}$/.test(secret)) throw new Error("what came on stdin is not the secret of a Google web client (GOCSPX-...); nothing was stored");
+  const value = heldKeys(run);
   const put = run(["put-secret-value", ...AT, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], JSON.stringify({ ...value, GOOGLE_CLIENT_SECRET: secret }));
   if (put.status !== 0) throw new Error(`could not store the secret: ${put.stderr.trim()}`);
   return `${CONTAINER}: Google's secret is stored beside the two keys. Next: scripts/workers-stage-secrets.sh costume-accounts`;
@@ -60,8 +90,8 @@ export function google(given, run = aws) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [what, ...more] = process.argv.slice(2);
-    if (more.length || (what !== undefined && what !== "google")) throw new Error("usage: costume-accounts-stage-key.mjs [google]");
-    console.log(what ? google(readFileSync(0, "utf8")) : await make());
+    if (more.length || ![undefined, "google", "sign-in"].includes(what)) throw new Error("usage: costume-accounts-stage-key.mjs [google|sign-in]");
+    console.log(what === "google" ? google(readFileSync(0, "utf8")) : what ? await signIn() : await make());
   } catch (error) {
     console.error(error.message);
     process.exit(1);
