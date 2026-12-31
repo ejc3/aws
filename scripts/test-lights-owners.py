@@ -104,7 +104,7 @@ op, key = a[1], arg("--key")
 if op == "put-object":
     if off == "closed" or (not arg("--if-none-match") and off != "replaces"): no("AccessDenied")
     if arg("--if-none-match") and key in there: no("PreconditionFailed")
-    there[key] = open(arg("--body")).read(); keep(); yes({} if off == "no-version" else {"VersionId": "v1"})
+    there[key] = open(arg("--body")).read(); keep(); yes({} if off == "no-version" else {"VersionId": "null" if off == "suspended-version" else "v1"})
 if op == "get-object":
     if off == "no-read": no("AccessDenied")
     if key not in there: no("AccessDenied" if off == "403-for-none" else "NoSuchKey")
@@ -222,6 +222,7 @@ class CheckTests(Harness):
         for off, told in (("closed", "adds a record: AccessDenied"), ("no-read", "it reads it: AccessDenied"), ("no-list", "it lists it: AccessDenied"),
                           ("replaces", "writing over it is refused: S3 answered yes"), ("deletes", "deleting it is refused: S3 answered yes"),
                           ("no-version", "the bucket is versioned: put-object returned no VersionId"),
+                          ("suspended-version", "the bucket is versioned: put-object returned 'null'"),
                           ("deletes-version", "deleting its version is refused: S3 answered yes"), ("403-for-none", "is NoSuchKey (dolphin-labs' owner-rebuild counts on it): S3 answered AccessDenied")):
             code, out = self.check(off=off)
             self.assertNotEqual(code, 0, off)

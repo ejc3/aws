@@ -1041,10 +1041,7 @@ For staging, in this order. What is here runs on the primary jumpbox:
 `scripts/workers-prod-secrets.sh` requires of `lights`. Step 5 is with `lights-erasure-prod`. Before its accounts are turned on, look at the job's stop at 25
 records again: with accounts a deletion is two.
 
-**To undo it for a site,** while accounts are off: `wrangler secret delete` the names `LIGHTS_CLAIMS_BUCKET` and `LIGHTS_OWNERS_KEY` from its Worker (no
-load deletes a name), and a pull request that takes out the two policies in `lights-owners.tf`, `ERASURE_CLAIMS_BUCKET` and the new build. The key, its
-secret and the secret's version stay. If the container is ever lost, an apply writes it again from the state. If the state is lost too, the key is in
-`lights/<site>/owners`: put that one back, and make no new one.
+**To undo it for a site,** while accounts are off: a pull request that takes out the two policies in `lights-owners.tf`, `ERASURE_CLAIMS_BUCKET`, the new build, that site's `lights_owners_secrets` merge (`lights-vision.tf` / `lights-prod.tf`), and its required names in the loader (`scripts/workers-stage-secrets.sh` / `scripts/workers-prod-secrets.sh`), followed by `wrangler secret delete` of `LIGHTS_CLAIMS_BUCKET` and `LIGHTS_OWNERS_KEY` from its Worker (no load deletes a name) so later loads neither restore them nor fail. The key, its secret and the secret's version stay. If the container is ever lost, an apply writes it again from the state. If the state is lost too, the key is in `lights/<site>/owners`: put that one back, and make no new one.
 
 ### Family production sign-in email
 

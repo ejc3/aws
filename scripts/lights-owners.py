@@ -115,8 +115,9 @@ def check(site):
                 refused("writing over it is refused", "AccessDenied", "put-object", "--body", body)
                 refused("deleting it is refused", "AccessDenied", "delete-object")
                 vid = made.get("VersionId")
-                say(bool(vid), "the bucket is versioned", "put-object returned no VersionId")
-                if vid:
+                versioned = isinstance(vid, str) and bool(vid) and vid != "null"
+                say(versioned, "the bucket is versioned", "put-object returned %r" % (vid,) if vid else "put-object returned no VersionId")
+                if versioned:
                     refused("deleting its version is refused", "AccessDenied", "delete-object", "--version-id", vid)
                 why = aws("s3api", "get-object", *bucket, "--key", name + ".none", back, env=user)[1]
                 # The site takes a 404 for "not there", and any other answer for a failure.
