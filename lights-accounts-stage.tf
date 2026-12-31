@@ -26,7 +26,7 @@
 
 variable "lights_accounts_stage_address_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Give the Worker lights-accounts-stage its address, behind Access. Only after its two signing keys are loaded, which makes the Worker."
 }
 
