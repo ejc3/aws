@@ -42,8 +42,8 @@ set -euo pipefail
 BASE=ghcr.io/cirruslabs/macos-tahoe-base@sha256:1b093499716409d29e8b5336844528e1cae375db97d2ad8e5aeff78cf0da201e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
-# GitHub adds self-hosted, macOS and ARM64. ios-pool is shared with the rented macrun-unit-06 and the Air's air-1
-# (macbook-kidsports-1 was retired from heavyweight ios-pool jobs in #1374/#1375 and keeps ios-simulator only).
+# GitHub adds self-hosted, macOS and ARM64. ios-pool is shared with the rented macrun Macs, the Air's air-1 and
+# the MacBook Pro's macbook-kidsports-1 (returned to ios-pool and ios-queue on 2026-12-31 on its new NVMe SSD).
 # mini selects this host and gww-ios supports workflows that still use the older label.
 CI_ORG=dolphin-labs-hq
 # ios-queue is on every Mac that serves dolphin-labs' CI (simulator-listeners.sh): its merge queue batches ask for it
@@ -158,8 +158,9 @@ case "$VM" in
     QUEUE_RUNNER=""
     SIMULATOR_RUNNER=""
     ;;
-  # The MacBook Pro's VM (dolphin-labs #6312): its runner macbook-kidsports-1 carries ios-simulator only, without
-  # ios-pool (#1374: retired from heavyweight jobs; simulator-listeners.sh). kid-sports-highlights' scripts/ci-vm.sh created it and registered the runner, so this
+  # The MacBook Pro's VM (dolphin-labs #6312): its runner macbook-kidsports-1 carries ios-simulator, ios-pool and
+  # ios-queue (simulator-listeners.sh; returned on 2026-12-31 after moving to the 2 TB NVMe SSD with 6 vCPU / 16 GB RAM
+  # and Xcode 27B52). kid-sports-highlights' scripts/ci-vm.sh created it and registered the runner, so this
   # script never clones, sizes, restarts or registers anything there: it installs the guest's disk cleaner, runner
   # keepalive, test slots, coreaudiod check and microphone decision, as in the mini's VM. Its data volume filled on
   # 2026-12-06 with no cleaner at all (ejc3/aws#1285). Tart there is Homebrew's or ~/.local/bin's, and the VM lives in

@@ -75,7 +75,7 @@ class SimulatorListeners(unittest.TestCase):
         runner(717, "mini-4", "gww-ios", "mini", "ios-pool", "mini-simulator", "ios-simulator", "ios-queue", "tart-vm",
                "ios-audio", "ios-fast"),
         runner(703, "mini-3", "gww-ios", "ios-simulator", "ios-queue", "tart-vm", "ios-fast"),
-        runner(318, "macbook-kidsports-1", "macbook", "ios-simulator"),
+        runner(318, "macbook-kidsports-1", "macbook", "ios-simulator", "ios-pool", "ios-queue"),
         runner(940, "macrun-unit-06", "ios-pool", "ios-queue", "ios-simulator", "macrun-unit-06", "bare-metal", "ios-audio", "ios-fast"),
         runner(941, "macrun-unit-17", "ios-pool", "ios-queue", "ios-simulator", "macrun-unit-17", "bare-metal", "ios-audio", "ios-fast"),
         runner(801, "air-1", "air", "tart-vm", "ios-pool", "ios-queue", "ios-simulator"),
@@ -89,19 +89,22 @@ class SimulatorListeners(unittest.TestCase):
             self.assertIn(f"{label}: on ", result.stdout)
 
     def test_a_re_registration_that_dropped_the_hand_added_labels_gets_them_back(self):
-        # #1361/#1374: macbook-kidsports-1 came back with `macbook` alone and gets ios-simulator back (not ios-pool,
-        # retired from heavyweight jobs in #1374). A re-registered macrun-unit-06 gets ios-simulator, ios-pool,
-        # ios-queue, ios-fast and ios-audio back.
+        # #1361/#1374 + 2026-12-31 NVMe/Xcode 27B52 return: macbook-kidsports-1 came back with `macbook` alone and gets
+        # ios-simulator, ios-pool and ios-queue back (not ios-fast or ios-audio). A re-registered macrun-unit-06 gets
+        # ios-simulator, ios-pool, ios-queue, ios-fast and ios-audio back.
         runners = [dict(r) for r in self.RIGHT]
         runners[2] = runner(318, "macbook-kidsports-1", "macbook")
         runners[3] = runner(940, "macrun-unit-06", "macrun-unit-06", "bare-metal")
-        result, calls = self.run_script(runners, checks=[check("macbook-kidsports-1", "ios-simulator")] + [
+        result, calls = self.run_script(runners, checks=[
+            check("macbook-kidsports-1", label) for label in ("ios-simulator", "ios-pool", "ios-queue")] + [
             check("macrun-unit-06", label) for label in ("ios-simulator", "ios-pool", "ios-queue", "ios-fast", "ios-audio")])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
             "-X POST orgs/dolphin-labs-hq/actions/runners/318/labels -f labels[]=ios-simulator --silent",
             "-X POST orgs/dolphin-labs-hq/actions/runners/940/labels -f labels[]=ios-simulator --silent",
+            "-X POST orgs/dolphin-labs-hq/actions/runners/318/labels -f labels[]=ios-pool --silent",
             "-X POST orgs/dolphin-labs-hq/actions/runners/940/labels -f labels[]=ios-pool --silent",
+            "-X POST orgs/dolphin-labs-hq/actions/runners/318/labels -f labels[]=ios-queue --silent",
             "-X POST orgs/dolphin-labs-hq/actions/runners/940/labels -f labels[]=ios-queue --silent",
             "-X POST orgs/dolphin-labs-hq/actions/runners/940/labels -f labels[]=ios-fast --silent",
             "-X POST orgs/dolphin-labs-hq/actions/runners/940/labels -f labels[]=ios-audio --silent",
@@ -110,10 +113,10 @@ class SimulatorListeners(unittest.TestCase):
     def test_removes_a_managed_label_from_any_runner_not_listed_for_it(self):
         runners = [dict(r) for r in self.RIGHT]
         # mini-3 never carries ios-pool: it is reserved for merge queue batches, so no pull request's pool job may take
-        # it (mac-vm-setup.sh QUEUE_RUNNER). macbook-kidsports-1 never carries ios-pool (#1374: retired from heavyweight
-        # jobs). The signing runner takes no pool job.
+        # it (mac-vm-setup.sh QUEUE_RUNNER). macbook-kidsports-1 carries ios-pool/ios-queue/ios-simulator, not ios-fast.
+        # The signing runner takes no pool job.
         runners[1] = runner(703, "mini-3", "gww-ios", "ios-simulator", "ios-queue", "tart-vm", "ios-fast", "ios-pool")
-        runners[2] = runner(318, "macbook-kidsports-1", "macbook", "ios-pool", "ios-simulator")
+        runners[2] = runner(318, "macbook-kidsports-1", "macbook", "ios-pool", "ios-queue", "ios-simulator", "ios-fast")
         runners.append(runner(331, "air-sign-1", "gww-signing", "ios-simulator", "iOS-Audio"))
         runners.append(runner(702, "mini-2", "ios-fast"))
         result, calls = self.run_script(runners)
@@ -121,7 +124,7 @@ class SimulatorListeners(unittest.TestCase):
         self.assertEqual(calls, [
             "-X DELETE orgs/dolphin-labs-hq/actions/runners/331/labels/ios-simulator --silent",
             "-X DELETE orgs/dolphin-labs-hq/actions/runners/703/labels/ios-pool --silent",
-            "-X DELETE orgs/dolphin-labs-hq/actions/runners/318/labels/ios-pool --silent",
+            "-X DELETE orgs/dolphin-labs-hq/actions/runners/318/labels/ios-fast --silent",
             "-X DELETE orgs/dolphin-labs-hq/actions/runners/702/labels/ios-fast --silent",
             "-X DELETE orgs/dolphin-labs-hq/actions/runners/331/labels/ios-audio --silent",
         ])
@@ -255,7 +258,9 @@ class SimulatorListeners(unittest.TestCase):
         self.assertIn("mini-4: add ios-simulator", result.stdout)
         self.assertIn("mini-3: add ios-fast", result.stdout)
         self.assertIn("macbook-kidsports-1: add ios-simulator", result.stdout)
-        self.assertNotIn("macbook-kidsports-1: add ios-pool", result.stdout)
+        self.assertIn("macbook-kidsports-1: add ios-pool", result.stdout)
+        self.assertIn("macbook-kidsports-1: add ios-queue", result.stdout)
+        self.assertNotIn("macbook-kidsports-1: add ios-fast", result.stdout)
         self.assertIn("macrun-unit-06: add ios-pool", result.stdout)
         self.assertIn("macrun-unit-17: no ios-pool yet, check it first", result.stdout)
         self.assertIn("air-1: add ios-pool", result.stdout)
