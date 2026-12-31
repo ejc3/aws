@@ -1,9 +1,10 @@
 // scripts/lights-accounts-stage-key.mjs against a stand-in for the AWS CLI: two keys and two made-up people of Lights' own, made once in the
-// Dolphin account, in the service's formats, never on a command line or in what it says; and the test people's list beside them.
+// Dolphin account, in the service's formats, never on a command line or in what it says; the test people's list and the shown address beside
+// them; and the public half, alone, of the site's own key.
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import test from "node:test";
-import { CONTAINER, inDolphin, make, newValue, testers } from "./lights-accounts-stage-key.mjs";
+import { AGENTS, CONTAINER, inDolphin, make, newValue, review, SITE, sitePublic, testers } from "./lights-accounts-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const failed = (stderr) => ({ status: 254, stdout: "", stderr });
@@ -104,4 +105,46 @@ test("what is no such list, or has no keys to stand beside, stores nothing; and 
   assert.throws(() => testers(relay("a"), refusing("put-secret-value")), /could not store the addresses: example refusal/);
   assert.throws(() => testers(relay("a"), (args) => (args[0] === "get-secret-value" ? both : ok("  \n"))), /returned no version id/);
   assert.throws(() => testers(relay("a"), refusing("update-secret-version-stage")), /not in use, .*Run this again: example refusal/);
+});
+
+test("one shown address is drawn once beside the rest, our agents get it in the caller's account, and nothing shows it", async () => {
+  const made = JSON.parse(await newValue());
+  const run = (value, told = ok()) => {
+    const [calls, given] = [[], []];
+    const answers = { "get-secret-value": ok(JSON.stringify(["version-read", JSON.stringify(value)])), "put-secret-value": ok("version-new\n") };
+    const go = () => review((args, input) => (calls.push([args, input]), answers[args[0]] ?? ok()), (args, input) => (given.push([args, input]), told));
+    return { calls, given, go };
+  };
+  const first = run({ ...made, TEST_ADDRESSES: relay("tester1") });
+  const said = first.go();
+  assert.deepEqual(first.calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value", "update-secret-version-stage"]);
+  const { REVIEW_ADDRESS, ...rest } = JSON.parse(first.calls[1][1]);
+  assert.deepEqual(rest, { ...made, TEST_ADDRESSES: relay("tester1") });
+  assert.match(REVIEW_ADDRESS, /^success\+[a-z0-9]{32}@simulator\.amazonses\.com$/);
+  assert.match(first.calls[2][0].join(" "), /--version-stage AWSCURRENT --move-to-version-id version-new --remove-from-version-id version-read$/);
+  assert.equal(first.given.length, 1);
+  assert.ok(first.given[0][0].includes(AGENTS));
+  assert.deepEqual(JSON.parse(first.given[0][1]), { address: REVIEW_ADDRESS });
+  assert.equal(JSON.stringify([first.calls[1][0], first.calls[2], first.given[0][0], said]).includes(REVIEW_ADDRESS), false);
+  // asked again, it draws none, and gives them the one that is there
+  const again = run({ ...made, REVIEW_ADDRESS });
+  assert.match(again.go(), /was there already/);
+  assert.deepEqual(again.calls.map(([args]) => args[0]), ["get-secret-value"]);
+  assert.deepEqual(JSON.parse(again.given[0][1]), { address: REVIEW_ADDRESS });
+  // one that somebody typed is nobody's to show, and a half that failed is said
+  const typed = run({ ...made, REVIEW_ADDRESS: "somebody@example.com" });
+  assert.throws(typed.go, (e) => /wasn't made here; nothing was stored/.test(e.message) && !e.message.includes("somebody"));
+  assert.deepEqual([typed.calls.length, typed.given.length], [1, 0]);
+  assert.throws(run(made, failed("example refusal")).go, /may not\. Run this again: example refusal/);
+});
+
+test("of the site's own key only the public half is shown", () => {
+  // RFC 8032, section 7.1, test 1
+  const seed = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+  const half = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+  const holding = (value) => (args) => (assert.deepEqual([args[0], args.includes(SITE)], ["get-secret-value", true]), ok(value));
+  assert.equal(sitePublic(holding(JSON.stringify({ OTHER: "x", DOLPHIN_ACCOUNTS_KEY: `lights-stage-site-2026-01-02:${seed}` }))), `lights-stage-site-2026-01-02:${half}`);
+  for (const value of ["{}", `not json ${seed}`, JSON.stringify({ DOLPHIN_ACCOUNTS_KEY: `lights-stage-2026-01-02:${seed}` }), JSON.stringify({ DOLPHIN_ACCOUNTS_KEY: seed })])
+    assert.throws(() => sitePublic(holding(value)), (e) => /does not hold the site's own key/.test(e.message) && !e.message.includes(seed));
+  assert.throws(() => sitePublic(() => failed("AccessDeniedException")), /could not read .*AccessDenied/);
 });

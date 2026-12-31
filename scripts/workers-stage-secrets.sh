@@ -17,6 +17,8 @@
 # deploy has finished: a secret change made while a deploy is uploading can be lost when that deploy activates.
 # dolphin-maps also gets dolphin-maps/musickit (Apple Music's developer-token key, dolphin-maps-musickit.tf), kept in THIS
 # account and read with the caller's own credentials; while it has no value the load goes on without it.
+# lights gets the key with which the site signs its own questions to its accounts service, DOLPHIN_ACCOUNTS_KEY, from Terraform's container
+# (lights-accounts-stage.tf).
 # lights and dolphin-maps also get SITE/apple-key as the four APNS_ names (lights-apple-key.tf, dolphin-maps-apple-key.tf).
 # lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
 # LIGHTS_TRACKING_API_KEY, read the same way, but only while scripts/lights-tracking-site.txt says staging; while it has no
@@ -251,10 +253,13 @@ if sys.argv[1] == "dolphin-labs":
     merged["FLAGS_STOP_SECRET"] = val
 if sys.argv[1] == "lights":
     required = {"LIGHTS_AWS_ACCESS_KEY_ID", "LIGHTS_AWS_SECRET_ACCESS_KEY", "LIGHTS_BEDROCK_REGION", "LIGHTS_BEDROCK_MODEL", "LIGHTS_ADMIN_SECRET", "APPLE_BUNDLE_ID",
-                "LIGHTS_CLAIMS_BUCKET", "LIGHTS_OWNERS_KEY"}
+                "LIGHTS_CLAIMS_BUCKET", "LIGHTS_OWNERS_KEY", "DOLPHIN_ACCOUNTS_KEY"}
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))
+    # Its name says whose it is: not the key that the accounts service signs app tokens with, and not one of production.
+    if not re.fullmatch(r"lights-stage-site-[0-9]{4}-[0-9]{2}-[0-9]{2}:[0-9a-f]{64}", merged["DOLPHIN_ACCOUNTS_KEY"]):
+        sys.exit("DOLPHIN_ACCOUNTS_KEY is not the own key of the staging site of Lights (lights-accounts-stage.tf makes it)")
 if sys.argv[1] == "family-mcp":
     # Every name is written by Terraform (family-mcp-stage.tf). FAMILY_SITE_URL is a var in the wrangler.jsonc of the
     # Worker: a secret of the same name would collide with it.

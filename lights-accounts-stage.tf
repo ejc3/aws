@@ -21,8 +21,11 @@
 #   lights_accounts_stage_mail_dns_enabled  the DNS records of its sending domain (lights-accounts-stage-mail.tf). Only once
 #                                           dolphin-aws has made the domain at Amazon.
 #   lights_accounts_stage_routes_enabled    thirteen addresses for the app with no Access sign-in, and a service token with which
-#                                           Lights' staging site asks two more. Only once dolphin-labs has opened its routes and its
+#                                           Lights' staging site asks three more. Only once dolphin-labs has opened its routes and its
 #                                           check after that deploy has passed.
+#
+# BEHIND NONE OF THEM, at the end of this file: the key with which Lights' staging site signs its own questions, and the secret from which our
+# agents read the one made-up address whose code the service shows.
 
 variable "lights_accounts_stage_address_enabled" {
   type        = bool
@@ -43,7 +46,7 @@ variable "lights_accounts_stage_mail_dns_enabled" {
 variable "lights_accounts_stage_routes_enabled" {
   type        = bool
   default     = false
-  description = "Let the Lights app reach its thirteen addresses without the Access sign-in, and Lights' staging site its two with a token. Needs lights_accounts_stage_address_enabled, and the routes open in dolphin-labs."
+  description = "Let the Lights app reach its thirteen addresses without the Access sign-in, and Lights' staging site its three with a token. Needs lights_accounts_stage_address_enabled, and the routes open in dolphin-labs."
   validation {
     condition     = !var.lights_accounts_stage_routes_enabled || var.lights_accounts_stage_address_enabled
     error_message = "Turn on lights_accounts_stage_address_enabled first: the rest of the host is behind Access before any of it is not."
@@ -65,9 +68,10 @@ locals {
     "signin-nonce", "signin-provider", "signin-code-ask", "signin-code-use", "signup", "refresh", "signout", "me", "tokens",
     "stepup", "session-list", "session-end-one", "session-end-others",
   ] : "v1/app/${name}"]
-  # What Lights' staging site asks from its server: the public keys that app tokens are checked with, and whether an account holds an Apple
-  # identity (POST; services/identity/src/held.ts). Both stay behind Access.
-  lights_accounts_stage_site_paths = ["v1/identity/held", "v1/keys"]
+  # What Lights' staging site asks from its server: the public keys that app tokens are checked with, whether an account holds an Apple
+  # identity, and whether an account still stands (both POST; services/identity/src/held.ts). The last it signs with its own key, below. All
+  # three stay behind Access.
+  lights_accounts_stage_site_paths = ["v1/identity/held", "v1/identity/stands", "v1/keys"]
 
   lights_accounts_stage_address = toset(var.lights_accounts_stage_address_enabled ? ["stage"] : [])
   lights_accounts_stage_routes  = toset(var.lights_accounts_stage_routes_enabled ? ["stage"] : [])
@@ -77,6 +81,12 @@ locals {
     LIGHTS_ACCOUNTS_ACCESS_ID     = cloudflare_zero_trust_access_service_token.lights_accounts_stage_site["stage"].client_id
     LIGHTS_ACCOUNTS_ACCESS_SECRET = cloudflare_zero_trust_access_service_token.lights_accounts_stage_site["stage"].client_secret
   } : {}
+
+  # The site's own key as the site takes it, `<name>:<Ed25519 seed in hex>` (dolphin-labs apps/lights/web/worker/exchange.ts), which
+  # lights-vision.tf merges into the same container. The day in the name is written down, not read from a clock: name and key stay together.
+  lights_accounts_stage_site_key = {
+    DOLPHIN_ACCOUNTS_KEY = "lights-stage-site-2026-12-31:${random_bytes.lights_accounts_stage_site_key.hex}"
+  }
 }
 
 # The deploy's check token, admitted to this hostname alone. Rotate between deploys with
@@ -287,7 +297,7 @@ resource "cloudflare_zero_trust_access_application" "lights_accounts_stage_app" 
   ]
 }
 
-# The token with which Lights' staging site gets through Access to its two addresses here, and to no other. It ends a year after it is made, and
+# The token with which Lights' staging site gets through Access to its three addresses here, and to no other. It ends a year after it is made, and
 # from 60 days before, every plan warns (the check below). To renew it, raise `duration` and apply: both halves stay the same.
 resource "cloudflare_zero_trust_access_service_token" "lights_accounts_stage_site" {
   for_each   = local.lights_accounts_stage_routes
@@ -341,4 +351,42 @@ resource "cloudflare_zero_trust_access_application" "lights_accounts_stage_site"
     cloudflare_workers_custom_domain.lights_accounts_stage,
     cloudflare_zero_trust_access_application.lights_accounts_stage_beneath,
   ]
+}
+
+# ============================================================ the site's own key, behind no switch
+
+# What Lights' staging site signs its own questions to the accounts service with, when nobody is signed in: 32 random bytes, made here ONCE.
+# The service has only the public half, in dolphin-labs' settings (`APP_SERVER_KEYS` of `env.lights`), and
+# `node scripts/lights-accounts-stage-key.mjs site-public` prints that half and nothing else.
+#
+# NEVER MADE ANEW BY ACCIDENT. With another key the service refuses every question that the site signs, until dolphin-labs has deployed the
+# new public half. prevent_destroy refuses `-replace` and a destroy, but it goes with the block it is in: never take this block out. To
+# change the key on purpose, add a second one beside it: the service takes two public halves at a time (README, "Lights' accounts on staging").
+#
+# It is in this repository's state, as every value in the site's container is that Terraform makes. It is not the service's APP_TOKEN_KEY,
+# whose name has no `site` in it; the loader refuses either in the other's place.
+resource "random_bytes" "lights_accounts_stage_site_key" {
+  length = 32
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# ============================================================ the shown address, behind no switch
+
+# One made-up mailbox at Amazon's simulator, whose sign-in code the service answers with and doesn't mail (`REVIEW_ADDRESS`), so that signing in
+# by a code can be tried. For whoever may already pass the staging Workers' sign-in with the agents' token (workers-stage.tf), and nobody else.
+# scripts/lights-accounts-stage-key.mjs draws it (`review`) and writes it here: no value is in Terraform's state.
+resource "aws_secretsmanager_secret" "lights_accounts_stage_review" {
+  name        = "workers-stage-agents/lights-accounts-review"
+  description = "The made-up address that our agents sign in with at Lights' accounts on staging (address)"
+  tags        = { Name = "workers-stage-agents/lights-accounts-review", Managed = "terraform" }
+}
+
+resource "aws_secretsmanager_secret_policy" "lights_accounts_stage_review" {
+  secret_arn = aws_secretsmanager_secret.lights_accounts_stage_review.arn
+  # the same readers as the token's, word for word
+  policy = replace(aws_secretsmanager_secret_policy.stage_workers_agent_access.policy,
+  aws_secretsmanager_secret.stage_workers_agent_access.arn, aws_secretsmanager_secret.lights_accounts_stage_review.arn)
 }

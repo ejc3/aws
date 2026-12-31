@@ -140,7 +140,8 @@ class Harness(unittest.TestCase):
     def container(self, site, **more):
         return {"LIGHTS_CLAIMS_BUCKET": "dolphin-lights-claims-%s-111122223333" % site, "LIGHTS_OWNERS_KEY": KEY, "LIGHTS_PHOTOS_AWS_ACCESS_KEY_ID": "USERKEY",
                 "LIGHTS_PHOTOS_AWS_SECRET_ACCESS_KEY": "user-secret", "LIGHTS_AWS_ACCESS_KEY_ID": "x", "LIGHTS_AWS_SECRET_ACCESS_KEY": "x", "LIGHTS_BEDROCK_REGION": "x",
-                "LIGHTS_BEDROCK_MODEL": "x", "LIGHTS_ADMIN_SECRET": "x", "APPLE_BUNDLE_ID": "x", "ACCESS_TEAM_DOMAIN": "x", "ACCESS_AUD": "x", **more}
+                "LIGHTS_BEDROCK_MODEL": "x", "LIGHTS_ADMIN_SECRET": "x", "APPLE_BUNDLE_ID": "x", "ACCESS_TEAM_DOMAIN": "x", "ACCESS_AUD": "x",
+                **({"DOLPHIN_ACCOUNTS_KEY": "lights-stage-site-2026-01-02:" + "ef" * 32} if site == "stage" else {}), **more}
 
     def run_it(self, command, site, container, copy=KEY, replica=KEY, off=""):
         for f in ("aws.log", "stdin"):
