@@ -73,7 +73,8 @@ class LoaderTests(unittest.TestCase):
     def managed(self, script, **more):
         """Each site's container, with its own bucket of records (lights-owners.tf)."""
         site = "stage" if "stage" in script else "prod"
-        return {**MANAGED, "LIGHTS_CLAIMS_BUCKET": "dolphin-lights-claims-%s-111122223333" % site, "LIGHTS_OWNERS_KEY": "cd" * 32, **more}
+        return {**MANAGED, "LIGHTS_CLAIMS_BUCKET": "dolphin-lights-claims-%s-111122223333" % site, "LIGHTS_OWNERS_KEY": "cd" * 32,
+                **({"DOLPHIN_ACCOUNTS_KEY": "lights-stage-site-2026-01-02:" + "ef" * 32} if site == "stage" else {}), **more}
 
     def load(self, script, apple=None, managed=None):
         managed = managed or self.managed(script)

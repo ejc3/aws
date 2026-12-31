@@ -483,7 +483,8 @@ class LoaderTests(unittest.TestCase):
     LIGHTS = {"LIGHTS_AWS_ACCESS_KEY_ID": "AKIAFAKELIGHTS000001", "LIGHTS_AWS_SECRET_ACCESS_KEY": "lights-secret-0123",
               "LIGHTS_BEDROCK_REGION": "us-west-2", "LIGHTS_BEDROCK_MODEL": "us.anthropic.claude-haiku-5-5",
               "LIGHTS_ADMIN_SECRET": "test-admin-secret-0123", "APPLE_BUNDLE_ID": "dev.example.lights",
-              "LIGHTS_CLAIMS_BUCKET": "dolphin-lights-claims-stage-111122223333", "LIGHTS_OWNERS_KEY": "cd" * 32}
+              "LIGHTS_CLAIMS_BUCKET": "dolphin-lights-claims-stage-111122223333", "LIGHTS_OWNERS_KEY": "cd" * 32,
+              "DOLPHIN_ACCOUNTS_KEY": "lights-stage-site-2026-01-02:" + "ef" * 32}
 
     BROWSERBASE = {"BROWSERBASE_API_KEY": "test-browserbase-key", "BROWSERBASE_PROJECT_ID": "test-browserbase-project"}
 
@@ -526,6 +527,16 @@ class LoaderTests(unittest.TestCase):
                 self.assertIn(name + " is in both containers", out)
                 self.assertNotIn(value, out)
                 self.assertFalse(self.log.exists())
+
+    def test_lights_refuses_a_key_for_its_accounts_that_is_not_the_staging_sites_own(self):
+        seed = ":" + "ef" * 32
+        for key in ("lights-stage-2026-01-02" + seed, "lights-prod-site-2026-01-02" + seed, "costume-stage-2026-01-02" + seed,
+                    "lights-stage-site-2026-01-02" + seed[:-1], "lights-stage-site-2026-01-02" + seed + seed, seed[1:]):
+            r, out = self.run_loader("lights", managed_json=json.dumps({**self.LIGHTS, "DOLPHIN_ACCOUNTS_KEY": key}), FAKE_BROWSERBASE=json.dumps(self.BROWSERBASE))
+            self.assertNotEqual(r.returncode, 0, out)
+            self.assertIn("DOLPHIN_ACCOUNTS_KEY is not the own key of the staging site of Lights", out)
+            self.assertNotIn("efef", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
 
     def test_lights_refuses_a_missing_name_or_container_before_cloudflare(self):
         for name in self.LIGHTS:
@@ -622,7 +633,7 @@ class LoaderTests(unittest.TestCase):
                   ]),
               )),
             *(({**whole, "APP_TOKEN_KEY": key}, "does not hold the two keys of Lights")
-              for key in ("family-stage-2026-01-02" + seed, "costume-stage-2026-01-02" + seed, ours + seed[:-1])),
+              for key in ("family-stage-2026-01-02" + seed, "costume-stage-2026-01-02" + seed, "lights-stage-site-2026-01-02" + seed, ours + seed[:-1])),
             *(({**whole, "CHECK_ACCOUNTS": accounts}, "CHECK_ACCOUNTS is not the two people")
               for accounts in (one, people.replace("lights-stage-one", "parent"), people.replace("family-smoke.invalid", "example.com"))),
             *(({**whole, "REVIEW_ADDRESS": review}, "REVIEW_ADDRESS is not one or two made-up addresses")

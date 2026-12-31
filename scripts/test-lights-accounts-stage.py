@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """lights-accounts-stage*.tf: Lights' accounts on staging. Off until switched on step by step; all of the hostname behind Access before it is
-routed, but the two federation documents AWS reads and, later, the app's thirteen addresses, each alone; a token for the site that opens two
-addresses; the DNS of a sending domain that dolphin-aws makes; and nothing of Family's or Costume Party's."""
+routed, but the two federation documents AWS reads and, later, the app's thirteen addresses, each alone; a token for the site that opens three
+addresses; the site's own signing key, made once and behind no switch; the DNS of a sending domain that dolphin-aws makes; and nothing of Family's or Costume Party's."""
 import re
 import unittest
 from pathlib import Path
@@ -38,6 +38,9 @@ def policies(app):
     return re.findall(r'id\s*=\s*cloudflare_zero_trust_access_policy\.(\w+)(?:\[(?:each\.key|"stage")\])?\.id,?\s+precedence\s*=\s*(\d+)', app)
 
 
+# the site's own key, and what our agents read the shown address from
+UNSWITCHED = ['resource "random_bytes" "lights_accounts_stage_site_key"', 'resource "aws_secretsmanager_secret" "lights_accounts_stage_review"',
+              'resource "aws_secretsmanager_secret_policy" "lights_accounts_stage_review"']
 HOSTS_OWN = policies(resource(STAGE, ACCESS, "workers_stage")) + [("lights_accounts_stage_check", "4")]
 
 
@@ -62,7 +65,10 @@ class SwitchTests(unittest.TestCase):
             made = re.findall(r'^((?:resource|module|import|data)\b[^\n]*) \{\n([^\n]*)', text, re.M)
             self.assertTrue(made)
             for header, first in made:
-                self.assertIn(re.sub(r"\s+", " ", first).strip(), on, header)
+                if header not in UNSWITCHED:
+                    self.assertIn(re.sub(r"\s+", " ", first).strip(), on, header)
+        for header in UNSWITCHED:
+            self.assertNotRegex(block(HOST, header), r"(?m)^  (for_each|count)\b")
 
 
 class AddressTests(unittest.TestCase):
@@ -152,8 +158,8 @@ class RouteTests(unittest.TestCase):
             for first in ("cloudflare_workers_custom_domain.lights_accounts_stage,", ACCESS + ".lights_accounts_stage_beneath,"):
                 self.assertIn(first, before)
 
-    def test_the_sites_token_opens_its_two_addresses_and_only_the_site_has_it(self):
-        self.assertIn('lights_accounts_stage_site_paths = ["v1/identity/held", "v1/keys"]', HOST)
+    def test_the_sites_token_opens_its_three_addresses_and_only_the_site_has_it(self):
+        self.assertIn('lights_accounts_stage_site_paths = ["v1/identity/held", "v1/identity/stands", "v1/keys"]', HOST)
         app = resource(HOST, ACCESS, "lights_accounts_stage_site")
         self.assertIn("""  destinations = [
     for path in local.lights_accounts_stage_site_paths : { type = "public", uri = "${local.lights_accounts_stage_hostname}/${path}" }
@@ -168,6 +174,32 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(EVERYTHING.count("local.lights_accounts_stage_site_secrets"), 1)
         version = resource(code((ROOT / "lights-vision.tf").read_text()), "aws_secretsmanager_secret_version", "lights_vision_worker")
         self.assertIn("local.lights_accounts_stage_site_secrets", version)
+
+
+class SiteKeyTests(unittest.TestCase):
+    def test_it_is_made_once_and_goes_only_into_the_sites_container_behind_no_switch(self):
+        key = resource(HOST, "random_bytes", "lights_accounts_stage_site_key")
+        self.assertRegex(key, r"(?m)^  length = 32$")
+        self.assertIn("prevent_destroy = true", key)
+        self.assertEqual(EVERYTHING.count("random_bytes.lights_accounts_stage_site_key"), 1)
+        # as the site and its loader take it: at most 32 characters of a name, a colon, the seed in hex
+        named = re.search(r"lights_accounts_stage_site_key = \{\n    DOLPHIN_ACCOUNTS_KEY = \"([a-z0-9-]+):\$\{random_bytes\.lights_accounts_stage_site_key\.hex\}\"\n  \}\n", HOST)
+        self.assertRegex(named.group(1), r"\Alights-stage-site-\d{4}-\d{2}-\d{2}\Z")
+        self.assertLessEqual(len(named.group(1)), 32)
+        self.assertEqual(EVERYTHING.count("local.lights_accounts_stage_site_key"), 1)
+        version = resource(code((ROOT / "lights-vision.tf").read_text()), "aws_secretsmanager_secret_version", "lights_vision_worker")
+        self.assertIn("local.lights_accounts_stage_site_key,", version)
+        self.assertNotRegex(EVERYTHING, r'output "[^"]*lights_accounts')
+
+
+class ShownAddressTests(unittest.TestCase):
+    def test_our_agents_read_the_shown_address_with_exactly_the_readers_of_their_token(self):
+        self.assertIn('name        = "workers-stage-agents/lights-accounts-review"', resource(HOST, "aws_secretsmanager_secret", "lights_accounts_stage_review"))
+        policy = " ".join(resource(HOST, "aws_secretsmanager_secret_policy", "lights_accounts_stage_review").split())
+        token, here = "aws_secretsmanager_secret.stage_workers_agent_access.arn", "aws_secretsmanager_secret.lights_accounts_stage_review.arn"
+        self.assertTrue(policy.endswith(f"policy = replace(aws_secretsmanager_secret_policy.stage_workers_agent_access.policy, {token}, {here})"))
+        # its value is the script's alone: none in Terraform's state
+        self.assertNotIn("aws_secretsmanager_secret_version", HOST)
 
 
 class OwnTests(unittest.TestCase):

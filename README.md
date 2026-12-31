@@ -907,7 +907,7 @@ switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`)
 `docs/lights/LIGHTS-ACCOUNTS.md`, step 4) the address `https://lights-accounts-stage.dolphin-labs.dev`, behind Access, and
 `lights-accounts-stage-mail.tf` the DNS of their sending domain. They are for made-up test people alone. The KMS keys, lock tables, roles, sending
 domain and the secret container `workers-stage/lights-accounts` are in the Dolphin account, and dolphin-aws makes them (its
-`lights-accounts-stage.tf`). Here everything waits for three switches. Each is a change of its default in `lights-accounts-stage.tf`, in a pull
+`lights-accounts-stage.tf`). Here everything waits for three switches, but for the site's own key and one made-up address (after the list). Each is a change of its default in `lights-accounts-stage.tf`, in a pull
 request of its own. In order, with what the other two repositories do between; what is here runs on the primary jumpbox:
 
 1. dolphin-aws' apply has made the container, empty (dolphin-aws#363). Make the two signing keys and two made-up people into it, and load them. None
@@ -941,8 +941,8 @@ request of its own. In order, with what the other two repositories do between; w
 6. dolphin-labs names the keys and the mail in `env.lights`, opens the routes and deploys again. The check after that deploy passes with the routes still
    behind Access.
 7. Turn on `lights_accounts_stage_routes_enabled` and apply. The app's thirteen addresses then answer without the Access sign-in, each by itself, and
-   what is beneath one stays behind it. Lights' staging site gets a token for `GET /v1/keys` and `POST /v1/identity/held`, which stay behind Access. After
-   a deploy of the site has finished, give it the token:
+   what is beneath one stays behind it. Lights' staging site gets a token for `GET /v1/keys`, `POST /v1/identity/held` and `POST /v1/identity/stands`,
+   which stay behind Access. After a deploy of the site has finished, give it the token:
 
    ```bash
    scripts/workers-stage-secrets.sh lights
@@ -952,19 +952,19 @@ request of its own. In order, with what the other two repositories do between; w
 
    ```bash
    H=https://lights-accounts-stage.dolphin-labs.dev
-   for p in /v1/app/me /v1/app/signin-nonce /v1/app/me/x /v1/app/mail-stop /v1/identity/held /v1/keys/request; do
+   for p in /v1/app/me /v1/app/signin-nonce /v1/app/me/x /v1/app/mail-stop /v1/identity/held /v1/identity/stands /v1/keys/request; do
      curl -sS -o /dev/null -w "%{http_code} $p\n" -X POST -H 'content-type: application/json' -d '{}' "$H$p"
    done
    ```
 
-   And with the site's service token (headers on stdin, never on the command line), the first two may not be 302, and the two beneath them must be:
+   And with the site's service token (headers on stdin, never on the command line), the first three may not be 302, and the three beneath them must be:
 
    ```bash
    { set +x; } 2>/dev/null
    H=https://lights-accounts-stage.dolphin-labs.dev
    SITE_HEADERS=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id workers-stage/lights/terraform \
      --query SecretString --output text | jq -r '"CF-Access-Client-Id: \(.LIGHTS_ACCOUNTS_ACCESS_ID)\nCF-Access-Client-Secret: \(.LIGHTS_ACCOUNTS_ACCESS_SECRET)"')
-   for p in /v1/keys /v1/identity/held /v1/keys/request /v1/identity/held/x; do
+   for p in /v1/keys /v1/identity/held /v1/identity/stands /v1/keys/request /v1/identity/held/x /v1/identity/stands/x; do
      printf '%s\n' "$SITE_HEADERS" | curl -sS -o /dev/null -w "%{http_code} $p\n" -H @- "$H$p"
    done
    unset SITE_HEADERS
@@ -987,6 +987,30 @@ request of its own. In order, with what the other two repositories do between; w
    read -rs A && printf %s "$A" | node scripts/lights-accounts-stage-key.mjs testers; unset A
    scripts/workers-stage-secrets.sh lights-accounts
    ```
+
+**The site's own key,** behind no switch, so that the service can know it before the routes open. Lights' staging site signs what it asks
+`/v1/identity/stands` with it. Terraform makes it once (`random_bytes.lights_accounts_stage_site_key`) into the site's container as `DOLPHIN_ACCOUNTS_KEY`. After the
+apply that makes it, give it to the site while no deploy of the site runs, and print its public half, which is no secret. dolphin-labs sets that as
+`APP_SERVER_KEYS` in `env.lights`:
+
+```bash
+scripts/workers-stage-secrets.sh lights
+node scripts/lights-accounts-stage-key.mjs site-public
+```
+
+It is never made anew by accident: `prevent_destroy` refuses that, and its block stays in the file, since the protection goes with it. With another key the
+service refuses everything that the site signs, until dolphin-labs has deployed the new public half. To change it on purpose is a pull request of its own: a
+second `random_bytes` beside this one, whose public half the service knows beside the old one (it takes two) before the site gets the new key.
+
+**One address whose code is shown,** to try signing in by a code. It is a made-up mailbox at Amazon's simulator. The service answers with its code and
+mails none, once step 6 has opened the routes. Whoever knows the address can sign in with it, so it belongs to a made-up person and stays out of files, issues and
+chats. This draws it once and also puts it into `workers-stage-agents/lights-accounts-review` (`address`), whose readers are those of
+`workers-stage-agents/access`. Load it while no deploy of the service runs:
+
+```bash
+node scripts/lights-accounts-stage-key.mjs review &&
+  scripts/workers-stage-secrets.sh lights-accounts
+```
 
 The first switch stays on (`prevent_destroy`). To shut the app's addresses again, set `lights_accounts_stage_routes_enabled = false` and apply. The site keeps
 the two names of its token, which then opens nothing, until `wrangler secret delete` takes them from `lights-stage`.
