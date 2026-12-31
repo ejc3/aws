@@ -312,7 +312,7 @@ class LoaderTests(unittest.TestCase):
     def test_costume_accounts_takes_its_own_two_keys_and_nothing_else(self):
         def signing(kid, d="private-part-0123456789"):
             return json.dumps([{"kid": kid, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": d}}])
-        sign_in, secret = "costume-stage-sign-in-2026-01-02", "ab" * 32
+        sign_in, secret = "costume-stage-sign-in-2026-01-02", "cd" * 32
         signs = signing(sign_in, "other-private-part")
         ours, familys, seed = "costume-stage-2026-01-02", "family-stage-2026-01-02", ":" + "ab" * 32
         whole = {"AWS_FEDERATION_SIGNING_KEYS": signing(ours), "APP_TOKEN_KEY": ours + seed}
@@ -334,8 +334,15 @@ class LoaderTests(unittest.TestCase):
             ({**whole, "OIDC_SIGNING_KEYS": signs}, "both secrets of the sign-in in the app"),
             ({**whole, "OIDC_SIGNING_KEYS": signs, "OIDC_SECRET": secret[:-1]}, "both secrets of the sign-in in the app"),
             ({**whole, "OIDC_SIGNING_KEYS": signing(ours, "other-private-part"), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
-            # the key for AWS under another name
+            # the key for AWS under another name (exact or base64url-padded)
             ({**whole, "OIDC_SIGNING_KEYS": signing(sign_in), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
+            ({**whole, "OIDC_SIGNING_KEYS": signing(sign_in, "private-part-0123456789="), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
+            # APP_TOKEN_KEY seed reused as OIDC_SECRET
+            ({**whole, "OIDC_SIGNING_KEYS": signs, "OIDC_SECRET": "ab" * 32}, "both secrets of the sign-in in the app"),
+            # malformed JWK fields or duplicate kid
+            ({**whole, "OIDC_SIGNING_KEYS": json.dumps([{"kid": sign_in, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": True}}]), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
+            ({**whole, "OIDC_SIGNING_KEYS": json.dumps([{"kid": sign_in, "jwk": {"kty": "RSA", "crv": "P-256", "x": "x", "y": "y", "d": "other-private-part"}}]), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
+            ({**whole, "OIDC_SIGNING_KEYS": json.dumps([{"kid": sign_in, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "other-1"}}, {"kid": sign_in, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "other-2"}}]), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
         ):
             r, out = self.run_loader("costume-accounts", stage_json=json.dumps(bad))
             self.assertNotEqual(r.returncode, 0, out)

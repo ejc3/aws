@@ -310,25 +310,39 @@ if sys.argv[1] == "costume-accounts":
         sys.exit("workers-stage/costume-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold GOOGLE_CLIENT_SECRET, OIDC_SIGNING_KEYS and OIDC_SECRET, and nothing else")
     if not re.fullmatch(r"GOCSPX-[A-Za-z0-9_-]{20,64}", merged.get("GOOGLE_CLIENT_SECRET", "GOCSPX-" + "-" * 28)):
         sys.exit("GOOGLE_CLIENT_SECRET is not the secret of a Google web client (scripts/costume-accounts-stage-key.mjs google stores it)")
+    def _p256_keys(raw, kid_pat):
+        items = json.loads(raw)
+        if not isinstance(items, list) or not items:
+            return None
+        kids = set()
+        for k in items:
+            if not isinstance(k, dict):
+                return None
+            kid, jwk = k.get("kid"), k.get("jwk")
+            if not isinstance(kid, str) or not re.fullmatch(kid_pat, kid) or kid in kids:
+                return None
+            if not isinstance(jwk, dict) or jwk.get("kty") != "EC" or jwk.get("crv") != "P-256":
+                return None
+            if not all(isinstance(jwk.get(f), str) and jwk[f].strip() for f in ("x", "y", "d")):
+                return None
+            kids.add(kid)
+        return items
     try:
-        keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
-        whole = bool(keys) and all(re.fullmatch(ours, k["kid"]) and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
-    except (ValueError, TypeError, KeyError):
-        whole = False
-    if not whole or not re.fullmatch(ours + ":[0-9a-f]{64}", merged["APP_TOKEN_KEY"]):
+        keys = _p256_keys(merged["AWS_FEDERATION_SIGNING_KEYS"], ours)
+    except (ValueError, TypeError):
+        keys = None
+    if not keys or not re.fullmatch(ours + ":[0-9a-f]{64}", merged["APP_TOKEN_KEY"]):
         sys.exit("workers-stage/costume-accounts does not hold the two keys of Costume (scripts/costume-accounts-stage-key.mjs makes them)")
     if set(merged) & app:
         # The access tokens of the app have a key of their own: the one for AWS would let whoever can sign the one sign the other.
         try:
-            signs = json.loads(merged["OIDC_SIGNING_KEYS"])
-            whole = bool(signs) and all(
-                re.fullmatch(r"costume-stage-sign-in-[0-9]{4}-[0-9]{2}-[0-9]{2}", k["kid"]) and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"]
-                and all(k["jwk"]["d"] != other["jwk"]["d"] for other in keys)
-                for k in signs
-            )
+            signs = _p256_keys(merged["OIDC_SIGNING_KEYS"], r"costume-stage-sign-in-[0-9]{4}-[0-9]{2}-[0-9]{2}")
+            fed_d = {k["jwk"]["d"].strip().rstrip("=") for k in keys}
+            whole = bool(signs) and all(k["jwk"]["d"].strip().rstrip("=") not in fed_d for k in signs)
         except (ValueError, TypeError, KeyError):
             whole = False
-        if not whole or not re.fullmatch(r"[0-9a-f]{64}", merged.get("OIDC_SECRET", "")):
+        oidc_secret = merged.get("OIDC_SECRET", "")
+        if not whole or not re.fullmatch(r"[0-9a-f]{64}", oidc_secret) or oidc_secret == merged["APP_TOKEN_KEY"].split(":", 1)[1]:
             sys.exit("workers-stage/costume-accounts does not hold both secrets of the sign-in in the app (scripts/costume-accounts-stage-key.mjs sign-in makes them)")
 if sys.argv[1] == "lights":
     # Refused on either site: from a container it would reach the site that does not hold tracking.

@@ -20,6 +20,8 @@ const AT = ["--region", "us-west-1", "--secret-id", CONTAINER];
 
 // Secrets Manager stores a second value under one token only if it is the same value, so of two runs at once the later is refused.
 const FIRST = "costume-accounts-stage-first-signing-keys";
+// Label of a staged value before AWSCURRENT moves to it atomically from the version that was read.
+const NEXT = "COSTUME_ACCOUNTS_NEXT";
 
 async function signingKey(kid) {
   const pair = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
@@ -47,18 +49,40 @@ export async function make(run = aws) {
   return `${CONTAINER}: two new signing keys are stored. Next: scripts/workers-stage-secrets.sh costume-accounts`;
 }
 
-/** What the container holds, which must have Costume's two keys. */
+/** What the container holds now, and its version id, which must have Costume's two keys. */
 function heldKeys(run) {
-  const held = run(["get-secret-value", ...AT, "--query", "SecretString", "--output", "text"]);
+  const held = run(["get-secret-value", ...AT, "--query", "[VersionId, SecretString]", "--output", "json"]);
   if (held.status !== 0) throw new Error(`could not read ${CONTAINER}: ${held.stderr.trim()}`);
+  let version;
   let value;
   try {
-    value = JSON.parse(held.stdout);
+    let raw;
+    [version, raw] = JSON.parse(held.stdout);
+    value = JSON.parse(raw);
   } catch {
     value = null; // the parser's own message would quote the value
   }
-  if (typeof value?.AWS_FEDERATION_SIGNING_KEYS !== "string" || typeof value.APP_TOKEN_KEY !== "string") throw new Error(`${CONTAINER} does not hold Costume's two keys; make them first`);
-  return value;
+  if (typeof version !== "string" || !version || typeof value?.AWS_FEDERATION_SIGNING_KEYS !== "string" || typeof value.APP_TOKEN_KEY !== "string")
+    throw new Error(`${CONTAINER} does not hold Costume's two keys; make them first`);
+  return { version, value };
+}
+
+/**
+ * Stores `next` under a staging label and moves AWSCURRENT only if it is still on `read`, which Secrets Manager checks
+ * and performs in one step: of two overlapping runs (`sign-in` and `google`, or two of either), the later is refused and
+ * never overwrites the earlier write.
+ */
+function save(run, read, next, what) {
+  const put = run(
+    ["put-secret-value", ...AT, "--version-stages", NEXT, "--secret-string", "file:///dev/stdin", "--query", "VersionId", "--output", "text"],
+    JSON.stringify(next),
+  );
+  if (put.status !== 0) throw new Error(`could not store ${what}: ${put.stderr.trim()}`);
+  const moved = put.stdout.trim();
+  if (!moved) throw new Error(`could not store ${what}: Secrets Manager returned no version id`);
+  const current = run(["update-secret-version-stage", ...AT, "--version-stage", "AWSCURRENT", "--move-to-version-id", moved, "--remove-from-version-id", read]);
+  if (current.status !== 0)
+    throw new Error(`${what} is not in use, since ${CONTAINER} could not be changed, or was changed by somebody else meanwhile. Run this again: ${current.stderr.trim()}`);
 }
 
 /**
@@ -66,14 +90,12 @@ function heldKeys(run) {
  * tokens, and the secret that its refresh tokens and nonces are made with. Returns what to say.
  */
 export async function signIn(run = aws) {
-  const value = heldKeys(run);
-  const there = ["OIDC_SIGNING_KEYS", "OIDC_SECRET"].filter((name) => value[name] !== undefined);
+  const { version, value } = heldKeys(run);
+  const there = ["OIDC_SIGNING_KEYS", "OIDC_SECRET"].filter((name) => Object.hasOwn(value, name));
   if (there.length === 2) return `${CONTAINER} already holds the sign-in's two secrets; nothing was made`;
   if (there.length) throw new Error(`${CONTAINER} holds ${there[0]} and not the other of the sign-in's two secrets; nothing was made`);
   const more = { OIDC_SIGNING_KEYS: await signingKey(`costume-stage-sign-in-${today()}`), OIDC_SECRET: randomBytes(32).toString("hex") };
-  // the same token each time, so that of two runs at once the later is refused
-  const put = run(["put-secret-value", ...AT, "--client-request-token", "costume-accounts-stage-first-sign-in-secrets", "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], JSON.stringify({ ...value, ...more }));
-  if (put.status !== 0) throw new Error(`could not store the sign-in's secrets: ${put.stderr.trim()}`);
+  save(run, version, { ...value, ...more }, "the sign-in's secrets");
   return `${CONTAINER}: the sign-in's two secrets are stored beside the two keys. Next: scripts/workers-stage-secrets.sh costume-accounts`;
 }
 
@@ -81,9 +103,8 @@ export async function signIn(run = aws) {
 export function google(given, run = aws) {
   const secret = given.trim();
   if (!/^GOCSPX-[A-Za-z0-9_-]{20,64}$/.test(secret)) throw new Error("what came on stdin is not the secret of a Google web client (GOCSPX-...); nothing was stored");
-  const value = heldKeys(run);
-  const put = run(["put-secret-value", ...AT, "--secret-string", "file:///dev/stdin", "--query", "Name", "--output", "text"], JSON.stringify({ ...value, GOOGLE_CLIENT_SECRET: secret }));
-  if (put.status !== 0) throw new Error(`could not store the secret: ${put.stderr.trim()}`);
+  const { version, value } = heldKeys(run);
+  save(run, version, { ...value, GOOGLE_CLIENT_SECRET: secret }, "the secret");
   return `${CONTAINER}: Google's secret is stored beside the two keys. Next: scripts/workers-stage-secrets.sh costume-accounts`;
 }
 
