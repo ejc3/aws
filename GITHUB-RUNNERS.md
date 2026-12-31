@@ -1466,7 +1466,7 @@ To onboard a new rented MacRun unit safely without breaking simulator jobs (#146
    order.)
 5. `--register` runs `--verify` first and registers the runner in **staged** mode with only its unit label
    (`macrun-unit-NN`), so it cannot pull queued CI jobs until targeted smoke jobs pass.
-6. `--promote` re-runs `--verify`, checks the runner is `online`, and adds `ios-pool`, `ios-simulator`, `ios-fast`,
+6. `--promote` re-runs `--verify`, checks the runner is `online`, and adds `ios-pool`, `ios-queue`, `ios-simulator`, `ios-fast`,
    `ios-audio`, and `bare-metal`; then add the unit to `runner-app.tf`, `scripts/simulator-listeners.sh`, and
    `scripts/bare-metal-runners.sh`.
 

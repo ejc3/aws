@@ -46,8 +46,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # (macbook-kidsports-1 was retired from heavyweight ios-pool jobs in #1374/#1375 and keeps ios-simulator only).
 # mini selects this host and gww-ios supports workflows that still use the older label.
 CI_ORG=dolphin-labs-hq
-# ios-queue is on every mini: dolphin-labs' merge queue batches ask for it (docs/MERGE_QUEUE.md, "Runners: batches
-# first"), so a batch runs on any free mini.
+# ios-queue is on every Mac that serves dolphin-labs' CI (simulator-listeners.sh): its merge queue batches ask for it
+# (docs/MERGE_QUEUE.md, "Runners: batches first"), so a batch runs on any free one.
 # tart-vm: every runner this script registers runs in a Tart VM (a 1024x768 display, the macos-tahoe-base image), so
 # a job can ask for a VM (`ios-pool` and `tart-vm`) rather than whichever Mac in the pool is free: dolphin-labs #3618's
 # tests fail only on these VMs, and a diagnostic run has to land on one.
@@ -144,14 +144,14 @@ case "$VM" in
   skevh) CPU=4 MEMORY_MB=16384 DISK_GB=100 DIRS='' ;;
   # The MacBook Air (M2: 4 performance and 4 efficiency cores, 24 GB, 228 GB internal NVMe; owner,
   # 2026-11-28: "not a personal machine"): one VM, one runner. 6 cores and 18 GB leave the host 2 cores and 6 GB.
-  # A pool VM carrying ios-pool and ios-simulator (owner, 2026-12-14: replaced macbook-kidsports-1 in ios-pool after
+  # A pool VM carrying ios-pool, ios-queue and ios-simulator (owner, 2026-12-14: replaced macbook-kidsports-1 in ios-pool after
   # #1374/#1375, with Xcode 27B52 and the iOS 26.5 simulator runtime installed). `air` lets a job ask for it by name.
   # The signing runner air-sign-1 (dolphin-labs #1891, ejc3/aws #1349) is retired with it, before any identity was
   # moved here: signing stays on the mini's VM. This VM now runs pull requests' code, so signing on the Air later needs
   # a VM cloned fresh for it (the .signing-fresh marker below refuses this one).
   air-ci) CPU=6 MEMORY_MB=18432 DISK_GB=120 DIRS='--dir=xcode:$HOME/Applications/Xcode.app:ro'
     CI_RUNNERS="air-1"
-    CI_LABELS="ios-pool,air,$VM_LABEL"
+    CI_LABELS="ios-pool,ios-queue,air,$VM_LABEL"
     EXTRA_LABELS=",$SHARED_SIMULATOR_LABEL"
     # air-ci-1 (dolphin-labs' ci-vm.sh, 2026-11-27) and air-sign-1 (#1891, 2026-12-06 to 12-14) ran here before.
     RETIRED_RUNNERS="air-ci-1 air-sign-1"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# simulator-listeners -- keep the Mac runners' shared labels (ios-simulator, ios-pool, ios-fast, ios-audio; MANAGED below)
+# simulator-listeners -- keep the Mac runners' shared labels (ios-simulator, ios-pool, ios-queue, ios-fast, ios-audio; MANAGED below)
 # on exactly the runners listed for each across dolphin-labs-hq, and on no other runner. ios-simulator marks the runners
 # that take iPhone simulator test jobs, one in each Mac's CI VM.
 #
@@ -16,6 +16,10 @@
 #
 # The listeners (owner, 2026-11-27: "MacBook Pro can be used for Mac testing", dolphin-labs #2650):
 #   mini-4               the Mac mini's CI VM `ci` (scripts/mac-vm-setup.sh), which also keeps `mini-simulator`
+# ios-queue is what dolphin-labs' merge queue batches ask for. Every Mac that serves its CI carries it (2026-12-30: with it
+# on the mini's two runners alone, two batches' swift tests waited over an hour while another Mac stood idle). mini-3
+# carries it without ios-pool, so one runner is always the batches' own.
+#
 #   mini-3               the same VM's other runner, reserved for dolphin-labs' merge queue batches (`ios-queue`). It
 #                        carries no `ios-pool`, so no pull request's pool job takes it and a batch never waits behind
 #                        one (mac-vm-setup.sh, QUEUE_RUNNER; the owner kept the reservation on 2026-12-14). Family's and
@@ -54,15 +58,16 @@ set -euo pipefail
 
 CI_ORG=dolphin-labs-hq
 CHECK="repos/$CI_ORG/dolphin-labs/actions/workflows/mac-ready.yml"
-# Each managed label and exactly the runners that carry it (#1364). These four are the labels that were added by hand
+# Each managed label and exactly the runners that carry it (#1364). These five are the labels that were added by hand
 # through the runner-labels API, or that a re-registration made elsewhere can drop, so one list here keeps them: a
 # label below is added to each runner named and removed from every other runner in the organization. Labels not named
-# here (gww-ios, ios-queue, tart-vm, mini, macbook, bare-metal, ...) are never touched. mini-3's and mini-4's must agree
+# here (gww-ios, tart-vm, mini, macbook, bare-metal, ...) are never touched. mini-3's and mini-4's must agree
 # with what scripts/mac-vm-setup.sh registers them with (scripts/test-simulator-listeners.py checks it).
 # Plain words, not an associative array: a Mac's /bin/bash is 3.2.
 MANAGED=(
   "ios-simulator:mini-4 mini-3 macbook-kidsports-1 macrun-unit-06 macrun-unit-17 air-1"
   "ios-pool:mini-4 macrun-unit-06 macrun-unit-17 air-1"
+  "ios-queue:mini-4 mini-3 macrun-unit-06 macrun-unit-17 air-1"
   "ios-fast:mini-4 mini-3 macrun-unit-06 macrun-unit-17"
   "ios-audio:mini-4 macrun-unit-06 macrun-unit-17"
 )

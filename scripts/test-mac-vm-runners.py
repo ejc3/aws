@@ -280,32 +280,33 @@ class MiniRunnerRouting(unittest.TestCase):
         ])
 
     def test_the_air_joins_ios_pool(self):
-        # Fresh: one runner, air-1, with ios-pool, air, tart-vm and ios-simulator (owner, 2026-12-14: replaced
+        # Fresh: one runner, air-1, with ios-pool, ios-queue, air, tart-vm and ios-simulator (owner, 2026-12-14: replaced
         # macbook-kidsports-1 in ios-pool after #1374/#1375). Default group, no keychain.
         result, calls = self.run_setup(vm="air-ci", fresh=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["air-1 ios-pool,air,tart-vm,ios-simulator"])
+        self.assertEqual(calls, ["air-1 ios-pool,ios-queue,air,tart-vm,ios-simulator"])
         # As it stands before: air-sign-1 (the signing runner, #1891) and air-ci-1's old registration. Both retired
         # once air-1 is registered.
         result, calls = self.run_setup(vm="air-ci", absent=["air-1"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["air-1 ios-pool,air,tart-vm,ios-simulator", "retire air-ci-1", "retire air-sign-1"])
+        self.assertEqual(calls, ["air-1 ios-pool,ios-queue,air,tart-vm,ios-simulator", "retire air-ci-1", "retire air-sign-1"])
         # air-sign-1 still holds a job: air-1 is neither registered nor started beside it in the same VM (#1120).
         result, calls = self.run_setup(vm="air-ci", absent=["air-1"], busy={"802": "true"})
         self.assertEqual(result.returncode, 4)
         self.assertEqual(calls, [])
         self.assertIn("air-sign-1: running a job; run this again once it ends (its replacement is not registered yet)",
                       result.stderr)
-        # A registered air-1 that carries the signing label or a mini-only label loses it, and gains ios-pool if missing.
+        # A registered air-1 that carries the signing label or a mini-only label loses it, and gains ios-pool and ios-queue if missing.
         result, calls = self.run_setup(vm="air-ci", absent=["air-ci-1", "air-sign-1"],
-                                       labels={"801": "air,tart-vm,ios-simulator,gww-signing,ios-queue"})
+                                       labels={"801": "air,tart-vm,ios-simulator,gww-signing,mini"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(calls), ["add orgs/dolphin-labs-hq/actions/runners/801/labels labels[]=ios-pool",
+                                         "add orgs/dolphin-labs-hq/actions/runners/801/labels labels[]=ios-queue",
                                          "remove orgs/dolphin-labs-hq/actions/runners/801/labels/gww-signing",
-                                         "remove orgs/dolphin-labs-hq/actions/runners/801/labels/ios-queue"])
+                                         "remove orgs/dolphin-labs-hq/actions/runners/801/labels/mini"])
         # An air-1 kept from before #1891 with mini-only labels loses mini and gww-ios while keeping ios-pool.
         result, calls = self.run_setup(vm="air-ci", absent=["air-ci-1", "air-sign-1"],
-                                       labels={"801": "air,tart-vm,ios-simulator,ios-pool,mini,gww-ios"})
+                                       labels={"801": "air,tart-vm,ios-simulator,ios-pool,ios-queue,mini,gww-ios"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(calls), ["remove orgs/dolphin-labs-hq/actions/runners/801/labels/gww-ios",
                                          "remove orgs/dolphin-labs-hq/actions/runners/801/labels/mini"])
