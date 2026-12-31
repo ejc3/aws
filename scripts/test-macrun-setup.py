@@ -323,7 +323,7 @@ class MacRunSetupTests(unittest.TestCase):
         self.assertIn("registration-token", gh_calls[0])
         reg_cmd = " ".join(ssh_calls[1]["argv"])
         self.assertIn("--labels macrun-unit-17", reg_cmd)
-        for pool_label in ("ios-pool", "ios-simulator", "ios-fast", "ios-audio", "bare-metal"):
+        for pool_label in ("ios-pool", "ios-queue", "ios-simulator", "ios-fast", "ios-audio", "bare-metal"):
             self.assertNotIn(pool_label, reg_cmd)
         # Token travels on stdin, never in ssh argv.
         self.assertEqual(ssh_calls[1]["stdin"].strip(), "FAKE_REG_TOKEN_1234567890")
@@ -353,7 +353,7 @@ class MacRunSetupTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(gh_calls), 2)
-        for label in ("ios-pool", "ios-simulator", "ios-fast", "ios-audio", "bare-metal"):
+        for label in ("ios-pool", "ios-queue", "ios-simulator", "ios-fast", "ios-audio", "bare-metal"):
             self.assertIn(f"labels[]={label}", gh_calls[1])
 
 

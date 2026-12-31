@@ -10,7 +10,7 @@
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --hw-check               read-only hardware health check (abrupt reboots, PMU vddmain_uvlo, panics, thermals; #1768)
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --verify                 check toolchain, runner PATH, iOS 26.5 sim boot, audio, disk, no signing keys, fseventsd-guard, Spotlight, hw-check
 #   scripts/macrun-setup.sh <unit> <ssh-dest> --register               verify, then register with ONLY <unit> label (staged; takes no pool jobs yet)
-#   scripts/macrun-setup.sh <unit> <ssh-dest> --promote                verify, then add pool labels (ios-pool, ios-simulator, ios-fast, ios-audio, bare-metal)
+#   scripts/macrun-setup.sh <unit> <ssh-dest> --promote                verify, then add pool labels (ios-pool, ios-queue, ios-simulator, ios-fast, ios-audio, bare-metal)
 #
 # Safety properties:
 #   - Every installer receives </dev/null so Homebrew/xcodebuild never swallow a piped remote script.
@@ -37,7 +37,7 @@ REQUIRED_IOS_VERSION=26.5
 REQUIRED_IOS_BUILD=23F77
 MIN_FREE_GIB=50
 BREW_PACKAGES=(awscli cocoapods fastlane ffmpeg gh git jq node@22 pnpm python@3.12 scons sdl2-compat sdl3 xcodegen)
-POOL_LABELS=(ios-pool ios-simulator ios-fast ios-audio bare-metal)
+POOL_LABELS=(ios-pool ios-queue ios-simulator ios-fast ios-audio bare-metal)
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 GUARD_SCRIPT="${SCRIPT_DIR}/macrun-fseventsd-guard.sh"
