@@ -13,7 +13,7 @@
 # Its KMS keys, lock tables, roles, sending domain and secret container (workers-stage/lights-accounts) are in the Dolphin account and
 # dolphin-labs-hq/dolphin-aws makes them (its lights-accounts-stage.tf).
 #
-# THREE SWITCHES, all off, and off they make nothing. Turning one on is a change of its default here, in a pull request of its own.
+# THREE SWITCHES, each of which makes nothing while it is off. Turning one on is a change of its default here, in a pull request of its own.
 # README, "Lights' accounts on staging", has the order and the checks.
 #   lights_accounts_stage_address_enabled   the hostname. Only once the Worker has its two signing keys: loading them
 #                                           (scripts/workers-stage-secrets.sh lights-accounts) also makes the Worker, which a custom
@@ -26,7 +26,7 @@
 
 variable "lights_accounts_stage_address_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Give the Worker lights-accounts-stage its address, behind Access. Only after its two signing keys are loaded, which makes the Worker."
 }
 

@@ -42,11 +42,12 @@ HOSTS_OWN = policies(resource(STAGE, ACCESS, "workers_stage")) + [("lights_accou
 
 
 class SwitchTests(unittest.TestCase):
-    def test_all_three_are_off_and_the_later_two_need_the_address(self):
+    def test_the_address_is_on_and_the_later_two_are_off_and_need_it(self):
         names = re.findall(r'^variable "(\w+)"', HOST, re.M)
         self.assertEqual(names, [f"lights_accounts_stage_{step}_enabled" for step in ("address", "mail_dns", "routes")])
         for name in names:
-            self.assertIn("  default     = false\n", block(HOST, f'variable "{name}"'))
+            on = "true" if name == names[0] else "false"
+            self.assertIn(f"  default     = {on}\n", block(HOST, f'variable "{name}"'))
             if name != names[0]:
                 self.assertIn(f"condition     = !var.{name} || var.{names[0]}\n", block(HOST, f'variable "{name}"'))
 
