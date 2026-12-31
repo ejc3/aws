@@ -24,8 +24,8 @@
 # family-identity (Worker family-identity-stage) holds the federation signing key and, once each is wanted, the keys that app
 # tokens and the copies of Family's keys are signed with, the checks' accounts and the two shown addresses; the load refuses any
 # other name.
-# costume-accounts (Worker costume-accounts-stage) holds two: its own federation signing key and its own app-token key. It may hold a third,
-# the secret of its own Google web client.
+# costume-accounts (Worker costume-accounts-stage) holds two: its own federation signing key and its own app-token key. It may hold
+# the secret of its own Google web client, and the two of signing in inside its app.
 # family (Worker family-stage) gets its Access token for the directory from Terraform's container (family-directory-site.tf). The one key that
 # scripts/family-visitor-key.sh makes is loaded only when that script calls this (FAMILY_VISITOR_KEY_TOO), since the API has to know it first.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
@@ -303,19 +303,47 @@ if sys.argv[1] == "family-identity":
     if not whole:
         sys.exit("AWS_FEDERATION_SIGNING_KEYS is not a list of P-256 signing keys (scripts/family-identity-stage-key.mjs makes it)")
 if sys.argv[1] == "costume-accounts":
-    # Its two keys, the secret of its Google web client if it is there, and nothing else (costume-accounts-stage.tf). One made for the accounts of Family is refused: its name says whose it is.
+    # Its two keys, the secret of its Google web client and the two of the sign-in in its app if they are there, and nothing else (costume-accounts-stage.tf). One made for the accounts of Family is refused: its name says whose it is.
     ours = r"costume-stage-[0-9]{4}-[0-9]{2}-[0-9]{2}"
-    if set(merged) - {"GOOGLE_CLIENT_SECRET"} != {"AWS_FEDERATION_SIGNING_KEYS", "APP_TOKEN_KEY"}:
-        sys.exit("workers-stage/costume-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold GOOGLE_CLIENT_SECRET, and nothing else")
+    app = {"OIDC_SIGNING_KEYS", "OIDC_SECRET"}
+    if set(merged) - {"GOOGLE_CLIENT_SECRET"} - app != {"AWS_FEDERATION_SIGNING_KEYS", "APP_TOKEN_KEY"}:
+        sys.exit("workers-stage/costume-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold GOOGLE_CLIENT_SECRET, OIDC_SIGNING_KEYS and OIDC_SECRET, and nothing else")
     if not re.fullmatch(r"GOCSPX-[A-Za-z0-9_-]{20,64}", merged.get("GOOGLE_CLIENT_SECRET", "GOCSPX-" + "-" * 28)):
         sys.exit("GOOGLE_CLIENT_SECRET is not the secret of a Google web client (scripts/costume-accounts-stage-key.mjs google stores it)")
+    def _p256_keys(raw, kid_pat):
+        items = json.loads(raw)
+        if not isinstance(items, list) or not items:
+            return None
+        kids = set()
+        for k in items:
+            if not isinstance(k, dict):
+                return None
+            kid, jwk = k.get("kid"), k.get("jwk")
+            if not isinstance(kid, str) or not re.fullmatch(kid_pat, kid) or kid in kids:
+                return None
+            if not isinstance(jwk, dict) or jwk.get("kty") != "EC" or jwk.get("crv") != "P-256":
+                return None
+            if not all(isinstance(jwk.get(f), str) and jwk[f].strip() for f in ("x", "y", "d")):
+                return None
+            kids.add(kid)
+        return items
     try:
-        keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
-        whole = bool(keys) and all(re.fullmatch(ours, k["kid"]) and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
-    except (ValueError, TypeError, KeyError):
-        whole = False
-    if not whole or not re.fullmatch(ours + ":[0-9a-f]{64}", merged["APP_TOKEN_KEY"]):
+        keys = _p256_keys(merged["AWS_FEDERATION_SIGNING_KEYS"], ours)
+    except (ValueError, TypeError):
+        keys = None
+    if not keys or not re.fullmatch(ours + ":[0-9a-f]{64}", merged["APP_TOKEN_KEY"]):
         sys.exit("workers-stage/costume-accounts does not hold the two keys of Costume (scripts/costume-accounts-stage-key.mjs makes them)")
+    if set(merged) & app:
+        # The access tokens of the app have a key of their own: the one for AWS would let whoever can sign the one sign the other.
+        try:
+            signs = _p256_keys(merged["OIDC_SIGNING_KEYS"], r"costume-stage-sign-in-[0-9]{4}-[0-9]{2}-[0-9]{2}")
+            fed_d = {k["jwk"]["d"].strip().rstrip("=") for k in keys}
+            whole = bool(signs) and all(k["jwk"]["d"].strip().rstrip("=") not in fed_d for k in signs)
+        except (ValueError, TypeError, KeyError):
+            whole = False
+        oidc_secret = merged.get("OIDC_SECRET", "")
+        if not whole or not re.fullmatch(r"[0-9a-f]{64}", oidc_secret) or oidc_secret == merged["APP_TOKEN_KEY"].split(":", 1)[1]:
+            sys.exit("workers-stage/costume-accounts does not hold both secrets of the sign-in in the app (scripts/costume-accounts-stage-key.mjs sign-in makes them)")
 if sys.argv[1] == "lights":
     # Refused on either site: from a container it would reach the site that does not hold tracking.
     if "LIGHTS_TRACKING_API_KEY" in merged:
