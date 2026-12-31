@@ -99,13 +99,26 @@ class JobTests(unittest.TestCase):
             self.assertIn("s3:PutLifecycleConfiguration", rules)
 
     def test_its_code_is_the_reviewed_file_and_no_ci_role_updates_it(self):
-        want = re.search(r'lights_erasure_sha256\s+= "([0-9a-f]{64})"', TF).group(1)
-        self.assertEqual(hashlib.sha256((ROOT / "lights-erasure/index.mjs").read_bytes()).hexdigest(), want)
+        builds = re.findall(r'(\w+) = \{ file = "([^"]+)", sha256 = "([0-9a-f]{64})" \}', TF)
+        self.assertEqual([b[:2] for b in builds], [("claims", "lights-erasure/index.mjs"), ("before", "lights-erasure/before-claims/index.mjs")])
+        self.assertEqual({f for _, f, _ in builds}, {str(p.relative_to(ROOT)) for p in (ROOT / "lights-erasure").rglob("*") if p.is_file()})
+        for _, file, want in builds:
+            self.assertEqual(hashlib.sha256((ROOT / file).read_bytes()).hexdigest(), want, file)
         fn = block('resource "aws_lambda_function"')
-        self.assertIn("source_code_hash = data.archive_file.lights_erasure.output_base64sha256", fn)
+        for part in ("filename         = %s.output_path", "source_code_hash = %s.output_base64sha256"):
+            self.assertIn(part % "data.archive_file.lights_erasure[local.lights_erasure_build[each.key]]", fn)
+        # Keeping the old output_path for the "before" build keeps production's filename unchanged while its switch is off.
+        self.assertIn(
+            'output_path      = each.key == "before" ? "${path.module}/.terraform/lights-erasure.zip" : "${path.module}/.terraform/lights-erasure-${each.key}.zip"',
+            block('data "archive_file"'),
+        )
+        # A site gets the build that knows of claims together with its rights on them, and its own bucket's name.
+        self.assertIn('contains(keys(local.lights_owners_sites), k) ? "claims" : "before"', TF)
+        self.assertIn('for k, bucket in local.lights_owners_sites : "ERASURE_CLAIMS_BUCKET" => bucket if k == each.key', fn)
         # Looking or removing is said outright, and the job runs with nothing else.
         self.assertRegex(fn, r'ERASURE_DRY_RUN\s+= each\.value\.dry_run \? "1" : "0"')
-        self.assertIn('if (v !== "0" && v !== "1") throw', (ROOT / "lights-erasure/index.mjs").read_text())
+        for _, file, _ in builds:
+            self.assertIn('if (v !== "0" && v !== "1") throw', (ROOT / file).read_text())
         self.assertNotIn("ignore_changes", fn)
         for name, text in FILES.items():
             for m in re.finditer(r'"lambda:UpdateFunctionCode".*', code(text)):

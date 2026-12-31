@@ -184,6 +184,11 @@ if [[ "$SITE" == lights || "$SITE" == lights-accounts || "$SITE" == dolphin-maps
   fi
 fi
 
+# Whose an old sign-in is (lights-owners.tf): the key in Terraform's container must be the one in the second copy, lights/stage/owners.
+if [[ "$SITE" == lights ]]; then
+  MANAGED="$MANAGED" python3 "$(dirname "${BASH_SOURCE[0]}")/lights-owners.py" loaded stage || exit 1
+fi
+
 # The key that can only stop a Dolphin Sports feature flag (dolphin-flags-stop.tf): kept strictly in THIS account,
 # read with the caller's own credentials (never from the Dolphin account).
 FLAGS_STOP=""
@@ -245,7 +250,8 @@ if sys.argv[1] == "dolphin-labs":
         sys.exit("FLAGS_STOP_SECRET is in both containers: each name has one owner (dolphin-flags-stop.tf)")
     merged["FLAGS_STOP_SECRET"] = val
 if sys.argv[1] == "lights":
-    required = {"LIGHTS_AWS_ACCESS_KEY_ID", "LIGHTS_AWS_SECRET_ACCESS_KEY", "LIGHTS_BEDROCK_REGION", "LIGHTS_BEDROCK_MODEL", "LIGHTS_ADMIN_SECRET", "APPLE_BUNDLE_ID"}
+    required = {"LIGHTS_AWS_ACCESS_KEY_ID", "LIGHTS_AWS_SECRET_ACCESS_KEY", "LIGHTS_BEDROCK_REGION", "LIGHTS_BEDROCK_MODEL", "LIGHTS_ADMIN_SECRET", "APPLE_BUNDLE_ID",
+                "LIGHTS_CLAIMS_BUCKET", "LIGHTS_OWNERS_KEY"}
     missing = required.difference(json.loads(os.environ["MANAGED"] or "{}"))
     if missing:
         sys.exit("managed container is missing required names: " + ", ".join(sorted(missing)))

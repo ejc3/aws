@@ -136,6 +136,8 @@ elif "dolphin-maps/musickit" in a or "dolphin-maps/apple-key" in a or "lights/ap
     if p == "DENIED":
         sys.stderr.write("An error occurred (AccessDeniedException)\n"); sys.exit(254)
     print(p)
+elif "--secret-id lights/stage/owners " in a:
+    import json; print(json.dumps(json.dumps({"LIGHTS_OWNERS_KEY": "cd" * 32})))
 elif "lights/tracking-api-key" in a:
     p = os.environ.get("FAKE_TRACKING")
     if p is None:
@@ -176,7 +178,7 @@ class LoaderTests(unittest.TestCase):
         # The loader reads the site file beside itself: run a copy, so these tests say which site holds tracking.
         scripts = self.tmp / "scripts"
         scripts.mkdir()
-        for name in (SCRIPT.name, "lights-apple-key.py"):
+        for name in (SCRIPT.name, "lights-apple-key.py", "lights-owners.py"):
             shutil.copy(SCRIPT.parent / name, scripts / name)
         self.script, self.site_file = scripts / SCRIPT.name, scripts / "lights-tracking-site.txt"
         self.site_file.write_text("staging\n")
@@ -480,7 +482,8 @@ class LoaderTests(unittest.TestCase):
 
     LIGHTS = {"LIGHTS_AWS_ACCESS_KEY_ID": "AKIAFAKELIGHTS000001", "LIGHTS_AWS_SECRET_ACCESS_KEY": "lights-secret-0123",
               "LIGHTS_BEDROCK_REGION": "us-west-2", "LIGHTS_BEDROCK_MODEL": "us.anthropic.claude-haiku-5-5",
-              "LIGHTS_ADMIN_SECRET": "test-admin-secret-0123", "APPLE_BUNDLE_ID": "dev.example.lights"}
+              "LIGHTS_ADMIN_SECRET": "test-admin-secret-0123", "APPLE_BUNDLE_ID": "dev.example.lights",
+              "LIGHTS_CLAIMS_BUCKET": "dolphin-lights-claims-stage-111122223333", "LIGHTS_OWNERS_KEY": "cd" * 32}
 
     BROWSERBASE = {"BROWSERBASE_API_KEY": "test-browserbase-key", "BROWSERBASE_PROJECT_ID": "test-browserbase-project"}
 

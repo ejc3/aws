@@ -108,6 +108,8 @@ locals {
     local.lights_prod_receipts_env,
     # The agent server: the secret it shares with the site, and its address once it has one (lights-mcp-prod.tf).
     local.lights_mcp_prod_site_secrets,
+    # Whose an old sign-in is: production's own records and key, once its switch is on (lights-owners.tf).
+    lookup(local.lights_owners_secrets, "prod", {}),
   )
 }
 
@@ -187,6 +189,8 @@ resource "aws_secretsmanager_secret_version" "lights_prod" {
     # waits for the key's grant and the mail rule by name.
     aws_iam_user_policy.lights_vision_worker_prod_receipts,
     cloudflare_email_routing_rule.lights_receipts_prod,
+    # The key's second copy is written before the Worker can get it.
+    aws_secretsmanager_secret_version.lights_owners,
   ]
 
   lifecycle {

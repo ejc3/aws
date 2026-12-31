@@ -114,7 +114,9 @@ resource "aws_secretsmanager_secret_version" "lights_vision_worker" {
     LIGHTS_RECEIPTS_LOCAL_PART = local.lights_receipts_local_part
     # The operator's secret for the nightly backup and restore routes (lights-backups.tf); also in lights/admin-secret.
     LIGHTS_ADMIN_SECRET = random_password.lights_admin_secret.result
-  }))
+    # Whose an old sign-in is (lights-owners.tf): the records' bucket and the key, whose second copy is written first.
+  }, local.lights_owners_secrets["stage"]))
+  depends_on = [aws_secretsmanager_secret_version.lights_owners]
 
   lifecycle {
     # A staging key only in a staging container.

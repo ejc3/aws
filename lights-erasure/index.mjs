@@ -283,7 +283,9 @@ var VERIFIED_PREFIX = "verified/";
 var DEADLINE_MS = 30 * 864e5;
 var SHAPE = {
   photos: /^gear-photos\/[0-9a-f]{32}(?:\.[1-9][0-9]{0,8})?\/$/,
-  own: /^own-shows\/[a-z0-9-]{1,64}(?:\.[1-9][0-9]{0,8})?\/$/
+  own: /^own-shows\/[a-z0-9-]{1,64}(?:\.[1-9][0-9]{0,8})?\/$/,
+  // Never `owners/retired/…`: those stay.
+  claims: /^owners\/[0-9a-f]{64}\/$/
 };
 var ID = /^[0-9a-f]{32}$/;
 var MAX_SCOPE = 2e3;
@@ -338,6 +340,11 @@ async function openRecord(key, body, publicKey) {
 
 // src/job.ts
 var DAY_MS = 864e5;
+var archiveOf = (o, name) => {
+  const archive = o.archives[name];
+  if (!archive) throw new Error(`no ${name} archive is set up`);
+  return archive;
+};
 var needsAPerson = (r) => r.late.length + r.refused.length > 0 || r.braked || r.owedLate;
 function purgeFrom(r, holdMs, warnMs) {
   return Math.max(r.committedMs, Math.min(r.committedMs + holdMs, r.dueMs - warnMs - DAY_MS));
@@ -372,7 +379,7 @@ var recordEnds = (r) => Math.max(r.dueMs - DAY_MS, r.committedMs + 2 * DAY_MS);
 async function countLeft(o, r) {
   let n = 0;
   for (const t of r.scope)
-    for await (const page of allVersions(o.archives[t.archive], t.prefix)) n += page.length;
+    for await (const page of allVersions(archiveOf(o, t.archive), t.prefix)) n += page.length;
   return n;
 }
 async function purge(o, r) {
@@ -380,8 +387,8 @@ async function purge(o, r) {
   let errors = 0;
   const stopped = () => o.stopAt !== void 0 && o.now() >= o.stopAt;
   for (const t of r.scope) {
-    const bucket = o.archives[t.archive];
     try {
+      const bucket = archiveOf(o, t.archive);
       const queue = [];
       for await (const page of allVersions(bucket, t.prefix)) queue.push(...page);
       let next = 0;
@@ -446,7 +453,7 @@ async function runErasures(o) {
       if (open && line.left) due.push(r);
     } catch {
       line.errors++;
-      if (open) due.push(r);
+      if (open && r.scope.some((t) => o.archives[t.archive])) due.push(r);
     }
   }
   report.braked = due.length > (o.maxRecords ?? 25);
@@ -495,6 +502,35 @@ var S3Error = class extends Error {
     this.status = status;
   }
 };
+var TooLarge = class extends Error {
+};
+async function counted(r, max) {
+  const over = async () => {
+    await r.body?.cancel();
+    return new TooLarge(`S3 holds more than ${max} bytes there`);
+  };
+  if (Number(r.headers.get("content-length") ?? 0) > max) throw await over();
+  const parts = [];
+  let size = 0;
+  const reader = r.body?.getReader();
+  for (; ; ) {
+    const got = await reader?.read();
+    if (!got || got.done) break;
+    size += got.value.byteLength;
+    if (size > max) {
+      await reader?.cancel();
+      throw new TooLarge(`S3 holds more than ${max} bytes there`);
+    }
+    parts.push(got.value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    all.set(p, at);
+    at += p.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
 var entities = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 var text = (s) => s.replace(/&(amp|lt|gt|quot|apos);/g, (_, e) => entities[e]);
 function field(xml, name) {
@@ -548,10 +584,11 @@ function s3Bucket(config, bucket) {
     return body;
   };
   return {
-    async list(prefix, after) {
+    async list(prefix, after, max) {
       const xml = await listed({
         "list-type": "2",
         prefix,
+        ...max === void 0 ? {} : { "max-keys": String(max) },
         ...after ? { "continuation-token": after } : {}
       });
       const keys = entries(xml, "ListBucketResult", "Contents").map((e) => keyOf(e.body, prefix));
@@ -578,11 +615,11 @@ function s3Bucket(config, bucket) {
         throw new Error("S3 cut its list short and did not say where to go on");
       return { versions, next: { key: decoded(key), versionId } };
     },
-    async get(key) {
+    async get(key, max) {
       const r = await send(key, {});
       if (r.status === 404) return null;
       if (!r.ok) throw new S3Error("get", r.status);
-      return r.text();
+      return max === void 0 ? r.text() : counted(r, max);
     },
     async putOnce(key, body) {
       const r = await send(
@@ -719,12 +756,14 @@ async function handler(_event, context) {
   const warn = days("ERASURE_WARN_DAYS").ms;
   const max = amount("ERASURE_MAX_RECORDS");
   const health = process.env.ERASURE_HEALTH_URL;
+  const claims = process.env.ERASURE_CLAIMS_BUCKET;
   const left = context?.getRemainingTimeInMillis?.();
   const report = await runErasures({
     ledger: s3Bucket(from, setting("ERASURE_LEDGER")),
     archives: {
       photos: s3Bucket(from, setting("ERASURE_PHOTOS_ARCHIVE")),
-      own: s3Bucket(from, setting("ERASURE_OWN_ARCHIVE"))
+      own: s3Bucket(from, setting("ERASURE_OWN_ARCHIVE")),
+      ...claims ? { claims: s3Bucket(from, claims) } : {}
     },
     publicKey: setting("ERASURE_PUBLIC_KEY"),
     now: Date.now,
