@@ -2869,6 +2869,23 @@ hold here as well. Beside them:
 - **Tests:** `scripts/test-costume-accounts-stage.py` and `scripts/test-costume-accounts-stage-key.mjs` in `lambda-tests.yml`, and
   `costume-stage` cases in the three modules' mocked plans.
 
+### Lights' accounts on staging (lights-accounts-stage.tf, -mail.tf here, lights-accounts-stage.tf in dolphin-aws)
+
+The Worker is dolphin-labs' (`services/identity`, `env.lights`). README "Lights' accounts on staging" has the order, across three repositories. It is set up
+as Costume Party's, just above, and those rules hold here as well, but for this:
+
+- **The keys, lock tables, roles, sending domain and the secret container are dolphin-aws's.** Here are only the Worker's secrets, its address and the
+  domain's DNS. No organization policy guards them, which only this account could make: staging holds made-up people alone. Production gets them, in a
+  change of its own, before anybody real signs in.
+- **Its secrets come before its first deploy.** Loading them makes the Worker, empty, and dolphin-labs deploys nothing before both keys and the address are there.
+- **`workers-stage/lights-accounts` holds `AWS_FEDERATION_SIGNING_KEYS` and `APP_TOKEN_KEY`, may hold `CHECK_ACCOUNTS`, `REVIEW_ADDRESS` and `TEST_ADDRESSES`,
+  and nothing else.** The loader refuses any other name, and a key that wasn't made for Lights. `APPLE_SIGN_IN_KEY` comes from `lights/apple-key` in this account,
+  its one place. The three of staging's people never go to production, nor into a file, a pull request, a log or a chat.
+- **Thirteen of the app's addresses answer without the Access sign-in once `lights_accounts_stage_routes_enabled` is on,** each named by itself. The list is
+  dolphin-labs' (`services/identity/scripts/deploy-check.mjs`, `lights`, `opens`) and changes in both places in one review. What is beneath one stays behind
+  Access. What Lights' server asks (`/v1/keys`, `/v1/identity/held`) does too, and the site's token opens those two and no other.
+- **Tests:** `scripts/test-lights-accounts-stage.py` and `scripts/test-lights-accounts-stage-key.mjs` in `lambda-tests.yml`.
+
 ### The Dolphin Redis (dolphin-redis.tf here, redis.tf in dolphin-aws)
 
 dolphin-labs' Redis moved off the Vercel Marketplace (an Upstash store on the retired dolphin-labs Vercel team, which

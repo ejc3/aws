@@ -10,9 +10,9 @@
 #   workers-stage/family-identity (one to six names, made by scripts/family-identity-stage-key.mjs: family-identity-stage.tf)
 #   workers-stage/costume-accounts (two names, made by scripts/costume-accounts-stage-key.mjs, and Google's secret once stored: costume-accounts-stage.tf)
 #
-# Dolphin's sites (dolphin-labs, dolphin-films, dolphin-maps) keep theirs in the Dolphin account under the same names
+# Dolphin's sites (dolphin-labs, dolphin-films, dolphin-maps, lights-accounts) keep theirs in the Dolphin account under the same names
 # (dolphin-labs-hq/dolphin-aws, secrets.tf; the first two moved 2026-10-11, step 1 of its docs/secrets-migration.md;
-# dolphin-maps' was made there). The loader reads
+# the others' were made there; scripts/lights-accounts-stage-key.mjs makes what is in lights-accounts'). The loader reads
 # them there through OrganizationAccountAccessRole; put a value there the same way, never back in this account.
 #
 # Terraform owns only the containers and who may read them (administration only: a dev box has no reason to hold

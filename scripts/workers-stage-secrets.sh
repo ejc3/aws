@@ -4,7 +4,7 @@
 #   scripts/workers-stage-secrets.sh SITE          e.g. imagine -> reads workers-stage/imagine, loads Worker imagine-stage
 #
 # Source of truth: the Secrets Manager container workers-stage/SITE (JSON of variable name -> value; see
-# workers-stage-secrets.tf). Dolphin's sites (dolphin-labs, dolphin-films, dolphin-maps) keep theirs in the Dolphin account
+# workers-stage-secrets.tf). Dolphin's sites (dolphin-labs, dolphin-films, dolphin-maps, lights-accounts) keep theirs in the Dolphin account
 # (dolphin-labs-hq/dolphin-aws, secrets.tf), read through OrganizationAccountAccessRole from this account's
 # administration; every other site's container is in this account. A site whose Worker also gets values Terraform makes
 # (dolphin-maps: the moderation key, dolphin-maps-moderation.tf; dolphin-labs: FANTASY_ACCESS_AUD, the Access audience of
@@ -30,6 +30,9 @@
 # scripts/family-visitor-key.sh makes is loaded only when that script calls this (FAMILY_VISITOR_KEY_TOO), since the API has to know it first.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
+# lights-accounts (Worker lights-accounts-stage, lights-accounts-stage.tf) holds two: its own federation signing key and its own app-token key. It
+# may hold the checks' two people, two shown addresses and its test people's, all of staging alone, and also gets the private key of
+# lights/apple-key as APPLE_SIGN_IN_KEY, read as above. It is the one site to load BEFORE its first deploy, which makes the Worker, empty.
 set -euo pipefail
 { set +x; } 2>/dev/null
 
@@ -41,7 +44,7 @@ ACCOUNT_ID=12ea67fb7ced068de03f35c22688e436
 DOLPHIN_ACCOUNT_ID=484888470752
 MANAGED_CONTAINER="" # set: workers-stage/SITE/terraform exists too (Terraform writes it)
 case "$SITE" in
-  dolphin-films) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID ;;
+  dolphin-films | lights-accounts) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID ;;
   dolphin-labs | dolphin-maps) SOURCE_ACCOUNT=$DOLPHIN_ACCOUNT_ID MANAGED_CONTAINER=1 ;;
   family | lights) SOURCE_ACCOUNT="" MANAGED_CONTAINER=1 ;;
   *) SOURCE_ACCOUNT="" ;;
@@ -157,16 +160,19 @@ fi
 
 # Lights' and dolphin-maps' Apple keys (lights-apple-key.tf, dolphin-maps-apple-key.tf): in THIS account, read with the
 # caller's own credentials, and made into the Worker's four APNS_ names by scripts/lights-apple-key.py. With no value yet the
-# site is loaded without it (messages stay off); any other failure refuses the whole load.
+# site is loaded without it (messages stay off); any other failure refuses the whole load. lights-accounts gets Lights' too, as the one name
+# APPLE_SIGN_IN_KEY: it revokes Sign in with Apple when an account is deleted, once dolphin-labs' settings name the key's id and the team's.
 APPLE_KEY=""
-if [[ "$SITE" == lights || "$SITE" == dolphin-maps ]]; then
+APPLE_KEY_OF=$SITE WITHOUT_APPLE="messages to phones stay off"
+[[ "$SITE" != lights-accounts ]] || APPLE_KEY_OF=lights WITHOUT_APPLE="Sign in with Apple is not revoked when an account is deleted"
+if [[ "$SITE" == lights || "$SITE" == lights-accounts || "$SITE" == dolphin-maps ]]; then
   AKERR=$(mktemp)
-  if ! APPLE_KEY=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id "$SITE/apple-key" --query SecretString --output text 2>"$AKERR"); then
+  if ! APPLE_KEY=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id "$APPLE_KEY_OF/apple-key" --query SecretString --output text 2>"$AKERR"); then
     APPLE_KEY=""
     if grep -q ResourceNotFoundException "$AKERR"; then
-      echo "$SITE/apple-key has no value yet: loading without Apple's key (messages to phones stay off)" >&2
+      echo "$APPLE_KEY_OF/apple-key has no value yet: loading without Apple's key ($WITHOUT_APPLE)" >&2
     else
-      echo "could not read $SITE/apple-key in this account:" >&2
+      echo "could not read $APPLE_KEY_OF/apple-key in this account:" >&2
       sed 's/^/  /' "$AKERR" >&2
       rm -f "$AKERR"
       exit 1
@@ -263,6 +269,33 @@ if sys.argv[1] == "lights-mcp":
     # Only for tests of the Worker: it stands somebody else in for Apple.
     if "APPLE_TEST_ISSUER" in merged:
         sys.exit("workers-stage/lights-mcp must not hold APPLE_TEST_ISSUER")
+if sys.argv[1] == "lights-accounts":
+    # Its two keys, what else staging may hold if it is there, and nothing else (lights-accounts-stage.tf): the deploy of the service refuses any
+    # other name. One made for the accounts of Family or Costume Party is refused: its name says whose it is. The key of Apple comes from
+    # lights/apple-key, below, and has no place in the container.
+    ours = r"lights-stage-[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    check = r"lights-stage-%s-[a-z0-9]{32}@family-smoke\.invalid [2-9A-HJKMNP-TV-Z]{16}"
+    # its code is shown to whoever asks: only a made-up mailbox of the simulator of Amazon
+    shown = r"success\+[a-z0-9]{32}@simulator\.amazonses\.com"
+    # what Apple gives an app in place of the address of a person who hides it
+    relay = r"[a-z0-9._-]{1,64}@privaterelay\.appleid\.com"
+    may = {
+        "CHECK_ACCOUNTS": (check % "one" + "\n" + check % "other", "the two people that scripts/lights-accounts-stage-key.mjs makes"),
+        "REVIEW_ADDRESS": (shown + "( " + shown + ")?", "one or two made-up addresses at the mailbox simulator of Amazon"),
+        "TEST_ADDRESSES": (relay + "( " + relay + "){0,11}", "one to twelve relay addresses of Apple (scripts/lights-accounts-stage-key.mjs testers stores them)"),
+    }
+    if set(merged) - set(may) != {"AWS_FEDERATION_SIGNING_KEYS", "APP_TOKEN_KEY"}:
+        sys.exit("workers-stage/lights-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold %s, and nothing else" % ", ".join(may))
+    for name, (form, what) in may.items():
+        if name in merged and not re.fullmatch(form, merged[name]):
+            sys.exit("%s is not %s" % (name, what))
+    try:
+        keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
+        whole = bool(keys) and all(re.fullmatch(ours, k["kid"]) and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
+    except (ValueError, TypeError, KeyError):
+        whole = False
+    if not whole or not re.fullmatch(ours + ":[0-9a-f]{64}", merged["APP_TOKEN_KEY"]):
+        sys.exit("workers-stage/lights-accounts does not hold the two keys of Lights (scripts/lights-accounts-stage-key.mjs makes them)")
 if sys.argv[1] == "family":
     token = {"FAMILY_DIRECTORY_ACCESS_ID", "FAMILY_DIRECTORY_ACCESS_SECRET"}
     if set(json.loads(os.environ["MANAGED"] or "{}")) != token:
@@ -274,8 +307,8 @@ if sys.argv[1] == "family":
 if sys.argv[1] == "family-identity":
     # The federation signing key, the others if they are there, and nothing else (family-identity-stage.tf). The deploy
     # of the service refuses any other name, and one here could open the service (SERVICE) or give it a wrapping key outside
-    # KMS (KEY_WRAP_KEY). A key made for Costume Party is refused too.
-    seed = (r"(?!(?i:costume-))[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", "a name and an Ed25519 seed")
+    # KMS (KEY_WRAP_KEY). A key made for Costume Party or Lights is refused too.
+    seed = (r"(?!(?i:costume-|lights-))[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}", "a name and an Ed25519 seed")
     check = r"[a-z]+-[a-z0-9]{32}@family-smoke\.invalid [2-9A-HJKMNP-TV-Z]{16}"
     # drawn, never typed or picked: the code of either is shown to whoever asks
     review = r"(?P<box>check\+[a-z0-9]{32})@family-test\.dolphin-labs\.dev (?P=box)-second@family-test\.dolphin-labs\.dev"
@@ -294,7 +327,7 @@ if sys.argv[1] == "family-identity":
     try:
         keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
         whole = bool(keys) and all(
-            isinstance(k["kid"], str) and k["kid"] and not k["kid"].lower().startswith("costume-")
+            isinstance(k["kid"], str) and k["kid"] and not k["kid"].lower().startswith(("costume-", "lights-"))
             and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"]
             for k in keys
         )

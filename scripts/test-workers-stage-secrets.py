@@ -129,7 +129,7 @@ elif "--secret-id browserbase/credentials " in a:
     if p is None:
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
     print(p)
-elif "dolphin-maps/musickit" in a or "dolphin-maps/apple-key" in a:
+elif "dolphin-maps/musickit" in a or "dolphin-maps/apple-key" in a or "lights/apple-key" in a:
     p = os.environ.get("FAKE_MUSICKIT" if "musickit" in a else "FAKE_APPLE")
     if p is None:
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
@@ -195,7 +195,7 @@ class LoaderTests(unittest.TestCase):
             flags_stop_json = json.dumps(self.FLAGS_STOP) if args[:1] == ("dolphin-labs",) else None
         env = dict(os.environ, PATH="%s:%s" % (self.tmp, os.environ["PATH"]), NPX_LOG=str(self.log),
                    NPX_STDIN=str(self.stdin), NPX_ENV=str(self.env), AWS_LOG=str(self.aws_log), AWS_PROFILE="example-profile")
-        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "FAKE_ASSUME_FAILS", "FAKE_ASSUME_MALFORMED", "AWS_DEFAULT_PROFILE", "FAKE_BROWSERBASE", "FAKE_TRACKING", "FAKE_FLAGS_STOP"):
+        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "FAKE_ASSUME_FAILS", "FAKE_ASSUME_MALFORMED", "AWS_DEFAULT_PROFILE", "FAKE_BROWSERBASE", "FAKE_TRACKING", "FAKE_FLAGS_STOP", "FAKE_APPLE"):
             env.pop(k, None)
         env.update(extra_env)
         for name, value in (("FAKE_STAGE_JSON", stage_json), ("FAKE_MANAGED_JSON", managed_json), ("FAKE_FLAGS_STOP", flags_stop_json)):
@@ -281,6 +281,8 @@ class LoaderTests(unittest.TestCase):
             ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{**key, "kid": "costume-stage-2026-01-02"}])}, "not a list of P-256"),
             ({**whole, "APP_TOKEN_KEY": "costume-stage-2026-01-02:" + "0" * 64}, "not a name and an Ed25519 seed"),
             ({**whole, "COPIES_SIGNING_KEY": "costume-stage-2026-01-02:" + "0" * 64}, "not a name and an Ed25519 seed"),
+            ({"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{**key, "kid": "lights-stage-2026-01-02"}])}, "not a list of P-256"),
+            ({**whole, "APP_TOKEN_KEY": "lights-stage-2026-01-02:" + "0" * 64}, "not a name and an Ed25519 seed"),
         ):
             r, out = self.run_loader("family-identity", stage_json=json.dumps(bad))
             self.assertNotEqual(r.returncode, 0, out)
@@ -572,6 +574,62 @@ class LoaderTests(unittest.TestCase):
         r, out = self.run_loader("lights-mcp", stage_json=json.dumps({**self.LIGHTS_MCP, "APPLE_TEST_ISSUER": "http://127.0.0.1:1"}), managed_json=None)
         self.assertNotEqual(r.returncode, 0, out)
         self.assertIn("must not hold APPLE_TEST_ISSUER", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_lights_accounts_takes_its_own_two_keys_from_the_dolphin_account_and_only_what_staging_may_hold(self):
+        def signing(kid):
+            return json.dumps([{"kid": kid, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-0123456789"}}])
+        ours, seed = "lights-stage-2026-01-02", ":" + "ab" * 32
+        whole = {"AWS_FEDERATION_SIGNING_KEYS": signing(ours), "APP_TOKEN_KEY": ours + seed}
+        one = "lights-stage-one-" + "a1" * 16 + "@family-smoke.invalid SAMPTE23SAMPTE23"
+        people = one + "\n" + one.replace("one", "other").replace("a1", "b2")
+        shown = "success+" + "a1" * 16 + "@" + "simulator.amazonses.com"
+        relay = "a1a1a1" + "@" + "privaterelay.appleid.com"
+        for bad, why in (
+            ({**whole, "SERVICE": "on"}, "nothing else"),
+            ({**whole, "GOOGLE_CLIENT_SECRET": "GOCSPX-" + "ab" * 14}, "nothing else"),
+            # lights/apple-key is where it is kept, and each name has one owner
+            ({**whole, "APPLE_SIGN_IN_KEY": self.APPLE["APPLE_PRIVATE_KEY"]}, "nothing else"),
+            ({"AWS_FEDERATION_SIGNING_KEYS": signing(ours)}, "nothing else"),
+            ({"APP_TOKEN_KEY": ours + seed, "CHECK_ACCOUNTS": people}, "nothing else"),
+            *(({**whole, "AWS_FEDERATION_SIGNING_KEYS": keys}, "does not hold the two keys of Lights")
+              for keys in (signing("family-stage-2026-01-02"), signing("costume-stage-2026-01-02"), "[]", "not json")),
+            *(({**whole, "APP_TOKEN_KEY": key}, "does not hold the two keys of Lights")
+              for key in ("family-stage-2026-01-02" + seed, "costume-stage-2026-01-02" + seed, ours + seed[:-1])),
+            *(({**whole, "CHECK_ACCOUNTS": accounts}, "CHECK_ACCOUNTS is not the two people")
+              for accounts in (one, people.replace("lights-stage-one", "parent"), people.replace("family-smoke.invalid", "example.com"))),
+            *(({**whole, "REVIEW_ADDRESS": review}, "REVIEW_ADDRESS is not one or two made-up addresses")
+              for review in (relay, "a1a1@example.com", f"{shown} {shown} {shown}", shown.replace("a1" * 16, "a1a1"))),
+            *(({**whole, "TEST_ADDRESSES": tests}, "TEST_ADDRESSES is not one to twelve relay addresses")
+              for tests in ("a1a1@example.com", f"{relay},{relay}", " ".join([relay] * 13))),
+        ):
+            r, out = self.run_loader("lights-accounts", stage_json=json.dumps(bad), FAKE_APPLE=json.dumps(self.APPLE))
+            self.assertNotEqual(r.returncode, 0, out)
+            self.assertIn(why, out)
+            for value in ("abab", "a1a1", "private-part", "SAMPTE23", "ZmFrZS1hcHBsZS1rZXk"):
+                self.assertNotIn(value, out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+        for more in ({}, {"CHECK_ACCOUNTS": people}, {"CHECK_ACCOUNTS": people, "REVIEW_ADDRESS": shown, "TEST_ADDRESSES": f"{relay} b{relay}"}):
+            self.aws_log.unlink(missing_ok=True)
+            r, out = self.run_loader("lights-accounts", stage_json=json.dumps({**whole, **more}), FAKE_APPLE=json.dumps(self.APPLE))
+            self.assertEqual(r.returncode, 0, out)
+            self.assertEqual(json.loads(self.stdin.read_text()), {**whole, **more, "APPLE_SIGN_IN_KEY": self.APPLE["APPLE_PRIVATE_KEY"]})
+            self.assertIn("secret bulk --name lights-accounts-stage", self.log.read_text())
+            for value in ("abab", "a1a1", "private-part", "SAMPTE23", "ZmFrZS1hcHBsZS1rZXk"):
+                self.assertNotIn(value, out + self.log.read_text())
+            calls = self.aws_calls()
+            self.assertIn("KEY=ASIAFAKEDOLPHIN PROFILE=- DEFAULT=-", [c for c in calls if "--secret-id workers-stage/lights-accounts " in c][0])
+            self.assertIn("KEY=- PROFILE=example-profile", [c for c in calls if "--secret-id lights/apple-key " in c][0])
+            self.assertFalse([c for c in calls if "/terraform" in c or "browserbase" in c or "tracking" in c])
+        # Apple's key may come later, but one that can't be read is no such answer
+        r, out = self.run_loader("lights-accounts", stage_json=json.dumps(whole))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), whole)
+        self.assertIn("lights/apple-key has no value yet", out)
+        self.log.unlink()
+        for env in ({"FAKE_APPLE": "DENIED"}, {"FAKE_ASSUME_FAILS": "1"}):
+            r, out = self.run_loader("lights-accounts", stage_json=json.dumps(whole), **env)
+            self.assertNotEqual(r.returncode, 0, out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
 
     def test_other_sites_never_assume_a_role(self):

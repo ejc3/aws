@@ -167,6 +167,10 @@ jobs:
         run: |
           python3 -S -B scripts/test-costume-accounts-stage.py
           node --test scripts/test-costume-accounts-stage-key.mjs
+      - name: "Lights' accounts on staging: off by default, the hostname behind Access but the two federation documents and later the app's own addresses, and keys made once and never shown (lights-accounts-stage.tf)"
+        run: |
+          python3 -S -B scripts/test-lights-accounts-stage.py
+          node --test scripts/test-lights-accounts-stage-key.mjs
       - name: "Family staging MCP: both switches off by default, the family allowlist only, an administration-only container, no address or value in a file (family-mcp-stage.tf)"
         run: python3 -S -B scripts/test-family-mcp-stage.py
       - name: "Lights staging MCP: nothing routed yet, the family allowlist only, an administration-only container, no address or value in a file (lights-mcp-stage.tf)"

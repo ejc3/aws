@@ -14,6 +14,7 @@
 # scripts/workers-stage-secrets.sh and scripts/workers-prod-secrets.sh, run with `lights`, turn it into the Worker's
 # APNS_KEY, APNS_KEY_ID, APNS_TEAM_ID and APNS_TOPIC (scripts/lights-apple-key.py; the topic is the app's bundle id,
 # APPLE_BUNDLE_ID in Terraform's container). While it has no value they load without it, and the site keeps messages off.
+# Lights' accounts on staging get the private key too, as APPLE_SIGN_IN_KEY (workers-stage-secrets.sh lights-accounts), to revoke with.
 #
 # One key for both Workers: TestFlight and App Store builds use the same Apple service, and staging has the same app.
 #
@@ -27,7 +28,7 @@
 # scripts/workers-prod-secrets.sh lights. The proof: showHealthMessages is "on" in each site's /api/health.
 #
 # Taking it out: revoke the key in the developer portal, which stops both sites. `wrangler secret bulk` never deletes, so
-# also delete the four APNS_ names from both Workers, or /api/health goes on saying "on".
+# also delete the four APNS_ names from both Workers, or /api/health goes on saying "on", and APPLE_SIGN_IN_KEY from lights-accounts-stage.
 
 resource "aws_secretsmanager_secret" "lights_apple_key" {
   name                    = "lights/apple-key"

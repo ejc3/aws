@@ -893,6 +893,83 @@ To withdraw it, set `family_mcp_stage_routed = false` and apply. The bypass goes
 switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`). To rotate the service secret, run
 `terraform apply -replace='random_password.family_mcp_stage_service[0]'`, then repeat steps 2 and 3.
 
+### Lights' accounts on staging
+
+`lights-accounts-stage.tf` gives Lights' own accounts (dolphin-labs `services/identity`, `env.lights`; the plan is its
+`docs/lights/LIGHTS-ACCOUNTS.md`, step 4) the address `https://lights-accounts-stage.dolphin-labs.dev`, behind Access, and
+`lights-accounts-stage-mail.tf` the DNS of their sending domain. They are for made-up test people alone. The KMS keys, lock tables, roles, sending
+domain and the secret container `workers-stage/lights-accounts` are in the Dolphin account, and dolphin-aws makes them (its
+`lights-accounts-stage.tf`). Here everything waits for three switches. Each is a change of its default in `lights-accounts-stage.tf`, in a pull
+request of its own. In order, with what the other two repositories do between; what is here runs on the primary jumpbox:
+
+1. dolphin-aws' apply has made the container, empty (dolphin-aws#363). Make the two signing keys and two made-up people into it, and load them. None
+   of it is ever shown. The load comes **before** dolphin-labs' first deploy: it makes the Worker `lights-accounts-stage`, with nothing in it but its
+   secrets.
+
+   ```bash
+   node scripts/lights-accounts-stage-key.mjs &&
+     scripts/workers-stage-secrets.sh lights-accounts
+   ```
+
+   The load also gives the Worker the private key of `lights/apple-key`, if that has a value. It does nothing there before step 8.
+2. Turn on `lights_accounts_stage_address_enabled` and apply. The plan imports the Worker's URL switches (off), and fails if step 1 hasn't made the
+   Worker. It adds the hostname, two Access applications, two policies, a service token, and two secrets and a variable in dolphin-labs'
+   `cloudflare-deploy` environment. Check it from outside, with no credential. The two documents don't go to the sign-in, but answer with an error
+   (500) until step 3; everything else goes to the sign-in (302):
+
+   ```bash
+   H=https://lights-accounts-stage.dolphin-labs.dev
+   for p in /aws-federation/.well-known/openid-configuration /aws-federation/.well-known/jwks.json / /health /v1/keys /v1/app/me; do
+     curl -sS -o /dev/null -w "%{http_code} $p\n" "$H$p"
+   done
+   ```
+
+3. dolphin-labs deploys the service for the first time, with every route shut (`gh workflow run deploy-lights-accounts.yml --ref main`). Before step 2
+   that workflow says what is missing and deploys nothing. The two documents then answer 200.
+4. dolphin-aws turns on its keys, when IAM reads the two documents, and then its mail.
+5. Turn on `lights_accounts_stage_mail_dns_enabled` and apply: five records for `lights-mail.dolphin-labs.dev`. The plan reads the three DKIM tokens
+   from the domain at Amazon, and fails if dolphin-aws hasn't made it. Nobody can be mailed: the role may mail Amazon's mailbox simulator alone, and
+   sending is made off.
+6. dolphin-labs names the keys and the mail in `env.lights`, opens the routes and deploys again. The check after that deploy passes with the routes still
+   behind Access.
+7. Turn on `lights_accounts_stage_routes_enabled` and apply. The app's thirteen addresses then answer without the Access sign-in, each by itself, and
+   what is beneath one stays behind it. Lights' staging site gets a token for `GET /v1/keys` and `POST /v1/identity/held`, which stay behind Access. After
+   a deploy of the site has finished, give it the token:
+
+   ```bash
+   scripts/workers-stage-secrets.sh lights
+   ```
+
+   Check from outside. The first two may not be 302, and the rest must be:
+
+   ```bash
+   H=https://lights-accounts-stage.dolphin-labs.dev
+   for p in /v1/app/me /v1/app/signin-nonce /v1/app/me/x /v1/app/mail-stop /v1/identity/held /v1/keys/request; do
+     curl -sS -o /dev/null -w "%{http_code} $p\n" -X POST -H 'content-type: application/json' -d '{}' "$H$p"
+   done
+   ```
+
+8. For Sign in with Apple. **The key** that revokes it when somebody deletes their account: if step 1's load said that `lights/apple-key` has no value,
+   load again once it has one, while no deploy of the service runs. Then give dolphin-labs its two ids, for the settings `APPLE_KEY_ID` and
+   `APPLE_TEAM_ID`. They are no secrets, and this shows them alone. A deploy that names them before the key is loaded is refused:
+
+   ```bash
+   aws secretsmanager get-secret-value --region us-west-1 --secret-id lights/apple-key --query SecretString --output text |
+     jq '{APPLE_KEY_ID, APPLE_TEAM_ID}'
+   ```
+
+   **A real sign-in:** of Apple's addresses the service trusts only the relay ones (Hide My Email), and lets in only those on its list. The tester's is
+   under Sign in with Apple in their iPhone's settings once they have tried to sign in. It is private: in no file, issue or chat. The list is always given
+   whole, up to twelve with a space between:
+
+   ```bash
+   read -rs A && printf %s "$A" | node scripts/lights-accounts-stage-key.mjs testers; unset A
+   scripts/workers-stage-secrets.sh lights-accounts
+   ```
+
+The first switch stays on (`prevent_destroy`). To shut the app's addresses again, set `lights_accounts_stage_routes_enabled = false` and apply. The site keeps
+the two names of its token, which then opens nothing, until `wrangler secret delete` takes them from `lights-stage`.
+
 ### Lights staging MCP
 
 `lights-mcp-stage.tf` prepares Lights' remote MCP Worker, `lights-mcp-stage` (dolphin-labs `apps/lights/mcp`), so that AI
