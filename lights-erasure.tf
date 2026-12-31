@@ -25,8 +25,16 @@
 # Production's half is also guarded from the constellation account's own administrator (lights-prod-guard.tf). Staging's is not.
 #
 # The code is lights-erasure/index.mjs, built in dolphin-labs (apps/lights/erasure, `pnpm --filter @lights/erasure bundle`)
-# at commit 100b03f5e8, and changes only by a pull request here: no CI role may update it, since whoever can change it can
-# empty the archives. scripts/test-lights-erasure.py holds the file to its sha256.
+# at commit c666041ea4aa, and changes only by a pull request here: no CI role may update it, since whoever can change it can
+# empty the archives. scripts/test-lights-erasure.py holds the file to its sha256. To check it against the source, build that
+# commit and take the sha256 of apps/lights/erasure/dist/index.mjs (the script prints the zip's, which isn't this one).
+#
+# That build also removes the records of whose a deleted sign-in was, once ERASURE_CLAIMS_BUCKET names their bucket. A site gets
+# both when lights-owners.tf turns it on. Until then it keeps the build before (lights-erasure/before-claims/index.mjs, commit
+# 100b03f5e8), which refuses a record that names claims. Take that one out with production's switch.
+#
+# With accounts on, a deletion is two records, so the stop at 25 comes at about 12 deletions in one run. It stays at 25: nobody
+# has accounts yet, and a stop removes nothing and alarms. Look at it again before production's accounts are turned on.
 #
 # To stop it at once: aws_scheduler_schedule.lights_erasure state = "DISABLED". To look and remove nothing: dry_run = true.
 #
@@ -68,8 +76,14 @@ locals {
       dry_run = false
     }
   }
-  lights_erasure_name   = { for k, s in local.lights_erasure_sites : k => "lights-erasure-${k}" }
-  lights_erasure_sha256 = "b31e14c0253a12ff3e4a5e2e4af699198660a8dfc70f81595dd2101de139c90c"
+  lights_erasure_name = { for k, s in local.lights_erasure_sites : k => "lights-erasure-${k}" }
+
+  # The reviewed builds, and which one each site runs.
+  lights_erasure_builds = {
+    claims = { file = "lights-erasure/index.mjs", sha256 = "c191f01121aaef2810279d74580215d2b82cbd0fd97d75cbc8141ffca1b86726" }
+    before = { file = "lights-erasure/before-claims/index.mjs", sha256 = "b31e14c0253a12ff3e4a5e2e4af699198660a8dfc70f81595dd2101de139c90c" }
+  }
+  lights_erasure_build = { for k, s in local.lights_erasure_sites : k => contains(keys(local.lights_owners_sites), k) ? "claims" : "before" }
 
   # What each site's own container gets: the ledger's name, and the key its records are signed with (PKCS#8 in base64: the
   # PEM's own body). lights-vision.tf merges staging's, lights-prod.tf production's.
@@ -367,10 +381,11 @@ resource "aws_cloudwatch_log_group" "lights_erasure" {
 }
 
 data "archive_file" "lights_erasure" {
+  for_each         = local.lights_erasure_builds
   type             = "zip"
   output_file_mode = "0664"
-  source_file      = "${path.module}/lights-erasure/index.mjs"
-  output_path      = "${path.module}/.terraform/lights-erasure.zip"
+  source_file      = "${path.module}/${each.value.file}"
+  output_path      = "${path.module}/.terraform/lights-erasure-${each.key}.zip"
 }
 
 resource "aws_lambda_function" "lights_erasure" {
@@ -384,8 +399,8 @@ resource "aws_lambda_function" "lights_erasure" {
   architectures    = ["arm64"]
   memory_size      = 256
   timeout          = 900
-  filename         = data.archive_file.lights_erasure.output_path
-  source_code_hash = data.archive_file.lights_erasure.output_base64sha256
+  filename         = data.archive_file.lights_erasure[local.lights_erasure_build[each.key]].output_path
+  source_code_hash = data.archive_file.lights_erasure[local.lights_erasure_build[each.key]].output_base64sha256
 
   logging_config {
     log_format = "Text"
@@ -393,7 +408,7 @@ resource "aws_lambda_function" "lights_erasure" {
   }
 
   environment {
-    variables = {
+    variables = merge({
       ERASURE_SITE             = each.value.site
       ERASURE_REGION           = local.lights_gear_photos_region
       ERASURE_LEDGER           = aws_s3_bucket.lights_erasure[each.key].bucket
@@ -404,15 +419,18 @@ resource "aws_lambda_function" "lights_erasure" {
       ERASURE_ACCESS_SECRET_ID = aws_secretsmanager_secret.lights_erasure_access[each.key].arn
       # Said outright: without a 1 or a 0 the job refuses to run.
       ERASURE_DRY_RUN = each.value.dry_run ? "1" : "0"
-    }
+      }, {
+      # The records of whose a deleted sign-in was (lights-owners.tf).
+      for k, bucket in local.lights_owners_sites : "ERASURE_CLAIMS_BUCKET" => bucket if k == each.key
+    })
   }
 
   tags = { Name = local.lights_erasure_name[each.key], Project = "dolphin-labs-lights", Managed = "ejc3/aws" }
 
   lifecycle {
     precondition {
-      condition     = filesha256("${path.module}/lights-erasure/index.mjs") == local.lights_erasure_sha256
-      error_message = "lights-erasure/index.mjs is not the reviewed build: change its sha256 with it (lights-erasure.tf)."
+      condition     = alltrue([for b in local.lights_erasure_builds : filesha256("${path.module}/${b.file}") == b.sha256])
+      error_message = "A build of the erasure job is not the reviewed one: change its sha256 with it (lights-erasure.tf)."
     }
     precondition {
       condition     = can(regex("^[A-Za-z0-9+/]{43}=$", local.lights_erasure_public_key[each.key]))
@@ -420,7 +438,7 @@ resource "aws_lambda_function" "lights_erasure" {
     }
   }
 
-  depends_on = [aws_iam_role_policy.lights_erasure]
+  depends_on = [aws_iam_role_policy.lights_erasure, aws_iam_role_policy.lights_owners_job]
 }
 
 # The next run, six hours on, is the retry.

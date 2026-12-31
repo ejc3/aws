@@ -224,6 +224,11 @@ if [[ "$SITE" == lights || "$SITE" == dolphin-maps ]]; then
   fi
 fi
 
+# Whose an old sign-in is (lights-owners.tf): the key in Terraform's container must be the one in the second copy, lights/prod/owners.
+if [[ "$SITE" == lights ]]; then
+  MANAGED="$MANAGED" python3 "$(dirname "${BASH_SOURCE[0]}")/lights-owners.py" loaded prod || exit 1
+fi
+
 # Merge and check in one place; the merged object goes to stdout, names and refusals to stderr.
 JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" APPLE_KEY="$APPLE_KEY" MANAGED_CONTAINER="$MANAGED_CONTAINER" OUT_OF_BAND_NAMES="$OUT_OF_BAND_NAMES" python3 -c '
 import json, os, re, sys

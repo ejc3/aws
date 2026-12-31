@@ -209,7 +209,7 @@ class LoaderTests(unittest.TestCase):
         # The loader reads the site file beside itself: run a copy, so these tests say which site holds tracking.
         scripts = self.tmp / "scripts"
         scripts.mkdir()
-        for name in (SCRIPT.name, "lights-apple-key.py"):
+        for name in (SCRIPT.name, "lights-apple-key.py", "lights-owners.py"):
             shutil.copy(SCRIPT.parent / name, scripts / name)
         self.script, self.site_file = scripts / SCRIPT.name, scripts / "lights-tracking-site.txt"
         self.site_file.write_text("staging\n")

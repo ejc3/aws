@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TF = "\n".join(l for l in (ROOT / "lights-apple-key.tf").read_text().splitlines() if not l.lstrip().startswith("#"))
 
 FAKE_AWS = r'''#!/usr/bin/env python3
-import os, sys
+import json, os, sys
 a = " ".join(sys.argv[1:]) + " "
 def give(name):
     p = os.environ.get(name)
@@ -25,6 +25,7 @@ open(os.environ["AWS_LOG"], "a").write(a + "\n")
 if "--secret-id lights/apple-key " in a: give("FAKE_APPLE")
 elif "/lights/terraform " in a: give("FAKE_MANAGED")
 elif "--secret-id browserbase/credentials " in a: give("FAKE_BROWSERBASE")
+elif "/owners " in a: print(json.dumps(json.dumps({"LIGHTS_OWNERS_KEY": "cd" * 32})))
 elif "cloudflare-workers-deploy-token" in a: print("fake-deploy-token")
 else: sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
 '''
@@ -69,7 +70,13 @@ class PolicyTests(unittest.TestCase):
 class LoaderTests(unittest.TestCase):
     SITES = (("workers-stage-secrets.sh", "lights-stage"), ("workers-prod-secrets.sh", "lights-prod"))
 
-    def load(self, script, apple=None, managed=MANAGED):
+    def managed(self, script, **more):
+        """Each site's container, with its own bucket of records (lights-owners.tf)."""
+        site = "stage" if "stage" in script else "prod"
+        return {**MANAGED, "LIGHTS_CLAIMS_BUCKET": "dolphin-lights-claims-%s-111122223333" % site, "LIGHTS_OWNERS_KEY": "cd" * 32, **more}
+
+    def load(self, script, apple=None, managed=None):
+        managed = managed or self.managed(script)
         tmp = Path(tempfile.mkdtemp())
         for name, body in (("aws", FAKE_AWS), ("npx", FAKE_NPX)):
             (tmp / name).write_text(body)
@@ -87,9 +94,10 @@ class LoaderTests(unittest.TestCase):
     def test_both_sites_get_the_four_names_and_no_other_from_it(self):
         for script, worker in self.SITES:
             with self.subTest(worker):
+                managed = self.managed(script)
                 rc, out, sent, calls = self.load(script, json.dumps(KEY))
                 self.assertEqual(rc, 0, out)
-                self.assertEqual(sent, {**MANAGED, **BROWSERBASE, **APNS})
+                self.assertEqual(sent, {**managed, **BROWSERBASE, **APNS})
                 self.assertIn("--name " + worker, calls)
                 self.assertNotIn("ZmFrZS1hcHBsZS1rZXk", out + calls)
 
@@ -98,7 +106,7 @@ class LoaderTests(unittest.TestCase):
             with self.subTest(script):
                 rc, out, sent, _ = self.load(script)
                 self.assertEqual(rc, 0, out)
-                self.assertEqual(sent, {**MANAGED, **BROWSERBASE})
+                self.assertEqual(sent, {**self.managed(script), **BROWSERBASE})
                 self.assertIn("lights/apple-key has no value yet", out)
 
     def test_anything_else_refuses_the_whole_load(self):
@@ -112,7 +120,7 @@ class LoaderTests(unittest.TestCase):
                     self.assertNotEqual(rc, 0)
                     self.assertIsNone(sent)
                     self.assertNotIn("secretish", out)
-            rc, out, sent, _ = self.load(script, json.dumps(KEY), {**MANAGED, "APNS_KEY_ID": "ABCDE12345"})
+            rc, out, sent, _ = self.load(script, json.dumps(KEY), self.managed(script, APNS_KEY_ID="ABCDE12345"))
             self.assertNotEqual(rc, 0)
             self.assertIsNone(sent)
             self.assertIn("APNS_KEY_ID is in two containers", out)

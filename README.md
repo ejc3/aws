@@ -987,6 +987,65 @@ Move tracking to production at the public launch, not before, in this order:
 5. Check `/api/health` on both sites: tracking is on in production and off in staging.
 6. Send one test update from the dashboard and see that production receives it.
 
+### Lights: whose an old sign-in is
+
+Lights is moving to Dolphin Accounts. A table on its site says which account has which old sign-in, and writes each change to a bucket in the
+Dolphin account first (dolphin-aws `lights-claims.tf`). `lights-owners.tf` is what this repository adds, for each site by itself: the site's and
+its erasure job's rights on that bucket, the job's build that knows of it, and the table's key with its second copy. **Nothing uses any of
+it while dolphin-labs keeps `DOLPHIN_ACCOUNTS` off.** Staging is on. Production waits for `lights_owners_prod`.
+
+**`LIGHTS_OWNERS_KEY` is made once and never replaced:** with another one the site answers nobody, and without this one the records can't be read.
+Never revert the change that made it, and never take its blocks out of `lights-owners.tf`: a plan would then destroy it, for `prevent_destroy`
+goes with its block.
+
+For staging, in this order. What is here runs on the primary jumpbox:
+
+1. dolphin-aws names the site's user and the job's role for staging in `lights_claims_writers` and `lights_claims_erasers`, and is applied from
+   nextjs-dev. It may also come after step 2: until both are applied, the bucket lets nobody in.
+2. Merge and apply. Expect 7 to add, 1 to change, 1 to destroy. Six are new, in `lights-owners.tf`. The site's container
+   (`aws_secretsmanager_secret_version.lights_vision_worker`) is replaced, as at every change of it, and the function `lights-erasure-stage` changes.
+   **Nothing of production's may be in the plan.**
+3. After a deploy of the site has finished, load the Worker. The load refuses a key that isn't the one in the second copy:
+
+   ```bash
+   scripts/workers-stage-secrets.sh lights
+   ```
+
+4. Check the key and the site's rights. It compares the key in the container, in `lights/stage/owners` and in the replica in us-east-1, which is also the
+   try of a restore. Then, with the site's own user, it adds a record under `owners/check/`, reads and lists it, and is refused when it writes it again,
+   writes over it or deletes it. Administration removes it at the end. It shows no value. Every line must say `ok`:
+
+   ```bash
+   python3 scripts/lights-owners.py check stage
+   ```
+
+   If the only `NO` is "a record that isn't there is NoSuchKey", nothing is wrong here: tell dolphin-labs, which has to mend its `owner-rebuild`
+   before accounts are turned on.
+5. Run the job once, with its new build. It must answer `{"refused":0,"late":0,"siteUnread":false,"braked":false,"owedLate":false}`:
+
+   ```bash
+   id=$(terraform output -json constellation_terraform | jq -r .account_id)
+   read -r AK SK ST < <(aws sts assume-role --role-arn "arn:aws:iam::${id}:role/OrganizationAccountAccessRole" \
+     --role-session-name lights-erasure --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+   out=$(mktemp)
+   AWS_ACCESS_KEY_ID=$AK AWS_SECRET_ACCESS_KEY=$SK AWS_SESSION_TOKEN=$ST aws lambda invoke --region us-west-1 \
+     --function-name lights-erasure-stage --cli-read-timeout 900 "$out" >/dev/null
+   jq -c '{refused: (.refused | length), late: (.late | length), siteUnread, braked, owedLate}' "$out"
+   rm -f "$out"; unset AK SK ST
+   ```
+
+6. The site's `/api/health` still says `dolphinAccounts: off`. Turning it on is a later change in dolphin-labs.
+
+**Production** is the same with `prod` for `stage`, after all of that: dolphin-aws names production's two, then a pull request sets
+`lights_owners_prod = true`, takes the old build out (`lights-erasure/before-claims/` and its line in `lights-erasure.tf`), and adds the two names to what
+`scripts/workers-prod-secrets.sh` requires of `lights`. Step 5 is with `lights-erasure-prod`. Before its accounts are turned on, look at the job's stop at 25
+records again: with accounts a deletion is two.
+
+**To undo it for a site,** while accounts are off: `wrangler secret delete` the names `LIGHTS_CLAIMS_BUCKET` and `LIGHTS_OWNERS_KEY` from its Worker (no
+load deletes a name), and a pull request that takes out the two policies in `lights-owners.tf`, `ERASURE_CLAIMS_BUCKET` and the new build. The key, its
+secret and the secret's version stay. If the container is ever lost, an apply writes it again from the state. If the state is lost too, the key is in
+`lights/<site>/owners`: put that one back, and make no new one.
+
 ### Family production sign-in email
 
 A1 owns the `family-prod` account. A4 provisions its SES sending identity in
@@ -6842,6 +6901,7 @@ Remove `~/src/aws-browser-manager.before-public` once the Mac URL works.
 | Games multiplayer (ECS match engines, `play.cc-games.org`, `play.cc-games.net` and `play.cc-games.app`) | `games-multiplayer.tf`, `games-multiplayer-bringup.tf`, `games-multiplayer-deploy.tf` (automatic deploys: poller, builds, releases, migrations), `games-multiplayer-edge.tf` (WAF, access logs, router autoscaling, health alarms), `games-multiplayer/` (launch, poller, release and sweeper functions, bring-up steps, buildspecs), `docs/games-multiplayer.md` |
 | Imagine (`ejc3/imagine`: a collaborative editor's backend on ECS, zero tasks while unused, behind a host rule on the games load balancer at `imagine.play.cc-games.app`) | `imagine.tf` (bring-up order in its header), `imagine/scale.py` (the function that wakes, sleeps and rolls the service) |
 | dolphin-films (`dolphin-labs-hq/dolphin-films`: a Next.js site on Vercel with Google sign-in and a Turso store; its credentials per environment, and its CI runners) | `dolphin-films.tf` (secret containers and readers; bring-up order in its header), `runner-repos.tf` and `runner-app.tf` (served under the `dolphin` label) |
+| Whose an old Lights sign-in is: the rights on its records' bucket, and the key that is made once and never replaced ("Lights: whose an old sign-in is" above) | `lights-owners.tf`, `scripts/lights-owners.py check stage` |
 | Lights staging photo reader and scheduled inventory check. After the Lights Worker deploys or a key rotates, load its managed Bedrock settings and the API key and project ID from this account's `browserbase/credentials`. | `scripts/workers-stage-secrets.sh lights` |
 | The keys that set the switches of the Dolphin site's sync, one for production and one for staging, for its Workers and for dolphin-labs' two switch workflows. After an apply that makes or rotates one, run its environment's loader. | `dolphin-sync-config.tf`, `scripts/workers-prod-secrets.sh dolphin-labs`, `scripts/workers-stage-secrets.sh dolphin-labs` |
 | The keys that can only stop a Dolphin Sports feature flag, one for production and one for staging, for the owner's dev container; each read is told on `cost-alerts`. After an apply that makes or rotates one, run both loaders. How to revoke one is in the file's header. | `dolphin-flags-stop.tf`, `scripts/workers-prod-secrets.sh dolphin-labs`, `scripts/workers-stage-secrets.sh dolphin-labs` |
