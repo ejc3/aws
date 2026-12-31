@@ -609,15 +609,23 @@ class LoaderTests(unittest.TestCase):
             ({"AWS_FEDERATION_SIGNING_KEYS": signing(ours)}, "nothing else"),
             ({"APP_TOKEN_KEY": ours + seed, "CHECK_ACCOUNTS": people}, "nothing else"),
             *(({**whole, "AWS_FEDERATION_SIGNING_KEYS": keys}, "does not hold the two keys of Lights")
-              for keys in (signing("family-stage-2026-01-02"), signing("costume-stage-2026-01-02"), "[]", "not json")),
+              for keys in (
+                  signing("family-stage-2026-01-02"), signing("costume-stage-2026-01-02"), "[]", "not json",
+                  json.dumps([{"kid": ours, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": True}}]),
+                  json.dumps([{"kid": ours, "jwk": {"kty": "RSA", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-0123456789"}}]),
+                  json.dumps([
+                      {"kid": ours, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-1"}},
+                      {"kid": ours, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-2"}},
+                  ]),
+              )),
             *(({**whole, "APP_TOKEN_KEY": key}, "does not hold the two keys of Lights")
               for key in ("family-stage-2026-01-02" + seed, "costume-stage-2026-01-02" + seed, ours + seed[:-1])),
             *(({**whole, "CHECK_ACCOUNTS": accounts}, "CHECK_ACCOUNTS is not the two people")
               for accounts in (one, people.replace("lights-stage-one", "parent"), people.replace("family-smoke.invalid", "example.com"))),
             *(({**whole, "REVIEW_ADDRESS": review}, "REVIEW_ADDRESS is not one or two made-up addresses")
-              for review in (relay, "a1a1@example.com", f"{shown} {shown} {shown}", shown.replace("a1" * 16, "a1a1"))),
+              for review in (relay, "a1a1@example.com", f"{shown} {shown}", f"{shown} {shown} {shown}", shown.replace("a1" * 16, "a1a1"))),
             *(({**whole, "TEST_ADDRESSES": tests}, "TEST_ADDRESSES is not one to twelve relay addresses")
-              for tests in ("a1a1@example.com", f"{relay},{relay}", " ".join([relay] * 13))),
+              for tests in ("a1a1@example.com", f"{relay},{relay}", f"{relay} {relay}", " ".join([relay] * 13))),
         ):
             r, out = self.run_loader("lights-accounts", stage_json=json.dumps(bad), FAKE_APPLE=json.dumps(self.APPLE))
             self.assertNotEqual(r.returncode, 0, out)

@@ -269,6 +269,23 @@ if sys.argv[1] == "lights-mcp":
     # Only for tests of the Worker: it stands somebody else in for Apple.
     if "APPLE_TEST_ISSUER" in merged:
         sys.exit("workers-stage/lights-mcp must not hold APPLE_TEST_ISSUER")
+def _p256_keys(raw, kid_pat):
+    items = json.loads(raw)
+    if not isinstance(items, list) or not items:
+        return None
+    kids = set()
+    for k in items:
+        if not isinstance(k, dict):
+            return None
+        kid, jwk = k.get("kid"), k.get("jwk")
+        if not isinstance(kid, str) or not re.fullmatch(kid_pat, kid) or kid in kids:
+            return None
+        if not isinstance(jwk, dict) or jwk.get("kty") != "EC" or jwk.get("crv") != "P-256":
+            return None
+        if not all(isinstance(jwk.get(f), str) and jwk[f].strip() for f in ("x", "y", "d")):
+            return None
+        kids.add(kid)
+    return items
 if sys.argv[1] == "lights-accounts":
     # Its two keys, what else staging may hold if it is there, and nothing else (lights-accounts-stage.tf): the deploy of the service refuses any
     # other name. One made for the accounts of Family or Costume Party is refused: its name says whose it is. The key of Apple comes from
@@ -287,14 +304,15 @@ if sys.argv[1] == "lights-accounts":
     if set(merged) - set(may) != {"AWS_FEDERATION_SIGNING_KEYS", "APP_TOKEN_KEY"}:
         sys.exit("workers-stage/lights-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold %s, and nothing else" % ", ".join(may))
     for name, (form, what) in may.items():
-        if name in merged and not re.fullmatch(form, merged[name]):
-            sys.exit("%s is not %s" % (name, what))
+        if name in merged:
+            parts = merged[name].split(" ") if name in ("REVIEW_ADDRESS", "TEST_ADDRESSES") else None
+            if not re.fullmatch(form, merged[name]) or (parts is not None and len(set(parts)) != len(parts)):
+                sys.exit("%s is not %s" % (name, what))
     try:
-        keys = json.loads(merged["AWS_FEDERATION_SIGNING_KEYS"])
-        whole = bool(keys) and all(re.fullmatch(ours, k["kid"]) and k["jwk"]["crv"] == "P-256" and k["jwk"]["d"] for k in keys)
-    except (ValueError, TypeError, KeyError):
-        whole = False
-    if not whole or not re.fullmatch(ours + ":[0-9a-f]{64}", merged["APP_TOKEN_KEY"]):
+        keys = _p256_keys(merged["AWS_FEDERATION_SIGNING_KEYS"], ours)
+    except (ValueError, TypeError):
+        keys = None
+    if not keys or not re.fullmatch(ours + ":[0-9a-f]{64}", merged["APP_TOKEN_KEY"]):
         sys.exit("workers-stage/lights-accounts does not hold the two keys of Lights (scripts/lights-accounts-stage-key.mjs makes them)")
 if sys.argv[1] == "family":
     token = {"FAMILY_DIRECTORY_ACCESS_ID", "FAMILY_DIRECTORY_ACCESS_SECRET"}
@@ -343,23 +361,6 @@ if sys.argv[1] == "costume-accounts":
         sys.exit("workers-stage/costume-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold GOOGLE_CLIENT_SECRET, OIDC_SIGNING_KEYS and OIDC_SECRET, and nothing else")
     if not re.fullmatch(r"GOCSPX-[A-Za-z0-9_-]{20,64}", merged.get("GOOGLE_CLIENT_SECRET", "GOCSPX-" + "-" * 28)):
         sys.exit("GOOGLE_CLIENT_SECRET is not the secret of a Google web client (scripts/costume-accounts-stage-key.mjs google stores it)")
-    def _p256_keys(raw, kid_pat):
-        items = json.loads(raw)
-        if not isinstance(items, list) or not items:
-            return None
-        kids = set()
-        for k in items:
-            if not isinstance(k, dict):
-                return None
-            kid, jwk = k.get("kid"), k.get("jwk")
-            if not isinstance(kid, str) or not re.fullmatch(kid_pat, kid) or kid in kids:
-                return None
-            if not isinstance(jwk, dict) or jwk.get("kty") != "EC" or jwk.get("crv") != "P-256":
-                return None
-            if not all(isinstance(jwk.get(f), str) and jwk[f].strip() for f in ("x", "y", "d")):
-                return None
-            kids.add(kid)
-        return items
     try:
         keys = _p256_keys(merged["AWS_FEDERATION_SIGNING_KEYS"], ours)
     except (ValueError, TypeError):

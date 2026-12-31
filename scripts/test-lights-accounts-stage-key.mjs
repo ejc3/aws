@@ -89,7 +89,12 @@ test("what is no such list, or has no keys to stand beside, stores nothing; and 
   const many = Array.from({ length: 13 }, (_, i) => relay(`tester${i}`)).join(" ");
   for (const bad of ["", "tester@example.com", `${relay("a")},${relay("b")}`, `${relay("a")} ${relay("a")}`, many])
     assert.throws(() => testers(bad, () => assert.fail("nothing is asked")), /not one to twelve different relay addresses/);
-  for (const held of [failed("AccessDeniedException"), ok(JSON.stringify(["v", "{}"])), ok(JSON.stringify(["v", "private-part"]))]) {
+  for (const held of [
+    failed("AccessDeniedException"),
+    ok(JSON.stringify(["v", "{}"])),
+    ok(JSON.stringify(["", JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: "[]", APP_TOKEN_KEY: "k" })])),
+    ok(JSON.stringify(["v", "private-part"])),
+  ]) {
     const calls = [];
     assert.throws(() => testers(relay("a"), (args) => (calls.push(args[0]), held)), (e) => /could not read|make them first/.test(e.message) && !e.message.includes("private-part"));
     assert.deepEqual(calls, ["get-secret-value"]);
@@ -97,5 +102,6 @@ test("what is no such list, or has no keys to stand beside, stores nothing; and 
   const both = ok(JSON.stringify(["v", JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: "[]", APP_TOKEN_KEY: "k" })]));
   const refusing = (which) => (args) => (args[0] === which ? failed("example refusal") : args[0] === "get-secret-value" ? both : ok("new"));
   assert.throws(() => testers(relay("a"), refusing("put-secret-value")), /could not store the addresses: example refusal/);
+  assert.throws(() => testers(relay("a"), (args) => (args[0] === "get-secret-value" ? both : ok("  \n"))), /returned no version id/);
   assert.throws(() => testers(relay("a"), refusing("update-secret-version-stage")), /not in use, .*Run this again: example refusal/);
 });

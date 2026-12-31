@@ -957,6 +957,19 @@ request of its own. In order, with what the other two repositories do between; w
    done
    ```
 
+   And with the site's service token (headers on stdin, never on the command line), the first two may not be 302, and the two beneath them must be:
+
+   ```bash
+   { set +x; } 2>/dev/null
+   H=https://lights-accounts-stage.dolphin-labs.dev
+   SITE_HEADERS=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id workers-stage/lights/terraform \
+     --query SecretString --output text | jq -r '"CF-Access-Client-Id: \(.LIGHTS_ACCOUNTS_ACCESS_ID)\nCF-Access-Client-Secret: \(.LIGHTS_ACCOUNTS_ACCESS_SECRET)"')
+   for p in /v1/keys /v1/identity/held /v1/keys/request /v1/identity/held/x; do
+     printf '%s\n' "$SITE_HEADERS" | curl -sS -o /dev/null -w "%{http_code} $p\n" -H @- "$H$p"
+   done
+   unset SITE_HEADERS
+   ```
+
 8. For Sign in with Apple. **The key** that revokes it when somebody deletes their account: if step 1's load said that `lights/apple-key` has no value,
    load again once it has one, while no deploy of the service runs. Then give dolphin-labs its two ids, for the settings `APPLE_KEY_ID` and
    `APPLE_TEAM_ID`. They are no secrets, and this shows them alone. A deploy that names them before the key is loaded is refused:

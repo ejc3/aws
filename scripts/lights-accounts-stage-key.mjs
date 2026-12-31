@@ -37,7 +37,11 @@ export function inDolphin(sh = run, secrets = secretsManager) {
   } catch {
     session = null; // said without the answer, which may hold a credential
   }
-  if (!session?.AccessKeyId || !session.SecretAccessKey || !session.SessionToken) throw new Error("no session in the Dolphin account: the answer could not be read");
+  if (
+    typeof session?.AccessKeyId !== "string" || !session.AccessKeyId ||
+    typeof session.SecretAccessKey !== "string" || !session.SecretAccessKey ||
+    typeof session.SessionToken !== "string" || !session.SessionToken
+  ) throw new Error("no session in the Dolphin account: the answer could not be read");
   const env = {
     AWS_ACCESS_KEY_ID: session.AccessKeyId,
     AWS_SECRET_ACCESS_KEY: session.SecretAccessKey,
@@ -94,13 +98,16 @@ export function testers(given, aws) {
   } catch {
     value = null; // the parser's own message would quote the value
   }
-  if (typeof value?.AWS_FEDERATION_SIGNING_KEYS !== "string" || typeof value.APP_TOKEN_KEY !== "string") throw new Error(`${CONTAINER} does not hold Lights' two keys; make them first`);
+  if (typeof read !== "string" || !read || typeof value?.AWS_FEDERATION_SIGNING_KEYS !== "string" || typeof value.APP_TOKEN_KEY !== "string")
+    throw new Error(`${CONTAINER} does not hold Lights' two keys; make them first`);
   const put = aws(
     ["put-secret-value", ...AT, "--version-stages", NEXT, "--secret-string", "file:///dev/stdin", "--query", "VersionId", "--output", "text"],
     JSON.stringify({ ...value, TEST_ADDRESSES: all.join(" ") }),
   );
   if (put.status !== 0) throw new Error(`could not store the addresses: ${put.stderr.trim()}`);
-  const current = aws(["update-secret-version-stage", ...AT, "--version-stage", "AWSCURRENT", "--move-to-version-id", put.stdout.trim(), "--remove-from-version-id", read]);
+  const moved = put.stdout.trim();
+  if (!moved) throw new Error("could not store the addresses: Secrets Manager returned no version id");
+  const current = aws(["update-secret-version-stage", ...AT, "--version-stage", "AWSCURRENT", "--move-to-version-id", moved, "--remove-from-version-id", read]);
   if (current.status !== 0) throw new Error(`the addresses are not in use, since the container could not be changed, or was changed by somebody else meanwhile. Run this again: ${current.stderr.trim()}`);
   return `${CONTAINER}: the test people's addresses are stored, ${all.length} in all. Next: scripts/workers-stage-secrets.sh lights-accounts`;
 }
