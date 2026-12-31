@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import test from "node:test";
-import { CONTAINER, google, make, newValue } from "./costume-accounts-stage-key.mjs";
+import { CONTAINER, google, make, newValue, signIn } from "./costume-accounts-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const failed = (stderr) => ({ status: 254, stdout: "", stderr });
@@ -48,27 +48,150 @@ test("a container with a value is left alone, and a failure stores nothing or sa
   await assert.rejects(make((args) => (args[0] === "describe-secret" ? ok("0") : failed("example refusal"))), /could not store the keys: example refusal/);
 });
 
+const versioned = (value, version = "v1") => ok(JSON.stringify([version, JSON.stringify(value)]));
+
 test("Google's secret goes in on stdin beside the two keys, in place of the one before, and is never shown", async () => {
   const secret = `GOCSPX-${"x".repeat(28)}`;
   const keys = JSON.parse(await newValue());
   for (const before of [keys, { ...keys, GOOGLE_CLIENT_SECRET: `GOCSPX-${"o".repeat(28)}` }]) {
     const calls = [];
-    const said = google(`${secret}\n`, (args, input) => (calls.push([args, input]), ok(args[0] === "get-secret-value" ? JSON.stringify(before) : "")));
-    assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value"]);
+    const said = google(`${secret}\n`, (args, input) => {
+      calls.push([args, input]);
+      if (args[0] === "get-secret-value") return versioned(before, "v1");
+      if (args[0] === "put-secret-value") return ok("v2\n");
+      return ok("");
+    });
+    assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value", "update-secret-version-stage"]);
     for (const [args] of calls) assert.ok(args.includes(CONTAINER));
+    assert.equal(calls[1][0][calls[1][0].indexOf("--version-stages") + 1], "COSTUME_ACCOUNTS_NEXT");
     assert.deepEqual(JSON.parse(calls[1][1]), { ...keys, GOOGLE_CLIENT_SECRET: secret });
-    assert.equal(JSON.stringify([calls[0], calls[1][0], said]).includes(secret), false);
+    assert.equal(calls[2][0][calls[2][0].indexOf("--move-to-version-id") + 1], "v2");
+    assert.equal(calls[2][0][calls[2][0].indexOf("--remove-from-version-id") + 1], "v1");
+    assert.equal(JSON.stringify([calls[0], calls[1][0], calls[2][0], said]).includes(secret), false);
   }
 });
 
 test("what is no such secret, or has no keys to stand beside, stores nothing", () => {
   const good = `GOCSPX-${"x".repeat(28)}`;
   for (const bad of ["", "1-x.apps.googleusercontent.com", `${good} ${good}`]) assert.throws(() => google(bad, () => assert.fail("nothing is asked")), /not the secret of a Google web client/);
-  for (const held of [failed("AccessDeniedException"), ok("{}"), ok("private-part")]) {
+  for (const held of [failed("AccessDeniedException"), versioned({}), ok('["", "{}"]'), ok("private-part")]) {
     const calls = [];
     assert.throws(() => google(good, (args) => (calls.push(args[0]), held)), (e) => /could not read|make them first/.test(e.message) && !e.message.includes("private-part"));
     assert.deepEqual(calls, ["get-secret-value"]);
   }
-  const both = JSON.stringify({ AWS_FEDERATION_SIGNING_KEYS: "[]", APP_TOKEN_KEY: "k" });
-  assert.throws(() => google(good, (args) => (args[0] === "get-secret-value" ? ok(both) : failed("example refusal"))), /could not store the secret: example refusal/);
+  const both = { AWS_FEDERATION_SIGNING_KEYS: "[]", APP_TOKEN_KEY: "k" };
+  assert.throws(() => google(good, (args) => (args[0] === "get-secret-value" ? versioned(both) : failed("example refusal"))), /could not store the secret: example refusal/);
+});
+
+test("the sign-in's two secrets go in on stdin beside what is there, once, and are never shown", async () => {
+  const keys = { ...JSON.parse(await newValue()), GOOGLE_CLIENT_SECRET: `GOCSPX-${"x".repeat(28)}` };
+  const calls = [];
+  const said = await signIn((args, input) => {
+    calls.push([args, input]);
+    if (args[0] === "get-secret-value") return versioned(keys, "v1");
+    if (args[0] === "put-secret-value") return ok("v2\n");
+    return ok("");
+  });
+  assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value", "update-secret-version-stage"]);
+  const [args, input] = calls[1];
+  assert.equal(args[args.indexOf("--version-stages") + 1], "COSTUME_ACCOUNTS_NEXT");
+  assert.equal(args.includes("--client-request-token"), false);
+  assert.equal(calls[2][0][calls[2][0].indexOf("--move-to-version-id") + 1], "v2");
+  assert.equal(calls[2][0][calls[2][0].indexOf("--remove-from-version-id") + 1], "v1");
+  const { OIDC_SIGNING_KEYS, OIDC_SECRET, ...rest } = JSON.parse(input);
+  assert.deepEqual(rest, keys);
+  const [{ kid, jwk }, ...more] = JSON.parse(OIDC_SIGNING_KEYS);
+  assert.deepEqual([more, jwk.crv], [[], "P-256"]);
+  assert.match(kid, /^costume-stage-sign-in-\d{4}-\d{2}-\d{2}$/);
+  assert.notEqual(jwk.d, JSON.parse(keys.AWS_FEDERATION_SIGNING_KEYS)[0].jwk.d);
+  assert.match(OIDC_SECRET, /^[0-9a-f]{64}$/);
+  const shown = JSON.stringify([calls[0], args, calls[2][0], said]);
+  for (const secret of [jwk.d, OIDC_SECRET]) assert.equal(shown.includes(secret), false);
+
+  // never in place of the ones there are
+  const both = { ...keys, OIDC_SIGNING_KEYS, OIDC_SECRET };
+  for (const [held, says] of [
+    [both, /already holds/],
+    [{ ...keys, OIDC_SECRET }, /not the other/],
+    [{}, /make them first/],
+  ]) {
+    const asked = [];
+    const out = await signIn((a) => (asked.push(a[0]), versioned(held))).catch((e) => e.message);
+    assert.match(out, says);
+    assert.deepEqual(asked, ["get-secret-value"]);
+  }
+  await assert.rejects(signIn((a) => (a[0] === "get-secret-value" ? versioned(keys) : failed("example refusal"))), /could not store the sign-in's secrets: example refusal/);
+});
+
+test("overlapping sign-in and google writes refuse the stale writer instead of clobbering, and retry cleanly", async () => {
+  const base = { ...JSON.parse(await newValue()), GOOGLE_CLIENT_SECRET: `GOCSPX-${"o".repeat(28)}` };
+  const freshGoogle = `GOCSPX-${"n".repeat(28)}`;
+
+  // In-memory Secrets Manager stub enforcing compare-and-swap on AWSCURRENT
+  const makeStore = (initial) => {
+    let seq = 1;
+    let current = "v1";
+    const versions = new Map([["v1", JSON.stringify(initial)]]);
+    return {
+      currentValue: () => JSON.parse(versions.get(current)),
+      run(args, input) {
+        if (args[0] === "get-secret-value") return ok(JSON.stringify([current, versions.get(current)]));
+        if (args[0] === "put-secret-value") {
+          const id = `v${++seq}`;
+          versions.set(id, input);
+          return ok(`${id}\n`);
+        }
+        if (args[0] === "update-secret-version-stage") {
+          const from = args[args.indexOf("--remove-from-version-id") + 1];
+          const to = args[args.indexOf("--move-to-version-id") + 1];
+          if (from !== current) return failed("InvalidParameterException: Version stage AWSCURRENT is not on " + from);
+          current = to;
+          return ok("");
+        }
+        return failed("unexpected call: " + args[0]);
+      },
+    };
+  };
+
+  // Race 1: signIn reads v1; google updates v1 -> v2 before signIn moves AWSCURRENT
+  const store1 = makeStore(base);
+  await assert.rejects(
+    signIn((args, input) => {
+      if (args[0] === "put-secret-value") {
+        // Interleave google write while signIn is between read and stage-move
+        google(freshGoogle, (a, i) => store1.run(a, i));
+      }
+      return store1.run(args, input);
+    }),
+    /was changed by somebody else meanwhile/,
+  );
+  // Google's new secret survived intact, and a retry of signIn succeeds and keeps it
+  assert.equal(store1.currentValue().GOOGLE_CLIENT_SECRET, freshGoogle);
+  assert.equal(Object.hasOwn(store1.currentValue(), "OIDC_SECRET"), false);
+  await signIn((a, i) => store1.run(a, i));
+  assert.equal(store1.currentValue().GOOGLE_CLIENT_SECRET, freshGoogle);
+  assert.equal(typeof store1.currentValue().OIDC_SECRET, "string");
+  assert.equal(typeof store1.currentValue().OIDC_SIGNING_KEYS, "string");
+
+  // Race 2: google reads v1; signIn updates v1 -> v2 before google moves AWSCURRENT
+  const store2 = makeStore(base);
+  let raceSignInDone;
+  assert.throws(
+    () =>
+      google(freshGoogle, (args, input) => {
+        if (args[0] === "update-secret-version-stage") {
+          // Simulate signIn already having moved AWSCURRENT to v2
+          const staged = store2.run(["put-secret-value"], JSON.stringify({ ...base, OIDC_SIGNING_KEYS: "[]", OIDC_SECRET: "cc".repeat(32) })).stdout.trim();
+          store2.run(["update-secret-version-stage", "--move-to-version-id", staged, "--remove-from-version-id", "v1"]);
+          raceSignInDone = staged;
+        }
+        return store2.run(args, input);
+      }),
+    /was changed by somebody else meanwhile/,
+  );
+  assert.ok(raceSignInDone);
+  assert.equal(store2.currentValue().OIDC_SECRET, "cc".repeat(32));
+  google(freshGoogle, (a, i) => store2.run(a, i));
+  assert.equal(store2.currentValue().GOOGLE_CLIENT_SECRET, freshGoogle);
+  assert.equal(store2.currentValue().OIDC_SECRET, "cc".repeat(32));
 });

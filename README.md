@@ -799,6 +799,14 @@ empty secret container `workers-stage/costume-accounts` waits for a switch. Each
    read -rs S && printf %s "$S" | node scripts/costume-accounts-stage-key.mjs google; unset S
    scripts/workers-stage-secrets.sh costume-accounts
    ```
+7. Only once dolphin-labs' deploy check lets the Worker hold `OIDC_SIGNING_KEYS` and `OIDC_SECRET` (the same `env.costume` entry, for the same reason): the two
+   secrets of signing in inside the Costume app. The first signs the app's access tokens, and its refresh tokens and nonces are made with the second. Neither is shown. Asked
+   again, it makes nothing, since new ones would sign everybody out:
+
+   ```bash
+   node scripts/costume-accounts-stage-key.mjs sign-in
+   scripts/workers-stage-secrets.sh costume-accounts
+   ```
 
 ### Family's note key (staging)
 
