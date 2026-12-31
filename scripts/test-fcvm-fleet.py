@@ -1234,8 +1234,14 @@ class TilePool(unittest.TestCase):
         for s in (ss, rt, cs):
             self.assertNotIn('Resource = "*"', s)
 
-    def test_the_coordinator_gets_the_pool_flags_only_behind_the_switch(self):
-        self.assertIn('local.fcvm_fleet_tile_pool ? ["--ec2-pool", "8", "--ec2-pool-template", "${local.fcvm_fleet_stage.prefix}-tile-pool-x86_64"] : []', self.TF)
+    def test_the_coordinator_gets_ec2_tiles_and_their_pool_only_behind_the_switches(self):
+        for tf, stack in ((self.TF, "fcvm_fleet_stage"), (PROD, "fcvm_fleet_prod_stack")):
+            self.assertIn('local.fcvm_fleet_tile_pool && local.fcvm_fleet_ec2_comparison ? ["--ec2-pool", "8", '
+                          '"--ec2-pool-template", "${local.' + stack + '.prefix}-tile-pool-x86_64"] : []', tf)
+            # The driver stays with no tiles: its sweep at start ends the instances an earlier task left.
+            self.assertIn('["--ec2", "aws", "--ec2-tiles", tostring(local.fcvm_fleet_ec2_tiles), "--ec2-regions",', tf)
+            self.assertNotIn('"--ec2-tiles", "8"', tf)
+        self.assertRegex(self.TF, r"\n  fcvm_fleet_ec2_tiles\s+= local\.fcvm_fleet_ec2_comparison \? 8 : 0\n")
 
 
 class ModuleDependencies(unittest.TestCase):

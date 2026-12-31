@@ -180,6 +180,13 @@ locals {
   # volumes, $20.48 a month.
   fcvm_fleet_tile_pool = true
 
+  # Whether the wall also shows GPUs started on AWS the usual way, beside the fcvm ones and racing them. Off: the
+  # coordinator is given no EC2 tiles and no pool, and the wall is fcvm alone. It keeps --ec2 aws, because that driver's
+  # sweep at start is what terminates the tiles and stopped pool instances an earlier task left (ejc3/fcvm
+  # src/fleet/coord/ec2.rs, run; ec2_aws.rs, sweep). To turn it on, the page's flag moves too (ejc3/fcvm fleet/web).
+  fcvm_fleet_ec2_comparison = false
+  fcvm_fleet_ec2_tiles      = local.fcvm_fleet_ec2_comparison ? 8 : 0
+
   fcvm_fleet_cidrs = { "us-east-2" = "10.20.0.0/16", "us-west-2" = "10.21.0.0/16", "us-east-1" = "10.22.0.0/16" }
 
   # Secrets of the fleet, all in us-east-2: the certificate is created here, the Cloudflare-fed two by fcvm-dev.tf.
@@ -335,8 +342,8 @@ locals {
     # The stack's Fleet tag: on every tile and host it launches, and the only instances it lists, sweeps, admits an agent
     # from and meters (ejc3/fcvm src/cli/args.rs, --fleet-name). The task role's scope policy holds it to the same tag.
     ["--fleet-name", local.fcvm_fleet_stage.fleet],
-    ["--ec2", "aws", "--ec2-tiles", "8", "--ec2-regions", "us-east-1", "--ec2-template", "${local.fcvm_fleet_stage.prefix}-tile-x86_64", "--ec2-on-demand-template", "${local.fcvm_fleet_stage.prefix}-tile-on-demand-x86_64"],
-    local.fcvm_fleet_tile_pool ? ["--ec2-pool", "8", "--ec2-pool-template", "${local.fcvm_fleet_stage.prefix}-tile-pool-x86_64"] : [],
+    ["--ec2", "aws", "--ec2-tiles", tostring(local.fcvm_fleet_ec2_tiles), "--ec2-regions", "us-east-1", "--ec2-template", "${local.fcvm_fleet_stage.prefix}-tile-x86_64", "--ec2-on-demand-template", "${local.fcvm_fleet_stage.prefix}-tile-on-demand-x86_64"],
+    local.fcvm_fleet_tile_pool && local.fcvm_fleet_ec2_comparison ? ["--ec2-pool", "8", "--ec2-pool-template", "${local.fcvm_fleet_stage.prefix}-tile-pool-x86_64"] : [],
     # The certificate covers *.tiles-stage.fcvm.dev alone (--tls-scope subzone, ejc3/fcvm#1973, src/fleet/coord/cert.rs):
     # its DNS-01 record is answered by the coordinator's own subzone server, so it holds no Cloudflare token (the flag
     # refuses --dns-token-secret), and the EC2 tiles' health names are ec2-<n>.tiles-stage.fcvm.dev.
