@@ -384,17 +384,23 @@ async function purge(o, r) {
     try {
       const queue = [];
       for await (const page of allVersions(bucket, t.prefix)) queue.push(...page);
-      let next = 0;
-      const worker = async () => {
-        for (let v = queue[next++]; v && !stopped(); v = queue[next++])
-          try {
-            await bucket.remove(v.key, v.versionId);
-            removed++;
-          } catch {
-            errors++;
-          }
+      const kept = /* @__PURE__ */ new Set();
+      const takeAway = async (list) => {
+        let next = 0;
+        const worker = async () => {
+          for (let v = list[next++]; v && !stopped(); v = list[next++])
+            try {
+              await bucket.remove(v.key, v.versionId);
+              removed++;
+            } catch {
+              errors++;
+              kept.add(v.key);
+            }
+        };
+        await Promise.all(Array.from({ length: o.parallel ?? 8 }, worker));
       };
-      await Promise.all(Array.from({ length: o.parallel ?? 8 }, worker));
+      await takeAway(queue.filter((v) => !v.marker));
+      await takeAway(queue.filter((v) => v.marker && !kept.has(v.key)));
     } catch {
       errors++;
     }
