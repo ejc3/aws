@@ -385,7 +385,7 @@ data "archive_file" "lights_erasure" {
   type             = "zip"
   output_file_mode = "0664"
   source_file      = "${path.module}/${each.value.file}"
-  output_path      = "${path.module}/.terraform/lights-erasure-${each.key}.zip"
+  output_path      = each.key == "before" ? "${path.module}/.terraform/lights-erasure.zip" : "${path.module}/.terraform/lights-erasure-${each.key}.zip"
 }
 
 resource "aws_lambda_function" "lights_erasure" {

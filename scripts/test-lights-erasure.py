@@ -107,6 +107,11 @@ class JobTests(unittest.TestCase):
         fn = block('resource "aws_lambda_function"')
         for part in ("filename         = %s.output_path", "source_code_hash = %s.output_base64sha256"):
             self.assertIn(part % "data.archive_file.lights_erasure[local.lights_erasure_build[each.key]]", fn)
+        # Keeping the old output_path for the "before" build keeps production's filename unchanged while its switch is off.
+        self.assertIn(
+            'output_path      = each.key == "before" ? "${path.module}/.terraform/lights-erasure.zip" : "${path.module}/.terraform/lights-erasure-${each.key}.zip"',
+            block('data "archive_file"'),
+        )
         # A site gets the build that knows of claims together with its rights on them, and its own bucket's name.
         self.assertIn('contains(keys(local.lights_owners_sites), k) ? "claims" : "before"', TF)
         self.assertIn('for k, bucket in local.lights_owners_sites : "ERASURE_CLAIMS_BUCKET" => bucket if k == each.key', fn)

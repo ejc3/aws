@@ -43,14 +43,17 @@ def secret(name, region=REGION):
 
 def settings(site, container):
     """The two names of a site's container, checked against the second copy; None when it has neither."""
+    if not isinstance(container, dict):
+        sys.exit("the container is not a JSON object (lights-owners.tf)")
     if not NAMES & set(container):
         return None
     if not NAMES <= set(container):
         sys.exit("the container has one of %s without the other (lights-owners.tf)" % " and ".join(sorted(NAMES)))
-    if not re.fullmatch(r"dolphin-lights-claims-%s-[0-9]{12}" % site, container["LIGHTS_CLAIMS_BUCKET"]):
+    bucket = container["LIGHTS_CLAIMS_BUCKET"]
+    if not isinstance(bucket, str) or not re.fullmatch(r"dolphin-lights-claims-%s-[0-9]{12}" % site, bucket):
         sys.exit("LIGHTS_CLAIMS_BUCKET is not this site's bucket of records (lights-owners.tf)")
     key = container["LIGHTS_OWNERS_KEY"]
-    if not re.fullmatch(r"[0-9a-f]{64}", key):
+    if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
         sys.exit("LIGHTS_OWNERS_KEY is not 32 bytes as lowercase hex (lights-owners.tf)")
     if secret("lights/%s/owners" % site) != {"LIGHTS_OWNERS_KEY": key}:
         sys.exit("LIGHTS_OWNERS_KEY is not the one in lights/%s/owners. It is never replaced: find out which one the records were made with (lights-owners.tf)" % site)
@@ -79,7 +82,8 @@ def check(site):
     admin = as_session(c["AccessKeyId"], c["SecretAccessKey"], c["SessionToken"])
     user = as_session(container["LIGHTS_PHOTOS_AWS_ACCESS_KEY_ID"], container["LIGHTS_PHOTOS_AWS_SECRET_ACCESS_KEY"])
 
-    bucket = ["--bucket", container["LIGHTS_CLAIMS_BUCKET"]]
+    bucket_name = container["LIGHTS_CLAIMS_BUCKET"]
+    bucket = ["--bucket", bucket_name, "--expected-bucket-owner", bucket_name.rsplit("-", 1)[1]]
     folder = "owners/check/"
     name = folder + datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H%M%S.json")
     failed = []
@@ -110,13 +114,16 @@ def check(site):
                 refused("writing it again is refused", "PreconditionFailed", "put-object", *once)
                 refused("writing over it is refused", "AccessDenied", "put-object", "--body", body)
                 refused("deleting it is refused", "AccessDenied", "delete-object")
-                refused("deleting its version is refused", "AccessDenied", "delete-object", "--version-id", made["VersionId"])
+                vid = made.get("VersionId")
+                say(bool(vid), "the bucket is versioned", "put-object returned no VersionId")
+                if vid:
+                    refused("deleting its version is refused", "AccessDenied", "delete-object", "--version-id", vid)
                 why = aws("s3api", "get-object", *bucket, "--key", name + ".none", back, env=user)[1]
                 # The site takes a 404 for "not there", and any other answer for a failure.
                 say(why == "NoSuchKey", "a record that isn't there is NoSuchKey (dolphin-labs' owner-rebuild counts on it)", "S3 answered %s" % (why or "yes"))
         finally:
             got, why = aws("s3api", "list-object-versions", *bucket, "--prefix", folder, env=admin)
-            for v in [] if why else got.get("Versions", []) + got.get("DeleteMarkers", []):
+            for v in [] if why else (got.get("Versions") or []) + (got.get("DeleteMarkers") or []):
                 why = why or aws("s3api", "delete-object", *bucket, "--key", v["Key"], "--version-id", v["VersionId"], env=admin)[1]
             if not why:
                 got, why = aws("s3api", "list-object-versions", *bucket, "--prefix", folder, env=admin)
@@ -132,8 +139,13 @@ if __name__ == "__main__":
     if sys.argv[1] == "check":
         check(sys.argv[2])
     else:
+        raw = os.environ.get("MANAGED")
+        if raw is None:
+            sys.exit("MANAGED is not set")
         try:
-            managed = json.loads(os.environ["MANAGED"])
+            managed = json.loads(raw)
         except ValueError:
             sys.exit("managed: not JSON")
-        settings(sys.argv[2], managed if isinstance(managed, dict) else {})
+        if not isinstance(managed, dict):
+            sys.exit("managed: not a JSON object")
+        settings(sys.argv[2], managed)

@@ -97,14 +97,14 @@ if a[0] == "secretsmanager":
 if a[0] == "sts":
     if off == "no-admin": no("AccessDenied")
     yes({"Credentials": {"AccessKeyId": "ADMINKEY", "SecretAccessKey": "admin-secret", "SessionToken": "admin-token"}})
-assert a[0] == "s3api" and arg("--bucket") == "dolphin-lights-claims-stage-111122223333", a
+assert a[0] == "s3api" and arg("--bucket") == "dolphin-lights-claims-stage-111122223333" and arg("--expected-bucket-owner") == "111122223333", a
 there = json.load(open(disk)) if os.path.exists(disk) else {}
 def keep(): json.dump(there, open(disk, "w"))
 op, key = a[1], arg("--key")
 if op == "put-object":
     if off == "closed" or (not arg("--if-none-match") and off != "replaces"): no("AccessDenied")
     if arg("--if-none-match") and key in there: no("PreconditionFailed")
-    there[key] = open(arg("--body")).read(); keep(); yes({"VersionId": "v1"})
+    there[key] = open(arg("--body")).read(); keep(); yes({} if off == "no-version" else {"VersionId": "v1"})
 if op == "get-object":
     if off == "no-read": no("AccessDenied")
     if key not in there: no("AccessDenied" if off == "403-for-none" else "NoSuchKey")
@@ -174,6 +174,8 @@ class LoaderTests(Harness):
                 (whole, {"copy": None}, "could not read lights/%s/owners in us-west-1: ResourceNotFoundException" % site),
                 ({**whole, "LIGHTS_OWNERS_KEY": KEY.upper()}, {"copy": KEY.upper()}, "not 32 bytes as lowercase hex"),
                 ({**whole, "LIGHTS_CLAIMS_BUCKET": self.container(another)["LIGHTS_CLAIMS_BUCKET"]}, {}, "not this site's bucket"),
+                ({**whole, "LIGHTS_OWNERS_KEY": 123}, {"copy": KEY}, "not 32 bytes as lowercase hex"),
+                ({**whole, "LIGHTS_CLAIMS_BUCKET": 123}, {}, "not this site's bucket"),
                 ({k: v for k, v in whole.items() if k != "LIGHTS_OWNERS_KEY"}, {}, "one of LIGHTS_CLAIMS_BUCKET and LIGHTS_OWNERS_KEY without the other"),
             ):
                 code, out, sent = self.load(site, container, **how)
@@ -191,6 +193,17 @@ class LoaderTests(Harness):
         self.assertIn("missing required names: LIGHTS_CLAIMS_BUCKET, LIGHTS_OWNERS_KEY", out)
         self.assertIsNone(sent)
 
+    def test_loaded_refuses_missing_or_non_object_managed(self):
+        script = str(ROOT / "scripts/lights-owners.py")
+        base_env = {k: v for k, v in os.environ.items() if k != "MANAGED" and not k.startswith("AWS_")}
+        r = subprocess.run(["python3", script, "loaded", "stage"], capture_output=True, text=True, env=base_env, timeout=30)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("MANAGED is not set", r.stderr)
+        for bad, why in (("[]", "not a JSON object"), ("null", "not a JSON object"), ("{bad", "not JSON")):
+            r = subprocess.run(["python3", script, "loaded", "stage"], capture_output=True, text=True, env={**base_env, "MANAGED": bad}, timeout=30)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn(why, r.stderr)
+
 
 class CheckTests(Harness):
     def check(self, **how):
@@ -202,12 +215,13 @@ class CheckTests(Harness):
     def test_all_is_well(self):
         code, out = self.check()
         self.assertEqual(code, 0, out)
-        self.assertEqual((out.count("ok   "), out.count("NO  ")), (10, 0), out)
+        self.assertEqual((out.count("ok   "), out.count("NO  ")), (11, 0), out)
         self.assertEqual({c.split()[0] for c in self.calls if " put-object " in c}, {"user"})
 
     def test_each_thing_that_is_wrong_is_told(self):
         for off, told in (("closed", "adds a record: AccessDenied"), ("no-read", "it reads it: AccessDenied"), ("no-list", "it lists it: AccessDenied"),
                           ("replaces", "writing over it is refused: S3 answered yes"), ("deletes", "deleting it is refused: S3 answered yes"),
+                          ("no-version", "the bucket is versioned: put-object returned no VersionId"),
                           ("deletes-version", "deleting its version is refused: S3 answered yes"), ("403-for-none", "is NoSuchKey (dolphin-labs' owner-rebuild counts on it): S3 answered AccessDenied")):
             code, out = self.check(off=off)
             self.assertNotEqual(code, 0, off)
