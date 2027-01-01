@@ -32,7 +32,7 @@ locals {
 locals {
   # The accounts that existed on nextjs-dev keep their uid, so their homes copy over unchanged. An account
   # added to local.nextjs_users later gets the next free uid; its container address follows from it.
-  nextjs_ct_uid_pins = { colton = 1001, connor = 1002, ejc3 = 1003, skevh = 1004, colin = 1005 }
+  nextjs_ct_uid_pins = { colton = 1001, connor = 1002, ejc3 = 1003, skevh = 1004, colin = 1005, dave = 1006 }
   # The owner. Their container keeps the owner-only grants (the Dolphin apply role, the hop key, the
   # owner's boxes) and is the only one with `ssh mac` (local.nextjs_ct_mac_clients). Everyone else is a member (aws_iam_policy.nextjs_ct_member).
   nextjs_ct_owners = ["ejc3"]
@@ -302,6 +302,11 @@ locals {
           required = true, teamName = "ejc3", audTag = [cloudflare_zero_trust_access_application.cc_games_ssh.aud]
         }
       },
+      local.dolphin_enabled ? {
+        ("ssh.${local.dolphin_domain}") = {
+          required = true, teamName = "ejc3", audTag = [cloudflare_zero_trust_access_application.dolphin_ssh[0].aud]
+        }
+      } : {},
     )
     session_policy      = local.nextjs_ct_session_policy
     session_policy_arns = { for u, pol in aws_iam_policy.nextjs_ct_member : u => [pol.arn] }
@@ -767,6 +772,7 @@ resource "aws_s3_object" "nextjs_ct_user_data" {
   depends_on = [
     cloudflare_zero_trust_access_application.opencode_web,
     cloudflare_zero_trust_access_application.opencode_web_member,
+    cloudflare_zero_trust_access_application.dolphin_ssh,
   ]
 
   lifecycle {

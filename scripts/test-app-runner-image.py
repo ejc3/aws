@@ -235,8 +235,10 @@ class BuildTests(unittest.TestCase):
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
         for key, value in VERSIONS.items():
             self.assertIn(f"export {key}='{value}'\n", script)
-        self.assertNotIn("@@", script.replace("'@@REPO@@'", "").replace("'@@REGISTRATION@@'", ""),
-                         "the prepare-only bootstrap does not need a registration mode")
+        script_left = script
+        for unused in ("'@@REPO@@'", "'@@REGISTRATION@@'", "'@@CI_STORE@@'", "\n@@VM_SNAPSHOT_URLS@@\n"):
+            script_left = script_left.replace(unused, "")
+        self.assertNotIn("@@", script_left, "the prepare-only bootstrap stops before registration and the CI store")
         bootstrap = (ROOT / "runner-app" / "bootstrap.sh").read_text()
         self.assertIn(bootstrap.replace("@@REPO@@", "ejc3/imagine").replace("@@LABELS@@", "").rstrip("\n"), script,
                       "the image installs exactly what a job host's bootstrap installs, the runner pin included")
@@ -1081,6 +1083,30 @@ class DolphinFcvmImageScriptTests(unittest.TestCase):
             self.assertRegex(value, r"^[A-Za-z0-9][A-Za-z0-9._:/@+,-]{0,199}$")
         self.assertIn('sudo -u "$RUNNER_USER" -H git -C "$src_dir" rev-parse HEAD', text,
                       "rev-parse must run as the checkout owner to avoid Git dubious-ownership errors")
+
+
+    def pins(self, name):
+        entry = re.search(r'^    "' + name + r'" = \{\n(.*?)\n      \}', IMAGE_TF, re.M | re.S).group(1)
+        return dict(re.findall(r'^\s+(\w+)\s+= "([^"]*)"', entry, re.M))
+
+    def test_the_packing_hosts_image_has_the_snapshot_fcvm_and_its_own_kernel(self):
+        packing, lane, x86 = (self.pins(f"dolphin-labs-{name}")
+                              for name in ("packing-host", "fcvm-runner", "nested-runner"))
+        self.assertEqual((packing["arch"], packing["script"]), ("arm64", "dolphin-labs-fcvm-runner.sh"))
+        self.assertEqual(packing["FCVM_COMMIT"], x86["FCVM_COMMIT"], "one fcvm packs and starts the snapshots")
+        self.assertEqual(packing["RUSTUP_INIT_SHA256"], lane["RUSTUP_INIT_SHA256"])
+        self.assertIn("-aarch64-", packing["KERNEL_RELEASE"])
+        self.assertEqual(packing["KERNEL_ASSET"], packing["KERNEL_RELEASE"].replace("kernel-", "vmlinux-", 1) + ".bin")
+        self.assertRegex(packing["KERNEL_SHA256"], r"^[0-9a-f]{64}$")
+
+    def test_an_images_own_packages_are_installed(self):
+        for extra, want in (("nftables,jq", ["nftables", "jq"]), ("", [])):
+            out = subprocess.run(
+                ["bash", "-c", 'source "$1"; apt-get() { echo "$*"; }; install_packages', "_", str(FCVM_SCRIPT)],
+                capture_output=True, text=True, timeout=30,
+                env={**os.environ, "IMAGE_SCRIPT_FUNCTIONS_ONLY": "1", "EXTRA_APT_PACKAGES": extra})
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.split("ca-certificates", 1)[1].split(), want)
 
 
 class BundledImagesConfigTests(unittest.TestCase):

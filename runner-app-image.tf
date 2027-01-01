@@ -168,6 +168,29 @@ locals {
       }
     }
 
+    # The packing host (dolphin-labs#14508): one ARM bare-metal machine that runs many CI jobs, each in a VM of its own.
+    # The ARM image above for a newer fcvm: `snapshot pack`, `snapshot run --from` and `snapshot hold --from`, and the
+    # kernel that fcvm's own rootfs-config.toml pins at that commit (kernel_profiles.default.arm64). Its own entry,
+    # because the one above must match dolphin-labs' build/fcvm/layers.json. A snapshot starts only under the fcvm that
+    # packed it: keep this commit and the x86 image's below the same.
+    "dolphin-labs-packing-host" = {
+      repo   = "dolphin-labs-hq/dolphin-labs"
+      arch   = "arm64"
+      script = "dolphin-labs-fcvm-runner.sh"
+      versions = {
+        FCVM_VERSION        = "0.1.0"
+        FCVM_REPO           = "ejc3/fcvm"
+        FCVM_COMMIT         = "0391486644d69194dc2b42e1d87acd41184b3734"
+        FCVM_RUST_TOOLCHAIN = "1.100.1"
+        RUSTUP_INIT_VERSION = "1.29.4"
+        RUSTUP_INIT_SHA256  = "62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125"
+        KERNEL_RELEASE      = "kernel-default-7.3.8-aarch64-492c8dd36dc8"
+        KERNEL_ASSET        = "vmlinux-default-7.3.8-aarch64-492c8dd36dc8.bin"
+        KERNEL_SHA256       = "df41edcc24f881c1762f646896136af5f43adb3b1be434cd49581c7404fed5b5"
+        EXTRA_APT_PACKAGES  = "nftables,skopeo,python3-boto3,jq"
+      }
+    }
+
     # The x86 nested-virtualization lane ([self-hosted, dolphin, nested], dolphin-labs#13147): the same script.
     # This fcvm is newer than the arm64 image's: it has `snapshot pack`, `snapshot run --from` and the refusal of
     # the host's metadata service. Keep it in step with dolphin-labs' build/fcvm pins, or a job rebuilds fcvm.

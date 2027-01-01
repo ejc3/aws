@@ -324,8 +324,13 @@ data "archive_file" "runner_app" {
     filename = "app_runner.py"
   }
   source {
-    content  = file("${path.module}/runner-app/bootstrap.sh")
+    # The store's name goes in here, not through the Lambda's environment, which may hold 4 KB at most (below).
+    content  = replace(file("${path.module}/runner-app/bootstrap.sh"), "@@CI_STORE@@", aws_s3_bucket.dolphin_labs_ci_store.bucket)
     filename = "bootstrap.sh"
+  }
+  source {
+    content  = file("${path.module}/runner-app/vm_snapshot_urls.py")
+    filename = "vm_snapshot_urls.py"
   }
 }
 
@@ -1759,9 +1764,9 @@ variable "enable_dolphin_runner_pool" {
 }
 
 variable "dolphin_nested_kvm_max_runners" {
-  description = "Maximum concurrent x86 nested-virtualization runners for dolphin-labs-hq/dolphin-labs, [self-hosted, dolphin, nested] (0, the default, disables the lane)"
+  description = "Maximum concurrent x86 nested-virtualization runners for dolphin-labs-hq/dolphin-labs, [self-hosted, dolphin, nested] (0 disables the lane)"
   type        = number
-  default     = 0
+  default     = 4
 
   validation {
     condition     = var.dolphin_nested_kvm_max_runners >= 0 && var.dolphin_nested_kvm_max_runners <= 4 && floor(var.dolphin_nested_kvm_max_runners) == var.dolphin_nested_kvm_max_runners

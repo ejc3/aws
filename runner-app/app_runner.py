@@ -1602,6 +1602,8 @@ def app_instances(repo):
 def user_data(repo, labels, jit=False):
     with open(os.path.join(HERE, 'bootstrap.sh')) as f:
         script = f.read()
+    with open(os.path.join(HERE, 'vm_snapshot_urls.py')) as f:
+        script = script.replace('@@VM_SNAPSHOT_URLS@@', f.read().rstrip('\n'))
     return (script.replace('@@REPO@@', repo).replace('@@LABELS@@', labels)
             .replace('@@REGISTRATION@@', 'jit' if jit else 'repository'))
 

@@ -4,7 +4,7 @@
 # pattern as the other dev boxes, so it can be updated without recreating the instance).
 #
 # Three things it sets up:
-#   1. Separate Unix users (colton, connor, colin, ejc3, skevh) so each has their own home, their own
+#   1. Separate Unix users (colton, connor, colin, ejc3, skevh, dave) so each has their own home, their own
 #      `gh auth login`, and their own projects. Nobody shares a GitHub identity.
 #   2. cloudflared, running as a system service, holding the tunnel to Cloudflare.
 #   3. `ndev` -- run it in a Next.js project and it starts `next dev` on a deterministic
@@ -44,6 +44,7 @@ locals {
       colin  = local.nextjs_domain
       ejc3   = local.dolphin_domain
       skevh  = local.dolphin_domain
+      dave   = local.dolphin_domain
     } : u => z if contains(keys(local.nextjs_zone_tunnel), z)
   }
 
@@ -88,7 +89,7 @@ locals {
   # `skevh` is arriving the same way. A rename would have preserved 363MB and proven
   # nothing. This list only decides which accounts must EXIST; removing a name from it does
   # not delete the account.
-  nextjs_users = ["colton", "connor", "colin", "ejc3", "skevh"]
+  nextjs_users = ["colton", "connor", "colin", "ejc3", "skevh", "dave"]
   # Accounts whose boot-launched folders also get a Codex thread (codex-seed@<user>), so each
   # folder shows up in their Codex app. Deliberately not everyone: skevh is left out.
   nextjs_codex_seed_users = ["colton", "connor", "colin", "ejc3"]
@@ -124,6 +125,9 @@ locals {
       # on 2026-09-16 so a rebuild keeps it. Its comment "hatch" is also on one of ejc3's
       # keys, so identify this one by fingerprint SHA256:JjkaJiaQsOmP6it1Ur0N4AfKb3Ujlu3oSH1F64xRP8U.
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICdxS/iqNTTCvqMdm3uozUZund8S4d8H7/hLCCY+Oy7q hatch",
+    ]
+    dave = [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDiMctmXSeeNTI0jbt2bryS23fls0ENgF9vOZOY2nqnt maps-project@garage-wsl",
     ]
     # All of ejc3's keys, including two that were installed by hand and existed only on
     # the running instance -- invisible to terraform and silently lost on any rebuild.
