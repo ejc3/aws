@@ -10,9 +10,10 @@ AWS keeps the price history (90 days), so the whole 30 days are read each time a
 - A mean weighs each price by how long it stood. A type with less history than the window says how many days it has.
 - Placement scores are asked again when the ones in the record are an hour old. A question that fails keeps its old
   scores and their old time, and is asked again at the next run.
+- AWS scores fewer than three types low whatever the capacity, so a zone that offers fewer of a group's types has a null
+  score, and "score_types" says how many it offers.
 
-The metric SpotZones/Complete (1 or 0) is what the alarm reads: 1 when the record was written, every region is in it and
-no score is missing or older than three hours.
+The metric SpotZones/Complete (1 or 0) is what the alarm reads: see is_complete.
 
 Event {"dry_run": true} returns the record and writes nothing, neither the object nor the metric.
 """
@@ -31,6 +32,7 @@ BUCKET = os.environ.get("BUCKET", "")
 KEY = os.environ.get("KEY", "")
 SCORE_EVERY = datetime.timedelta(minutes=55)   # asked hourly: the run an hour later may start a little early
 SCORE_STALE = datetime.timedelta(hours=3)
+SCORE_TYPES = 3   # AWS's least number of types for a score that means anything
 DAY = 86400.0
 WINDOWS = (7, 30)
 
@@ -42,7 +44,8 @@ FORMAT = {
         "core_hour": "price divided by cores",
         "mean_7d, high_7d, mean_30d, high_30d": "the machine's price over that time; a mean weighs each price by how long it stood",
         "history_days": "days of prices the 30-day figures rest on",
-        "score": "1 to 10, AWS's guess that a request for ANY type of score_group gets one machine in that zone now; null: no answer",
+        "score": "1 to 10, AWS's guess that a request for ANY type of score_group gets one machine in that zone now; null: no answer, or score_types is under 3",
+        "score_types": "how many types of score_group the zone offers; AWS scores fewer than 3 low whatever the capacity",
         "score_at": "when that score was read (UTC)",
     },
 }
@@ -93,17 +96,20 @@ def over_window(series, now, days):
     return (total / seconds if seconds else None), highest, seconds / DAY
 
 
-def read_region(region, types, now):
-    """(rows, types the region does not offer). A row has everything but its score."""
+def read_region(region, now):
+    """(rows, types on the list the region does not offer). A row has everything but its score."""
+    group_of = {t: name for name, g in GROUPS.items() for t in g["types"]}
+    wanted = set(group_of).union(*(g["also"] for g in GROUPS.values()))
     client = ec2(region)
     zone_ids = {z["ZoneName"]: z["ZoneId"]
                 for z in client.describe_availability_zones(AllAvailabilityZones=False)["AvailabilityZones"]}
     offered = set()
     for page in client.get_paginator("describe_instance_type_offerings").paginate(
-            LocationType="availability-zone", Filters=[{"Name": "instance-type", "Values": sorted(types)}]):
+            LocationType="availability-zone", Filters=[{"Name": "instance-type", "Values": sorted(wanted)}]):
         offered.update((o["InstanceType"], o["Location"]) for o in page["InstanceTypeOfferings"])
-    here = sorted({t for t, _ in offered})
-    missing = sorted(set(types) - set(here))
+    listed = sorted((t, zone) for t, zone in offered if t in group_of)
+    here = sorted({t for t, _ in listed})
+    missing = sorted(set(group_of) - set(here))
     if not here:
         return [], missing
     cores = {t["InstanceType"]: t["VCpuInfo"]["DefaultCores"]
@@ -116,7 +122,7 @@ def read_region(region, types, now):
         for p in page["SpotPriceHistory"]:
             history.setdefault((p["InstanceType"], p["AvailabilityZone"]), []).append((p["Timestamp"], float(p["SpotPrice"])))
     rows = []
-    for t, zone in sorted(offered):
+    for t, zone in listed:
         series = sorted(history.get((t, zone), []))
         price = series[-1][1] if series else None
         row = {"type": t, "region": region, "zone": zone, "zone_id": zone_ids.get(zone), "cores": cores[t],
@@ -126,6 +132,9 @@ def read_region(region, types, now):
             row["mean_%dd" % days] = round(mean, 4) if mean is not None else None
             row["high_%dd" % days] = highest
         row["history_days"] = round(covered, 1)   # of the longest window, the last one
+        group = GROUPS[group_of[t]]
+        row["score_group"] = group_of[t]
+        row["score_types"] = sum((other, zone) in offered for other in set(group["types"] + group["also"]))
         rows.append(row)
     return rows, missing
 
@@ -172,29 +181,36 @@ def read_scores(before, now):
 
 def survey(before, now):
     """The record. `before` is the one it replaces ({} when there is none)."""
-    types = sorted({t for g in GROUPS.values() for t in g["types"]})
     regions, zones = {}, []
     for region in [r for together in REGION_SETS for r in together]:
         try:
-            rows, missing = read_region(region, types, now)
+            rows, missing = read_region(region, now)
             zones += rows
             regions[region] = {"not_offered": missing}
         except Exception as error:   # one region's failure must not hide the others
             log_failure(region, error)
             regions[region] = {"error": error_code(error)}
     questions = read_scores(before.get("score_questions", {}), now)
-    group_of = {t: name for name, g in GROUPS.items() for t in g["types"]}
     answers = {(group, r): questions[name] for name, (group, _, together) in score_questions().items() for r in together}
     for row in zones:
-        row["score_group"] = group_of[row["type"]]
         answer = answers[row["score_group"], row["region"]]
-        row["score"], row["score_at"] = answer["scores"].get(row["zone_id"]), answer["read_at"]
+        row["score"] = answer["scores"].get(row["zone_id"]) if row["score_types"] >= SCORE_TYPES else None
+        row["score_at"] = answer["read_at"]
     return {"generated_at": stamp(now), "format": FORMAT, "regions": regions, "score_questions": questions, "zones": zones}
 
 
 def is_complete(record, now):
-    return (not any("error" in r for r in record["regions"].values())
-            and all(q["read_at"] and now - parse(q["read_at"]) < SCORE_STALE for q in record["score_questions"].values()))
+    """Every region was read and has a price, and each group that can be scored in a region has a score there, no older
+    than three hours. An answer with nothing in it counts as none."""
+    for region in record["regions"]:
+        rows = [z for z in record["zones"] if z["region"] == region]   # none when the region could not be read
+        if all(z["price"] is None for z in rows):
+            return False
+        scored = {z["score_group"] for z in rows
+                  if z["score"] is not None and now - parse(z["score_at"]) < SCORE_STALE}
+        if {z["score_group"] for z in rows if z["score_types"] >= SCORE_TYPES} - scored:
+            return False
+    return True
 
 
 def previous(s3):

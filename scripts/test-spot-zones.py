@@ -36,6 +36,7 @@ class AWS:
 
     def __init__(self):
         self.down, self.no_scores, self.asked, self.object, self.no_price = set(), False, [], None, set()
+        self.unscored, self.not_offered = set(), set()   # regions the score answer leaves out; (type, region)
 
     def client(self, service, region_name=None, config=None):
         return FakeS3(self) if service == "s3" else FakeEC2(self, region_name)
@@ -67,8 +68,10 @@ class FakeEC2:
         return {"AvailabilityZones": [{"ZoneName": n, "ZoneId": i} for n, i in self.recorded["zones"].items()]}
 
     def describe_instance_type_offerings(self, LocationType, Filters):
-        for t, zone in self.recorded["offered"]:   # one to a page
-            if t in Filters[0]["Values"]:
+        # Recorded for the two listed types. The others of a group stand wherever the listed one does, as they did.
+        others = {t: g["also"] for g in GROUPS.values() for t in g["types"]}
+        for t, zone in [(t, z) for first, z in self.recorded["offered"] for t in [first, *others[first]]]:   # one to a page
+            if t in Filters[0]["Values"] and (t, self.region) not in self.aws.not_offered:
                 yield {"InstanceTypeOfferings": [{"InstanceType": t, "Location": zone}]}
 
     def describe_instance_types(self, InstanceTypes):
@@ -89,7 +92,7 @@ class FakeEC2:
             raise Refused("MaxConfigLimitExceeded")
         recorded = next(v for t, v in RECORDED["scores"].items() if t in InstanceTypes)
         return {"SpotPlacementScores": [{"AvailabilityZoneId": z, "Region": r, "Score": s}
-                                        for z, r, s in recorded if r in RegionNames]}
+                                        for z, r, s in recorded if r in RegionNames and r not in self.aws.unscored]}
 
 
 class Case(unittest.TestCase):
@@ -130,7 +133,7 @@ class Record(Case):
         self.assertEqual(self.row("c8g.metal-48xl", "us-west-1c"), {
             "type": "c8g.metal-48xl", "region": "us-west-1", "zone": "us-west-1c", "zone_id": "usw1-az3", "cores": 192,
             "price": 0.9516, "core_hour": 0.004956, "mean_7d": 0.9516, "high_7d": 0.9516, "mean_30d": 0.9516,
-            "high_30d": 0.9516, "history_days": 30.0, "score_group": "arm",
+            "high_30d": 0.9516, "history_days": 30.0, "score_group": "arm", "score_types": 3,
             "score": next(s for z, _, s in RECORDED["scores"]["c8g.metal-48xl"] if z == "usw1-az3"),
             "score_at": "2027-01-01T19:20:00Z"})
         self.assertEqual(metric["Complete"], 1)
@@ -226,6 +229,30 @@ class Scores(Case):
         _, metric = self.run_at()
         row = self.row("c8g.metal-48xl", "us-west-1c")
         self.assertEqual((row["price"], row["score"], row["score_at"], metric["Complete"]), (0.9516, None, None, 0))
+
+
+    def test_a_zone_with_fewer_than_three_types_of_the_group_has_no_score_and_says_why(self):
+        # us-west-1 on 2027-01-01: c7a.8xlarge without m7a and r7a, scored 1 and 2 beside 9 everywhere in us-west-2.
+        self.aws.not_offered = {("m8g.metal-48xl", "us-west-1"), ("r8g.metal-48xl", "us-west-1")}
+        _, metric = self.run_at()
+        row = self.row("c8g.metal-48xl", "us-west-1a")
+        self.assertEqual((row["score"], row["score_types"]), (None, 1))
+        self.assertEqual(self.row("c8g.metal-48xl", "us-west-2a")["score"], 9)
+        self.assertEqual(metric["Complete"], 1)
+
+
+class EmptyAnswers(Case):
+    """AWS answers without an error and with nothing in it."""
+
+    def test_a_region_without_scores_offers_or_prices_is_not_complete(self):
+        everything = {(t, zone) for t, zone in RECORDED["regions"]["us-west-1"]["offered"]}
+        for name, value in (("unscored", {"us-west-1"}), ("no_price", everything),
+                            ("not_offered", {(t, "us-west-1") for g in GROUPS.values() for t in g["types"]})):
+            with self.subTest(name):
+                self.aws.object = None
+                with mock.patch.object(self.aws, name, value):
+                    _, metric = self.run_at()
+                self.assertEqual(metric["Complete"], 0)
 
 
 class Terraform(unittest.TestCase):

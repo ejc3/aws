@@ -14,7 +14,8 @@
 #     used". No number is given. So what counts is how many different questions are asked, not how often: this asks the
 #     same eight (four groups, two sets of regions) all day, and leaves the rest to `pbox capacity` and the nightly survey.
 #   - "you must specify at least three different instance types, otherwise Amazon EC2 will return a low Spot placement
-#     score". So a score speaks for a group of like types, never for one type.
+#     score". So a score speaks for a group of like types, never for one type, and a zone that offers fewer than three
+#     of them has none (c7a.8xlarge in us-west-1, which has neither m7a nor r7a).
 #
 # WHY S3: the record is about 50 KB. Its rows alone, without field names, are 11 KB, over the 8 KB of an SSM parameter.
 #
@@ -193,7 +194,7 @@ resource "aws_lambda_permission" "spot_zones" {
 }
 
 # One alarm for everything that makes the record unfit: too old (no run wrote one: no datapoint, filled with 0), a region
-# missing from it, or scores that cannot be renewed. One good record in the 15 minutes keeps it quiet.
+# missing from it or answered with nothing, or scores that cannot be renewed. One good record in the 15 minutes keeps it quiet.
 resource "aws_cloudwatch_metric_alarm" "spot_zones" {
   alarm_name          = "spot-zones-old-or-incomplete"
   alarm_description   = "For 15 minutes no complete record of Spot prices was written: it is old, lacks a US region, or its placement scores are over three hours old. Whoever starts machines from it uses its usual region meanwhile. Read /aws/lambda/spot-zones: \"failed\" names the region or question."
