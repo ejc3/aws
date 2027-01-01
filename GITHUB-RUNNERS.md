@@ -1566,6 +1566,32 @@ is served.
   to testing on the host installs them with its setup steps.
 - **Turn off:** set the variable to 0.
 
+### Packing hosts (dolphin-labs, off by default)
+
+One large Spot machine runs many of dolphin-labs' jobs, each in a VM cloned from a warm snapshot of `main`, used once and
+destroyed (dolphin-labs#14508). In December 2026 its one-job machines held 258 cores on average and used 76.
+`var.dolphin_packing_max_hosts` (default 0, at most 4) is the switch. **Only the host's side is here so far: nothing
+launches a host, whatever the variable says.**
+
+- **The rule** is one function, `may_take()` in `runner-app/packing.py`: the host's state and what is known of the job in,
+  yes or no and the reservation out. Today a fixed factor over cores (3) and memory (1.5), and no new job with under 24 GB
+  free. The launcher asks it before it sends a job, and the host once more before it starts the VM.
+- **The host** (`packing_host.py`) reads its own items in the packing table and its own single-use registrations
+  (`/github-runner/bootstrap/<VM name>`, tagged with its ARN like any machine's). The registration goes to the VM on
+  standard input. The host runs no job's code and holds no GitHub credential that outlives a job.
+- **Clip and run again** is one action, `clip()`: the VM is stopped (its runner is interrupted first, so that GitHub hears
+  at once), its item says `no_verdict` and `run_again`. Only the memory guard uses it: under 8 GB free, the VM over its
+  share that started last. The second run reserves more; clipped twice, the job gets a machine of its own.
+- **Isolation.** The firewall refuses every unprivileged user of the host the metadata service, the host's own addresses
+  and all private ones. On every boot two VMs of the real snapshot try each of those, and each other
+  (`packing_probe.sh`), before the first job: one that gets through, or a probe that cannot run, and the host leaves.
+- **Record.** Each VM's cores and memory every second, with the host's, in S3 under
+  `usage/v1/repo=/workflow=/job=/<day>/`, with the outcome. A running VM's record so far is stored every minute under
+  `usage/live/`, for a host that vanishes.
+- **Leaving.** After 10 minutes without a job, at 6 hours of age, or on AWS's Spot notice the host takes no more jobs, and
+  powers off when its last VM is gone. On a Spot notice, VMs still running 25 seconds before the end are stopped, with
+  `run_again`.
+
 ### Unprivileged user namespaces
 
 Every app runner host (`runner-app/bootstrap.sh`, on each boot) and every autoscaled runner (`runner-autoscale.tf`)

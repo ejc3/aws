@@ -327,6 +327,14 @@ data "archive_file" "runner_app" {
     content  = file("${path.module}/runner-app/bootstrap.sh")
     filename = "bootstrap.sh"
   }
+  # The packing host (dolphin-labs#14508): the rule both sides use, and the files the host's user data carries.
+  dynamic "source" {
+    for_each = toset(["packing.py", "packing_host.py", "packing_vm.sh", "packing_probe.sh", "packing_boot.sh"])
+    content {
+      content  = file("${path.module}/runner-app/${source.value}")
+      filename = source.value
+    }
+  }
 }
 
 resource "aws_iam_role" "runner_app_lambda" {
@@ -666,7 +674,9 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
 }
 
 locals {
-  runner_app_env = var.enable_github_runner ? {
+  runner_app_env = var.enable_github_runner ? merge(var.dolphin_packing_max_hosts == 0 ? {} : {
+    DOLPHIN_PACKING_MAX = tostring(var.dolphin_packing_max_hosts) # absent at 0: the environment is near its 4 KB
+    }, {
     # Lambda's environment is 4 KB in all. peak_max and peak_max_vcpus are for the alarms only, and the size lists are
     # the same for every repo: they go once, in REPO_SHARED, which the controller folds into each repo's config.
     REPOS             = jsonencode({ for repo, c in local.runner_app_config : repo => { for k, v in c : k => v if !contains(["peak_max", "peak_max_vcpus", "sizes", "vcpus"], k) } })
@@ -706,7 +716,7 @@ locals {
     VCPU_HOUR_USD = tostring(local.runner_cost.vcpu_hour_usd)
     HOST_HOUR_USD = tostring(local.runner_cost.host_hour_usd)
     REGION_COST   = jsonencode(local.runner_cost.regions)
-  } : {}
+  }) : {}
 }
 
 resource "aws_lambda_function" "runner_app" {
@@ -1766,6 +1776,17 @@ variable "dolphin_nested_kvm_max_runners" {
   validation {
     condition     = var.dolphin_nested_kvm_max_runners >= 0 && var.dolphin_nested_kvm_max_runners <= 4 && floor(var.dolphin_nested_kvm_max_runners) == var.dolphin_nested_kvm_max_runners
     error_message = "dolphin_nested_kvm_max_runners must be an integer between 0 and 4."
+  }
+}
+
+variable "dolphin_packing_max_hosts" {
+  description = "Maximum packing hosts for dolphin-labs-hq/dolphin-labs: one large Spot machine that runs many CI jobs, each in a VM of its own (dolphin-labs#14508). 0, the default, is off"
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.dolphin_packing_max_hosts >= 0 && var.dolphin_packing_max_hosts <= 4 && floor(var.dolphin_packing_max_hosts) == var.dolphin_packing_max_hosts
+    error_message = "dolphin_packing_max_hosts must be an integer between 0 and 4."
   }
 }
 
