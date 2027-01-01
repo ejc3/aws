@@ -12,14 +12,14 @@
 #   - "We can limit the number of new request configurations within a 24-hour period if we detect patterns not associated
 #     with the intended use [...]. If you reach the limit, you can retry the request configurations that you've already
 #     used". No number is given. So what counts is how many different questions are asked, not how often: this asks the
-#     same eight (four groups, two sets of regions) all day, and leaves the rest to `pbox capacity` and the nightly survey.
+#     same ten (five groups, two sets of regions) all day, and leaves the rest to `pbox capacity` and the nightly survey.
 #   - "you must specify at least three different instance types, otherwise Amazon EC2 will return a low Spot placement
 #     score". So a score speaks for a group of like types, never for one type, and a zone that offers fewer than three
-#     of them has none (c7a.8xlarge in us-west-1, which has neither m7a nor r7a).
+#     of them has none (us-west-1: c7a.8xlarge without m7a and r7a, and c8g.metal without c8gn and c8gd).
 #
-# WHY S3: the record is about 50 KB. Its rows alone, without field names, are 11 KB, over the 8 KB of an SSM parameter.
+# WHY S3: the record is about 77 KB. Its rows alone, without field names, are 16 KB, over the 8 KB of an SSM parameter.
 #
-# COST: about $1.50 a month. Lambda about $1 (8,900 runs, reckoned at 20 s and 512 MB; the run took 13 s from a dev box),
+# COST: about $2 a month. Lambda about $1.50 (8,900 runs, reckoned at 25 s and 512 MB; the run took 16 s from a dev box),
 # the metric $0.30, the alarm $0.10, S3 requests $0.05. The EC2 questions are free.
 #
 # READERS: the bucket policy names them. The manager's role is added there when it exists (modules/runner-keeper, #1843).
@@ -35,8 +35,12 @@ variable "spot_zones_groups" {
     also  = optional(list(string), [])
   }))
   default = {
-    "arm-metal-24xl" = { types = ["m8g.metal-24xl", "c8g.metal-24xl", "r8g.metal-24xl", "m8gd.metal-24xl", "c8gd.metal-24xl"] }
-    "arm-metal-48xl" = { types = ["m8g.metal-48xl", "c8g.metal-48xl", "r8g.metal-48xl", "m8gd.metal-48xl", "c8gd.metal-48xl"] }
+    # Graviton4 bare metal by memory a core (x8g has 16 GB). Both sizes together: of one size, most regions offer only two
+    # types with 4 GB a core (m8g, m8gd), and us-west-1 only two with 8 GB.
+    "arm-metal-2gb" = { types = ["c8g.metal-24xl", "c8gn.metal-24xl", "c8gd.metal-24xl", "c8g.metal-48xl", "c8gn.metal-48xl", "c8gd.metal-48xl"] }
+    "arm-metal-4gb" = { types = ["m8g.metal-24xl", "m8gd.metal-24xl", "m8g.metal-48xl", "m8gd.metal-48xl"] }
+    "arm-metal-8gb" = { types = ["r8g.metal-24xl", "r8gd.metal-24xl", "x8g.metal-24xl", "r8g.metal-48xl", "r8gd.metal-48xl", "x8g.metal-48xl"] }
+
     "amd-metal-24xl" = { types = ["c8a.metal-24xl"], also = ["m8a.metal-24xl", "r8a.metal-24xl"] }
     "amd-8xlarge"    = { types = ["c7a.8xlarge"], also = ["m7a.8xlarge", "r7a.8xlarge"] }
   }
