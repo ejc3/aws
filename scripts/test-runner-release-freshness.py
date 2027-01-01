@@ -31,13 +31,21 @@ class FreshnessTests(unittest.TestCase):
 
     def test_app_runner_pin_is_watched_and_matches_fcvm(self):
         app = freshness.pinned_app_version((ROOT / "runner-app" / "bootstrap.sh").read_text())
+        warm_tiny = freshness.pinned_app_version((ROOT / "runner-warm-tiny" / "bootstrap.sh").read_text())
+        mac = freshness.pinned_mac_version((ROOT / "scripts" / "mac-vm-setup.sh").read_text())
         fcvm = freshness.pinned_version((ROOT / "runner-autoscale.tf").read_text())
         self.assertEqual(app, fcvm, "both fleets must pin one runner version: the check watches it for both")
+        self.assertEqual(warm_tiny, fcvm, "warm-tiny must pin the same runner version")
+        self.assertEqual(mac, fcvm, "mac-vm-setup.sh must pin the same runner version")
         self.assertEqual(freshness.pinned_versions(), fcvm)
         for body in ("RUNNER_VERSION=$(curl example)", "RUNNER_VERSION='latest'",
                      "RUNNER_VERSION='2.337.0'\nRUNNER_VERSION='2.338.0'", ""):
             with self.assertRaises(ValueError):
                 freshness.pinned_app_version(body)
+        for body in ("RUNNER_VERSION=$(curl example)", "RUNNER_VERSION=latest",
+                     "RUNNER_VERSION=2.337.0\nRUNNER_VERSION=2.338.0", ""):
+            with self.assertRaises(ValueError):
+                freshness.pinned_mac_version(body)
 
     def test_current_stable_passes_despite_newer_draft_and_prerelease(self):
         self.assertEqual(freshness.assess("2.337.0", [release(),
