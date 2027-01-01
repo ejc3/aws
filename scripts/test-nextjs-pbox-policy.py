@@ -93,6 +93,14 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(path.stat().st_ino, inode)
 
+    def test_installer_skips_unconverged_accounts_and_fails_closed_on_missing_config(self):
+        installer = (HERE / "nextjs-pbox-policy-install.sh").read_text()
+        self.assertIn("Missing or invalid Next.js host config", installer)
+        self.assertIn('[[ -L "$config" || ! -f "$config" ]]', installer)
+        self.assertIn("jq -e '.users | type == \"object\"'", installer)
+        self.assertIn("jq -e --arg account \"$account\" '.users | has($account)'", installer)
+        self.assertIn("Skipping Next.js guest not yet converged by setup-sync", installer)
+
 
 if __name__ == "__main__":
     unittest.main(buffer=True)

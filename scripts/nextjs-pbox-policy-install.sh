@@ -21,13 +21,27 @@ ready() {
 
 pbox_policy=$(base64 -w0 "$directory/nextjs-pbox-policy.md")
 member_policy=$({ cat "$directory/nextjs-pbox-policy.md"; echo; cat "$directory/antigravity-models.md"; } | base64 -w0)
+config=${NEXTJS_CT_CONFIG:-/etc/nextjs-ct/config.json}
+if [[ -L "$config" || ! -f "$config" ]] || ! /usr/bin/jq -e '.users | type == "object"' "$config" >/dev/null; then
+    printf 'Missing or invalid Next.js host config: %s\n' "$config" >&2
+    exit 1
+fi
 rc=0
 for account in "$@"; do
     case "$account" in
         colton|connor|colin) policy=$member_policy ;;
         *) policy=$pbox_policy ;;
     esac
-    if ! [[ "$account" =~ ^[a-z][a-z0-9_-]*$ ]] || ! ready "$account"; then
+    if ! [[ "$account" =~ ^[a-z][a-z0-9_-]*$ ]]; then
+        printf 'Invalid Next.js guest account name: %s\n' "$account" >&2
+        rc=1
+        continue
+    fi
+    if ! /usr/bin/jq -e --arg account "$account" '.users | has($account)' "$config" >/dev/null; then
+        printf 'Skipping Next.js guest not yet converged by setup-sync: %s\n' "$account" >&2
+        continue
+    fi
+    if ! ready "$account"; then
         printf 'Expected Next.js guest or home is not ready: %s\n' "$account" >&2
         rc=1
         continue

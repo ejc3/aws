@@ -128,6 +128,9 @@ class HostScriptTests(unittest.TestCase):
             re.findall(r"cloudflare_zero_trust_access_service_token\.(\w+)\[0\]\.id", clients),
             ["dolphin_ssh_dave"],
         )
+        wildcard = dz.split('resource "cloudflare_zero_trust_access_application" "dolphin_labs" {', 1)[1].split("\n}\n", 1)[0]
+        self.assertNotIn("dolphin_ssh_clients", wildcard)
+        self.assertNotIn("dolphin_ssh_dave", wildcard)
         pol = dz.split('resource "aws_secretsmanager_secret_policy" "dolphin_ssh_dave" {', 1)[1].split("\n}\n", 1)[0]
         self.assertIn("local.games_mp_admin_principals", pol)
         self.assertIn('Effect    = "Deny"', pol)
