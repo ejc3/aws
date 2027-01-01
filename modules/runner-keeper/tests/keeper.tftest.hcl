@@ -16,6 +16,7 @@ mock_provider "aws" {
 }
 
 mock_provider "random" {}
+mock_provider "tls" {}
 
 override_resource {
   target = aws_dynamodb_table.record
@@ -35,6 +36,18 @@ override_resource {
 override_resource {
   target = aws_ssm_parameter.record_key
   values = { arn = "arn:aws:ssm:us-east-2:111122223333:parameter/runner-keeper/record-key" }
+}
+override_resource {
+  target = aws_ssm_parameter.machine_key
+  values = { arn = "arn:aws:ssm:us-east-2:111122223333:parameter/runner-keeper/machine-key" }
+}
+override_resource {
+  target = aws_security_group.keeper
+  values = { id = "sg-example-keeper" }
+}
+override_resource {
+  target = aws_security_group.machine
+  values = { id = "sg-example-machine" }
 }
 override_resource {
   target = aws_cloudwatch_log_group.keeper
@@ -74,9 +87,7 @@ variables {
   keeper = {
     image          = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     runner_version = "2.999.0"
-    machines       = ["example-machine"]
-    ask            = ["example-ask", "{id}"]
-    end            = ["example-end", "{id}"]
+    machines       = [{ id = "example-machine", address = "192.0.2.1", host_key = "ssh-ed25519 AAAA" }]
   }
   account_id    = "111122223333"
   vpc_id        = "vpc-example"
@@ -96,7 +107,7 @@ run "off_runs_nothing_and_rings_nothing" {
   command = plan
   variables {
     enabled = false
-    keeper  = { image = "", runner_version = "", machines = [], ask = [], end = [] }
+    keeper  = { image = "", runner_version = "", machines = [] }
   }
   assert {
     condition = alltrue([for made in [
@@ -139,22 +150,44 @@ run "on" {
 
   # Each role's rights, whole: what is not here is refused.
   assert {
-    condition = { for s in jsondecode(aws_iam_role_policy.keeper.policy).Statement : s.Sid => [s.Effect, flatten([s.Action]), s.Resource] } == {
+    condition = { for s in jsondecode(aws_iam_role_policy.keeper.policy).Statement : s.Sid => [s.Effect, flatten([s.Action]), s.Resource, try(s.Condition, null)] } == {
       OwnTable = ["Allow", ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem", "dynamodb:Scan"],
-      "arn:aws:dynamodb:us-east-2:111122223333:table/runner-keeper"]
-      AskForARegistration = ["Allow", ["lambda:InvokeFunction"], "arn:aws:lambda:us-west-1:111122223333:function:runner-keeper-desk"]
+      "arn:aws:dynamodb:us-east-2:111122223333:table/runner-keeper", null]
+      AskForARegistration = ["Allow", ["lambda:InvokeFunction"], "arn:aws:lambda:us-west-1:111122223333:function:runner-keeper-desk", null]
+      LookAtMachines = ["Allow", ["ec2:DescribeInstances", "ec2:DescribeInstanceStatus"], "*",
+      { StringEquals = { "aws:RequestedRegion" = "us-east-2" } }]
+      EndAMachine = ["Allow", ["ec2:TerminateInstances"], "arn:aws:ec2:us-east-2:111122223333:instance/*",
+      { StringEquals = { "aws:ResourceTag/runner-keeper-machine" = "true" } }]
     }
-    error_message = "The program has its table and the desk: no secret, no key, no other table, and not the watch."
+    error_message = "The program has its table, the desk, and the end of a machine with the tag: no secret, no key, no other table, and not the watch."
+  }
+  # The way to a machine: from the keepers' group to the machines', one port, and nothing else comes in to either.
+  assert {
+    condition = (aws_vpc_security_group_ingress_rule.machine.security_group_id == "sg-example-machine" &&
+      aws_vpc_security_group_ingress_rule.machine.referenced_security_group_id == "sg-example-keeper" &&
+      aws_vpc_security_group_ingress_rule.machine.from_port == 22 && aws_vpc_security_group_ingress_rule.machine.to_port == 22 &&
+      toset([for rule in aws_security_group.keeper.egress : join(" ", concat([tostring(rule.from_port), tostring(rule.to_port)],
+      tolist(coalesce(rule.cidr_blocks, [])), tolist(coalesce(rule.security_groups, []))))]) ==
+    toset(["443 443 0.0.0.0/0", "22 22 sg-example-machine"]))
+    error_message = "ssh goes from the keepers to the machines' group, and nowhere else."
+  }
+  assert {
+    condition = (jsondecode(jsondecode(aws_ecs_task_definition.keeper[0].container_definitions)[0].environment[0].value).end ==
+      ["node", "end.cjs", "us-east-2", "sg-example-machine", "{id}", "{silence}"] &&
+      jsondecode(jsondecode(aws_ecs_task_definition.keeper[0].container_definitions)[0].environment[0].value).ssh.dir ==
+    jsondecode(aws_ecs_task_definition.keeper[0].container_definitions)[0].mountPoints[0].containerPath)
+    error_message = "A machine is ended by the program that looks at it first, and the key's folder is the volume."
   }
   assert {
     condition = { for s in jsondecode(aws_iam_role_policy.start.policy).Statement : s.Sid => [s.Effect, flatten([s.Action]), s.Resource] } == {
       SignIn = ["Allow", ["ecr:GetAuthorizationToken"], "*"]
       Pull = ["Allow", ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"],
       "arn:aws:ecr:us-east-2:111122223333:repository/runner-keeper"]
-      RecordKey = ["Allow", ["ssm:GetParameters"], "arn:aws:ssm:us-east-2:111122223333:parameter/runner-keeper/record-key"]
-      OwnLog    = ["Allow", ["logs:CreateLogStream", "logs:PutLogEvents"], "arn:aws:logs:us-west-1:111122223333:log-group:/runner-keeper/keeper:log-stream:*"]
+      Keys = ["Allow", ["ssm:GetParameters"], ["arn:aws:ssm:us-east-2:111122223333:parameter/runner-keeper/record-key",
+      "arn:aws:ssm:us-east-2:111122223333:parameter/runner-keeper/machine-key"]]
+      OwnLog = ["Allow", ["logs:CreateLogStream", "logs:PutLogEvents"], "arn:aws:logs:us-west-1:111122223333:log-group:/runner-keeper/keeper:log-stream:*"]
     }
-    error_message = "ECS's start has the image, the record's key and the log."
+    error_message = "ECS's start has the image, the two keys and the log."
   }
   assert {
     condition = { for s in jsondecode(aws_iam_role_policy.desk.policy).Statement : s.Sid => [s.Effect, flatten([s.Action]), s.Resource] } == {
@@ -176,8 +209,8 @@ run "on" {
   assert {
     condition = (aws_ecs_task_definition.keeper[0].task_role_arn == aws_iam_role.keeper.arn &&
       aws_ecs_task_definition.keeper[0].execution_role_arn == aws_iam_role.start.arn &&
-    !strcontains(jsonencode(jsondecode(aws_ecs_task_definition.keeper[0].container_definitions)[0].environment), "RECORD_KEY"))
-    error_message = "The program runs with its own role, and the key comes from where it rests."
+    !strcontains(jsonencode(jsondecode(aws_ecs_task_definition.keeper[0].container_definitions)[0].environment), "_KEY"))
+    error_message = "The program runs with its own role, and the keys come from where they rest."
   }
   assert {
     condition = alltrue([for role in [aws_iam_role.keeper, aws_iam_role.start] :
@@ -190,7 +223,8 @@ run "an_image_by_tag_is_refused" {
   command = plan
   variables {
     keeper = {
-      image = "latest", runner_version = "2.999.0", machines = ["example-machine"], ask = ["example-ask"], end = ["example-end"]
+      image    = "latest", runner_version = "2.999.0"
+      machines = [{ id = "example-machine", address = "192.0.2.1", host_key = "ssh-ed25519 AAAA" }]
     }
   }
   expect_failures = [aws_ecs_task_definition.keeper]
@@ -201,7 +235,7 @@ run "a_keeper_without_a_machine_is_refused" {
   variables {
     keeper = {
       image    = "sha256:0000000000000000000000000000000000000000000000000000000000000000", runner_version = "2.999.0"
-      machines = [], ask = ["example-ask"], end = ["example-end"]
+      machines = [{ id = "example-machine", address = "192.0.2.1", host_key = "ssh-ed25519 AAAA", leaving = true }]
     }
   }
   expect_failures = [aws_ecs_task_definition.keeper]

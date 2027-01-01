@@ -174,23 +174,24 @@ class AlarmTests(unittest.TestCase):
 class StartTests(unittest.TestCase):
     """The task's command, as Terraform renders it, in sh. `node` is a stand-in that tells what it was given."""
 
-    def test_the_config_and_the_key_reach_the_program_and_nothing_else_holds_them(self):
+    def test_the_config_and_the_keys_reach_the_program_and_nothing_else_holds_them(self):
         text = re.search(r'start = <<-EOT\n(.*?)\n  EOT', (MODULE / 'main.tf').read_text(), re.S)[1]
         self.assertNotIn('${', text)
         start = re.sub(r'^    ', '', text, flags=re.M) + '\n'
-        config = json.dumps({'ask': ['sh', '-c', 'echo "$HOME" `id` $(id) \\ {id}'], 'long': 'x' * 20_000})
+        config = json.dumps({'end': ['sh', '-c', 'echo "$HOME" `id` $(id) \\ {id}'], 'long': 'x' * 20_000})
         with tempfile.TemporaryDirectory(prefix='runner-keeper-') as tmp:
             node = Path(tmp, 'node')
             node.write_text(f'#!{sys.executable} -S\nimport json, os, sys\nprint(json.dumps([sys.argv[1:], open(sys.argv[-1]).read(), '
                             'sys.stdin.read(), dict(os.environ)]))\n')
             node.chmod(0o755)
             out = subprocess.run(['sh', '-c', start], capture_output=True, text=True, check=True, timeout=60, env={
-                'PATH': f'{tmp}:{os.environ["PATH"]}', 'RECORD_KEY': 'a2V5+/==', 'KEEPER_CONFIG': config}).stdout
+                'PATH': f'{tmp}:{os.environ["PATH"]}', 'RECORD_KEY': 'a2V5+/==', 'MACHINE_KEY': 'c3No+/==', 'KEEPER_CONFIG': config}).stdout
         args, read, said, env = json.loads(out)
         self.assertEqual(args, ['keeper.cjs', 'serve', '/dev/fd/3'])
         self.assertEqual(read, config + '\n')
-        self.assertEqual(said, 'a2V5+/==\n')
-        self.assertNotIn('a2V5', json.dumps(env))
+        self.assertEqual(said, 'a2V5+/==\nc3No+/==\n')
+        for held in ('a2V5', 'c3No'):
+            self.assertNotIn(held, json.dumps(env))
         self.assertNotIn('KEEPER_CONFIG', env)
 
 
