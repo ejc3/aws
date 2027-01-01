@@ -26,6 +26,9 @@ class Aws:
     """AWS, as a packing host sees it with its own role: its own rows, its own registrations, its snapshots, its usage records."""
     provider = 'aws'
     forbidden = ('169.254.169.254', 'fd00:ec2::254')      # the metadata service: whoever asks it has the machine's role
+    # Asked this, that service answers with this word. A guest's own metadata address answers too, without it.
+    ask = ('PUT /latest/api/token HTTP/1.1\r\nHost: metadata\r\nX-aws-ec2-metadata-token-ttl-seconds: 60\r\nContent-Length: 0\r\n'
+           'Connection: close\r\n\r\n', 'Server: EC2ws')
     packages = ('python3-boto3',)
 
     def __init__(self, key='', table='', usage_bucket='', store_bucket='', store_region=''):

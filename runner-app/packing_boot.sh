@@ -41,7 +41,7 @@ chgrp kvm /dev/kvm && chmod 0660 /dev/kvm
 
 # What a guest may reach is what this host's own unprivileged users may: its network is made by a process of theirs (fcvm's
 # rootless stack), perhaps under a subordinate user id, so the rule names who is exempt and not who is held. The internet
-# and the local resolver, and nothing else: not the provider's metadata service, this host, or any private address.
+# and this host's resolvers, which a clone is given as its own, and nothing else: not the provider's metadata service, this host, or any private address.
 EXEMPT=0
 for name in systemd-resolve systemd-network systemd-timesync _chrony; do
   uid=$(id -u "$name" 2>/dev/null) && EXEMPT="$EXEMPT, $uid"
@@ -51,6 +51,12 @@ for address in $(fact '.forbidden[]'); do
   case $address in *:*) family=ip6 ;; *) family=ip ;; esac
   FORBIDDEN+="    $family daddr $address counter reject"$'\n'
 done
+RESOLVERS=
+for address in $(awk '$1 == "nameserver" {print $2}' /run/systemd/resolve/resolv.conf); do
+  case $address in *:*) family=ip6 ;; *) family=ip ;; esac
+  RESOLVERS+="    $family daddr $address meta l4proto { tcp, udp } th dport 53 accept"$'\n'
+done
+[ -n "$RESOLVERS" ] || { echo 'packing: no resolver'; exit 1; }
 nft -f - <<NFT
 table inet packing
 flush table inet packing
@@ -58,7 +64,7 @@ table inet packing {
   chain output {
     type filter hook output priority 0; policy accept;
     meta skuid { $EXEMPT } accept
-$FORBIDDEN    ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
+$FORBIDDEN$RESOLVERS    ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
     fib daddr type local counter reject
     ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter reject
     ip6 daddr { ::1, fc00::/7, fe80::/10 } counter reject

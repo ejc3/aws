@@ -90,13 +90,15 @@ class Machine:
             return None
 
     def hold(self, size, addresses):
-        """Fetch a snapshot and keep its memory for all its VMs, by a unit that lives as long as the host. Returns the file
-        with the one line that `snapshot hold` prints once all of it is here."""
+        """Fetch a snapshot and keep its memory for all its VMs, by a unit that lives as long as the host. Returns what
+        `snapshot hold` prints once all of it is here: the path every VM's `--memory-base` takes."""
         given, held = (os.path.join(self.root, 'run/packing', f'{size}.{kind}') for kind in ('from', 'held'))
         os.makedirs(os.path.dirname(given), exist_ok=True)
         with open(given, 'w', opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
             json.dump(addresses, f)
         shutil.chown(given, USER)
+        if os.path.exists(held):
+            os.unlink(held)       # the unit writes into the file that is there, without emptying it
         unit = f'packing-hold-{size}.service'
         subprocess.run(
             ['systemd-run', '--quiet', f'--unit={unit}', f'--uid={USER}', f'--gid={USER}', '-p', f'StandardOutput=file:{held}',
@@ -104,12 +106,14 @@ class Machine:
              '/usr/local/bin/fcvm', 'snapshot', 'hold', '--from', given], check=True, timeout=30)
         until = time.monotonic() + 900
         while time.monotonic() < until:
-            if os.path.exists(held) and '"memory_base"' in self.read(held):
-                return held
+            said = self.read(held).splitlines() if os.path.exists(held) else []
+            for line in said:
+                if line.startswith('{') and '"memory_base"' in line:
+                    return json.loads(line)['memory_base']
             if subprocess.run(['systemctl', 'is-active', '--quiet', unit], timeout=20).returncode:
                 break
             time.sleep(1)
-        raise RuntimeError(f'the snapshot for {size} did not arrive')
+        raise RuntimeError(f"the snapshot for {size} did not arrive: {' '.join(said)[-600:]}")
 
     def start(self, name, snapshot):
         return subprocess.Popen(
@@ -120,12 +124,12 @@ class Machine:
              f"--setenv=FCVM_DATA_DIR={os.environ.get('FCVM_DATA_DIR', '')}", self.vm_command, name, *snapshot],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
 
-    def probe(self, snapshot, port, addresses, forbidden):
+    def probe(self, snapshot, port, addresses, forbidden, ask):
         return subprocess.run(
             ['systemd-run', '--quiet', '--pipe', '--wait', '--collect', f'--slice={SLICE}', f'--uid={USER}', f'--gid={USER}',
              '-p', 'SupplementaryGroups=kvm', f'--setenv=HOME=/home/{USER}',
              f"--setenv=FCVM_DATA_DIR={os.environ.get('FCVM_DATA_DIR', '')}",
-             os.path.join(os.path.dirname(self.vm_command), 'packing_probe.sh'), *snapshot, str(port), ','.join(forbidden), *addresses],
+             os.path.join(os.path.dirname(self.vm_command), 'packing_probe.sh'), *snapshot, str(port), ','.join(forbidden), *ask, *addresses],
             capture_output=True, text=True, timeout=180)
 
     def stop(self, name):
@@ -413,7 +417,7 @@ def processor(cpuinfo):
 
 
 def fetch_snapshots(driver, machine, latest, cpu):
-    """{size: (tag, the file that names its held memory)}. `latest` is {size: key of its latest.json in the CI store}, whose
+    """{size: (tag, the path of its held memory)}. `latest` is {size: key of its latest.json in the CI store}, whose
     `manifest` and `data` are what `fcvm snapshot pack` wrote; fcvm checks every piece of them against the manifest."""
     sizes = {}
     for size, key in sorted(latest.items()):
@@ -428,16 +432,45 @@ def fetch_snapshots(driver, machine, latest, cpu):
     return sizes
 
 
-def prove_isolation(machine, snapshot, addresses, forbidden):
+def answers(address, ask, word):
+    """Does this address answer `ask` with `word`, asked from the host?"""
+    try:
+        with socket.create_connection((address, 80), timeout=3) as peer:
+            peer.sendall(ask.encode())
+            return word in peer.recv(4096).decode(errors='replace')
+    except OSError:
+        return False
+
+
+def greet(listener):
+    """Say a line to whoever connects, until the listener is closed."""
+    while True:
+        try:
+            peer, _ = listener.accept()
+            with peer:
+                peer.sendall(b'the packing host\n')
+        except OSError:
+            if listener.fileno() < 0:
+                return
+
+
+def prove_isolation(machine, snapshot, addresses, forbidden, ask):
     """Two VMs of the real snapshot try what a guest must not reach (packing_probe.sh). Raises unless every try was refused.
 
     On every boot, before the first job, and not only in a test: the firewall, fcvm and the image each change alone."""
     with socket.create_server(('::', 0), family=socket.AF_INET6, dualstack_ipv6=True) as listener:
         port = listener.getsockname()[1]
-        for address in addresses:       # the listener answers this host itself, so a guest's refusal means the firewall
-            socket.create_connection((address, port), timeout=3).close()
-        out = machine.probe(snapshot, port, addresses, forbidden)
-    log(f'isolation: {out.stdout.strip()}')
+        threading.Thread(target=greet, args=(listener,), daemon=True).start()
+        # Each answers this host itself, so that a guest's refusal means something.
+        for address in addresses:
+            with socket.create_connection((address, port), timeout=3) as peer:
+                if not peer.recv(64):
+                    raise RuntimeError(f'the host does not answer itself at {address}')
+        forbidden = [address for address in forbidden if answers(address, *ask)]
+        if not forbidden:
+            raise RuntimeError("none of the provider's addresses answers this host: nothing would be proved")
+        out = machine.probe(snapshot, port, addresses, forbidden, ask)
+    log(f'isolation: {out.stdout.strip()} {out.stderr.strip()[-600:]}')
     if out.returncode != 0 or not out.stdout.rstrip().endswith('isolated'):
         raise RuntimeError('a guest reached what it must not, or the probe did not run: taking no job')
 
@@ -449,7 +482,7 @@ def main():
     machine = Machine(max_vm_minutes=settings.get('max_vm_minutes', DEFAULTS['max_vm_minutes']))
     with open('/proc/cpuinfo') as f:
         snapshots = fetch_snapshots(driver, machine, config['latest'], processor(f.read()))
-    prove_isolation(machine, next(iter(snapshots.values())), config['addresses'], config['forbidden'])
+    prove_isolation(machine, next(iter(snapshots.values())), config['addresses'], config['forbidden'], driver.ask)
     log(f"{config['host']} ready with {snapshots}")
     Host(config['host'], driver, machine, snapshots, settings).serve()
 

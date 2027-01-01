@@ -407,6 +407,21 @@ class MachineTests(unittest.TestCase):
             self.assertEqual(machine.usage('vm'), (5000000, 3072))
             self.assertIsNone(machine.usage('gone'))
 
+    def test_holds_a_snapshot_and_hands_on_the_path_or_says_why_not(self):
+        with tempfile.TemporaryDirectory() as root:
+            machine, said = packing_host.Machine(root), ''
+
+            def run(args, **_):
+                if args[0] == 'systemd-run':
+                    Path(root, 'run/packing/l.held').write_text(said)
+                return subprocess.CompletedProcess(args, 1)
+            with mock.patch.object(packing_host.subprocess, 'run', side_effect=run), mock.patch.object(packing_host.shutil, 'chown'):
+                said = '{"memory_base":"/proc/7/fd/84"}\n'
+                self.assertEqual(machine.hold('l', {}), '/proc/7/fd/84')
+                said = 'Error: taken under another data directory\n'
+                with self.assertRaisesRegex(RuntimeError, 'another data directory'):
+                    machine.hold('l', {})
+
     def test_a_snapshot_is_for_this_processor_and_what_the_label_promises(self):
         arm = packing_host.processor('processor\t: 0\nBogoMIPS\t: 2000.00\nCPU implementer\t: 0x41\nCPU architecture: 8\n'
                                      'CPU variant\t: 0x0\nCPU part\t: 0xd4f\nCPU revision\t: 1\n\nprocessor\t: 1\n')
@@ -452,8 +467,12 @@ if not os.path.exists(os.path.join(home, "up-" + name)):
     sys.exit(1)
 command = args[args.index("--") + 1:]
 if "/dev/tcp" in " ".join(command):
-    who = name.split("-")[1]
-    sys.exit(0 if f"{who} {command[-2]} {command[-1]}" in os.environ["OPEN"].split(",") else 1)
+    who, (address, port, ask) = name.split("-")[1], command[-3:]
+    if f"{who} {address} {port}" in os.environ["OPEN"].split(","):
+        print("HTTP/1.0 200 from the metadata service" if ask == "ASK" else "HTTP/1.0 200"); sys.exit(0)
+    if ask == "ASK":
+        print("HTTP/1.0 200 from the VM's own")      # a guest's metadata address is its VM's
+    sys.exit(0)                                      # a connection opens to every address, and then says nothing
 if command[0] == "sh":
     print("10.0.2.2"); sys.exit(0)
 if command[0] == "hostname":
@@ -520,11 +539,11 @@ class VmScriptTests(ScriptCase):
 
 
 class IsolationTests(ScriptCase):
-    GOOD = ['a 127.0.0.1 18099', 'b api.github.com 443']
+    GOOD = ['a 127.0.0.1 18099', 'b api.github.com 80']
 
     def probe(self, *more, without=()):
         reach = [o for o in [*self.GOOD, *more] if o not in without]
-        return subprocess.run(['bash', str(APP / 'packing_probe.sh'), 'ci-l', '/held', '5000', '192.0.2.1,2001:db8::1', '172.31.0.9', '2600::9'],
+        return subprocess.run(['bash', str(APP / 'packing_probe.sh'), 'ci-l', '/held', '5000', '192.0.2.1,2001:db8::1', 'ASK', 'the metadata service', '172.31.0.9', '2600::9'],
                               env={**self.env, 'OPEN': ','.join(reach)}, capture_output=True, text=True, timeout=120)
 
     def test_a_guest_that_reaches_nothing_passes(self):
@@ -561,10 +580,13 @@ class IsolationTests(ScriptCase):
 
             def probe(self, *_):
                 return self.answer
-        packing_host.prove_isolation(Probe(0, 'refused metadata\nisolated\n'), 'ci-l', ['127.0.0.1'], ['192.0.2.1'])
-        for code, text in ((1, 'REACHED metadata\n'), (0, ''), (1, 'isolated\n')):
+        def prove(code, text, answering=True):
+            with mock.patch.object(packing_host, 'answers', return_value=answering):
+                packing_host.prove_isolation(Probe(code, text), 'ci-l', ['127.0.0.1'], ['192.0.2.1'], packing_driver.Aws.ask)
+        prove(0, 'refused metadata\nisolated\n')
+        for code, text, answering in ((1, 'REACHED metadata\n', True), (0, '', True), (1, 'isolated\n', True), (0, 'isolated\n', False)):
             with self.assertRaises(RuntimeError):
-                packing_host.prove_isolation(Probe(code, text), 'ci-l', ['127.0.0.1'], ['192.0.2.1'])
+                prove(code, text, answering)
 
 
 class DriverTests(unittest.TestCase):
@@ -624,8 +646,8 @@ class RenderTests(unittest.TestCase):
         rules = re.search(r'nft -f - <<NFT\n(.*?)\nNFT\n', (APP / 'packing_boot.sh').read_text(), re.S)[1]
         output = [line.strip() for line in rules.split('chain output {')[1].split('}\n  chain')[0].splitlines() if line.strip()]
         accepts = [line for line in output if line.endswith('accept')]
-        self.assertEqual(output[1 if output[0].startswith('type') else 0:][1:2], ['$FORBIDDEN    ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept'])
-        accepts = [line.removeprefix('$FORBIDDEN').strip() for line in accepts]
+        self.assertEqual(output[1 if output[0].startswith('type') else 0:][1:2], ['$FORBIDDEN$RESOLVERS    ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept'])
+        accepts = [line.removeprefix('$FORBIDDEN$RESOLVERS').strip() for line in accepts]
         self.assertEqual(accepts, ['meta skuid { $EXEMPT } accept',
                                    'ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept'])
         self.assertIn('fib daddr type local counter reject', output)
