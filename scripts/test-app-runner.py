@@ -502,6 +502,21 @@ class MacPoolTests(unittest.TestCase):
         self.assertEqual(set(ages), {"ios-pool", "ios-pool+ios-simulator", "bare-metal+ios-pool"})
         self.assertEqual(ages["bare-metal+ios-pool"], 0, "a standard set with nothing waiting reads 0")
 
+    def test_a_virtual_runners_job_is_counted_by_its_label_and_launches_nothing(self):
+        # runner-keeper.tf: its keeper serves it; the alarm runner-keeper-queue reads this figure.
+        app, ec2, *_ = load_app()
+        app.github.runs[(DOLPHIN, "queued")] = [6]
+        app.github.jobs[6] = [
+            {"id": 61, "status": "queued", "labels": ["self-hosted", "Linux", "ARM64", "Dolphin-Virtual"],
+             "created_at": (NOW - timedelta(minutes=12)).isoformat()}]
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ours = app.queued_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT")
+        self.assertEqual(list(app.MAC["queued"]), ["dolphin-virtual"])
+        self.assertEqual(app.MAC["queued"]["dolphin-virtual"], 12 * 60)
+        self.assertFalse(ours)
+        self.assertEqual(ec2.launched, [])
+
     def test_a_scan_that_fails_publishes_no_mac_age(self):
         # Codex on #1276: a failed listing must not make an unread Mac queue read 0.
         app, *_ = load_app()

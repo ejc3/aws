@@ -98,6 +98,8 @@ resource "aws_cloudwatch_metric_alarm" "keeper" {
   ok_actions          = var.alarm_actions
 }
 
+# Of the watch's rounds alone (its alias), never of a registration: one that a keeper was given says nothing about the watch. No figure
+# at all is trouble here.
 resource "aws_cloudwatch_metric_alarm" "watch" {
   count               = local.on
   alarm_name          = "${local.name}-watch"
@@ -124,9 +126,12 @@ resource "aws_cloudwatch_metric_alarm" "watch" {
       metric {
         namespace   = "AWS/Lambda"
         metric_name = metric_query.value
-        dimensions  = { FunctionName = aws_lambda_function.desk.function_name }
-        stat        = "Sum"
-        period      = 300
+        dimensions = {
+          FunctionName = aws_lambda_function.desk.function_name
+          Resource     = "${aws_lambda_function.desk.function_name}:${aws_lambda_alias.watch[0].name}"
+        }
+        stat   = "Sum"
+        period = 300
       }
     }
   }

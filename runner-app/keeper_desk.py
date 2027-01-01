@@ -6,7 +6,8 @@
                        is wrong. It cannot open a job's message: that is sealed with a key which it may not read.
 
 A metric is paid for the hours in which it is sent, so the watch sends one only when something begins to look wrong. Each round's
-figures are in its log. That the watch itself works is seen by AWS's own count of its rounds (the alarm runner-keeper-watch).
+figures are in its log. That the watch itself works is seen by AWS's own count of its rounds,
+which are called by a name of their own (the alarm runner-keeper-watch).
 """
 import json
 import os
@@ -52,9 +53,10 @@ def read_table():
     turn = table.get_item(TableName=name, Key={'job': {'S': TURN}}, ConsistentRead=True,
                           ProjectionExpression='job, epoch, beat, #at', ExpressionAttributeNames={'#at': 'at'}).get('Item')
     jobs, start = [], {}
+    # A read that may be a second old costs half, and this one is paid for every item there is, each minute.
     while True:
         page = table.scan(TableName=name, ProjectionExpression='job, #state, plain', ExpressionAttributeNames={'#state': 'state'},
-                          Select='SPECIFIC_ATTRIBUTES', ConsistentRead=True, **start)
+                          Select='SPECIFIC_ATTRIBUTES', **start)
         for row in page['Items']:
             if 'state' in row:
                 since = json.loads(row['plain']['S']).get('since')

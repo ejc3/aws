@@ -11,7 +11,9 @@
 #   The table: a beat every 3 seconds and the other keeper's look at it                $0.66
 #   Ten alarm metrics                                                                  $1.00
 #   The desk's rounds, logs, the image                                                 about $0.30
-#   A metric of its own costs $0.30 and is sent only while something is wrong. Jobs add writes: not measured.
+#   A metric of its own costs $0.30 and is sent only while something is wrong.
+#   Jobs come on top: about half a cent a month for each job a day, two thirds of it writes (8 a job) and the rest the watch's look at
+#   what the last days left. So $20 is reached at about 1,100 jobs a day. Reckoned with a message of 20 KB, packed; not yet measured.
 #   Spot's price moves. Both keepers on demand would be $9.50 more, which is over what was agreed without the owner ($15).
 # Off: the image's storage, cents.
 

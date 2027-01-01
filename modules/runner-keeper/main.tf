@@ -109,16 +109,16 @@ resource "aws_dynamodb_table" "record" {
     type = "S"
   }
 
-  # An ended job goes a week after its end; one whose message has died, with the message's token.
+  # An ended job goes a day after its end; one whose message has died, with the message's token. DynamoDB may take two days more.
   ttl {
     attribute_name = "expires"
     enabled        = true
   }
 
-  # One day, the shortest there is: a job lives for hours, and a longer one would only keep sealed messages for longer.
+  # No backups, and none to be added (the design's rule 9, dolphin-labs#14605): a table put back would bring ended jobs back as open
+  # ones, with their sealed messages. When the table is lost, the jobs it held end at GitHub 10 minutes after their last renewal.
   point_in_time_recovery {
-    enabled                 = true
-    recovery_period_in_days = 1
+    enabled = false
   }
 
   tags = { Name = local.name, Project = "dolphin-labs" }
