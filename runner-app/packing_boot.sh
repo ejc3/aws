@@ -23,6 +23,9 @@ echo "packing: $(jq -r '.instanceId + " " + .instanceType' <<<"$IDENTITY") at $(
 command -v fcvm >/dev/null || { echo 'packing: this image has no fcvm'; exit 1; }
 [ -e /dev/kvm ] || { echo 'packing: no /dev/kvm'; exit 1; }
 
+# Ubuntu upgrades itself soon after a boot: on a machine for some hours that is cores taken from jobs, and apt's lock.
+systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true
+echo 'DPkg::Lock::Timeout "300";' >/etc/apt/apt.conf.d/90packing-lock-timeout
 MISSING=()
 for package in python3-boto3 nftables btrfs-progs jq; do
   dpkg-query -W -f='${Status}\n' "$package" 2>/dev/null | grep -q ' ok installed$' || MISSING+=("$package")
