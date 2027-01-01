@@ -1,16 +1,16 @@
 #!/bin/bash
-# packing_probe.sh SNAPSHOT PORT ADDRESS...: what a job's VM cannot reach, tried from inside two of them (dolphin-labs
+# packing_probe.sh SNAPSHOT HELD PORT ADDRESS...: what a job's VM cannot reach, tried from inside two of them (dolphin-labs
 # #14508). packing_host.py runs it before a host takes its first job, as the `packing` user. PORT is open on each ADDRESS
 # of this host. Prints a line a try, and `isolated` last when every one was refused and the internet answered.
 set -euo pipefail
-SNAPSHOT=$1 PORT=$2
-shift 2
+SNAPSHOT=$1 HELD=$2 PORT=$3
+shift 3
 FCVM=${FCVM_BIN:-/usr/local/bin/fcvm}
 A=probe-a-$$ B=probe-b-$$
 PIDS=()
 trap 'for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true' EXIT
 for name in "$A" "$B"; do
-  "$FCVM" snapshot run --snapshot "$SNAPSHOT" --name "$name" --rootless-stack tun --host-loopback-ports '' \
+  "$FCVM" snapshot run --snapshot "$SNAPSHOT" --memory-base "$HELD" --name "$name" --rootless-stack tun --host-loopback-ports '' \
     >/dev/null 2>&1 </dev/null &
   PIDS+=($!)
 done

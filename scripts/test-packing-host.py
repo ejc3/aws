@@ -5,7 +5,6 @@ The rule and the supervisor run as they are, with AWS, the machine and the clock
 are, with a stand-in for fcvm. Nothing here touches AWS, GitHub or a VM.
 """
 import gzip
-import hashlib
 import importlib.util
 import json
 import os
@@ -32,8 +31,12 @@ GB = 1024
 
 
 def view(**changes):
-    return {'usable': True, 'snapshots': ['l', 's'], 'cores': 96, 'memory_mb': 384 * GB, 'available_mb': 300 * GB, 'vms': 0,
+    return {'usable': True, 'arch': 'arm64', 'snapshots': ['l', 's'], 'cores': 96, 'memory_mb': 384 * GB, 'available_mb': 300 * GB, 'vms': 0,
             'reserved_cores': 0, 'reserved_mb': 0, **changes}
+
+
+def job(size='l', **more):
+    return {'size': size, 'arch': 'arm64', **more}
 
 
 class RuleTests(unittest.TestCase):
@@ -41,27 +44,30 @@ class RuleTests(unittest.TestCase):
         taken = []
         while True:
             host = view(vms=len(taken), reserved_cores=sum(t['cores'] for t in taken), reserved_mb=sum(t['memory_mb'] for t in taken))
-            yes, held, why = packing.may_take(host, {'size': 'l'})
+            yes, held, why = packing.may_take(host, job())
             if not yes:
                 break
             taken.append(held)
-        self.assertEqual(len(taken), 9, why)     # 96 cores three times over, in VMs of 32
+        self.assertEqual(len(taken), 3, why)     # 96 cores, once, in VMs of 32
         self.assertEqual(taken[0], {'cores': 32, 'memory_mb': 65536})
-        self.assertTrue(packing.may_take(view(), {'size': 'l'}, {'cores_factor': 0.34})[0])
-        self.assertFalse(packing.may_take(view(), {'size': 'l'}, {'cores_factor': 0.33})[0])
+        self.assertTrue(packing.may_take(view(), job(), {'cores_factor': 0.34})[0])
+        self.assertFalse(packing.may_take(view(), job(), {'cores_factor': 0.33})[0])
 
     def test_each_refusal(self):
         for changes, size, word in (
                 ({'usable': False}, 'l', 'leaving'), ({'snapshots': ['s']}, 'l', 'no snapshot'), ({'vms': 24}, 's', 'places'),
-                ({'available_mb': 20 * GB}, 's', 'guard'), ({'reserved_cores': 281}, 's', 'cores'),
+                ({'available_mb': 20 * GB}, 's', 'guard'), ({'arch': 'x86_64'}, 'l', 'this host is x86_64'), ({'reserved_cores': 89}, 's', 'cores'),
                 ({'reserved_mb': 570 * GB}, 's', 'memory'), ({}, 'prod-l', 'no VM')):
-            yes, held, why = packing.may_take(view(**changes), {'size': size})
+            yes, held, why = packing.may_take(view(**changes), job(size))
             self.assertEqual((yes, held), (False, None), why)
             self.assertIn(word, why)
 
-    def test_a_clipped_job_reserves_what_it_asks_for_in_full(self):
-        _, held, _ = packing.may_take(view(), {'size': 'l', 'clipped': True})
-        self.assertEqual(held, {'cores': 96, 'memory_mb': 96 * GB})
+    def test_a_job_that_goes_again_reserves_more_then_the_whole_host(self):
+        self.assertEqual(packing.may_take(view(), job(run_again='larger'))[1], {'cores': 32, 'memory_mb': 96 * GB})
+        _, held, _ = packing.may_take(view(), job(run_again='alone'))
+        self.assertEqual(held['cores'], 96)
+        self.assertFalse(packing.may_take(view(reserved_cores=8, reserved_mb=16384), job(run_again='alone'))[0])
+        self.assertFalse(packing.may_take(view(reserved_cores=96, reserved_mb=held['memory_mb']), job('s'))[0])
 
     def test_the_view_counts_open_items_and_trusts_only_a_fresh_word(self):
         state = {'at': 1000, 'draining': '', 'cores': 96, 'memory_mb': 1, 'available_mb': 1, 'snapshots': ['l']}
@@ -90,7 +96,7 @@ class Aws:
 
     def give(self, at=1000, nonce='a', size='l', **fields):
         name = packing.vm_name(ID, at, nonce)
-        self.items[name] = {'item': packing.VM + name, 'status': 'given', 'size': size, 'given_at': at, **fields}
+        self.items[name] = {'item': packing.VM + name, 'status': 'given', 'size': size, 'arch': 'arm64', 'given_at': at, **fields}
         self.credentials[name] = f'jit-{name}'
         return name
 
@@ -144,6 +150,8 @@ class Process:
 
 class Machine:
     cores = 96
+    arch = 'arm64'
+    busy = 0.5
 
     def __init__(self):
         self.available, self.used, self.cpu = 300 * GB, {}, 0
@@ -154,7 +162,8 @@ class Machine:
 
     def busy_ticks(self):
         self.cpu += 100
-        return self.cpu // 2, self.cpu
+        self.at_work = getattr(self, 'at_work', 0) + 100 * self.busy
+        return self.at_work, self.cpu
 
     def usage(self, name):
         return self.used.get(name)
@@ -189,7 +198,7 @@ class HostCase(unittest.TestCase):
         # The threads' waits pass the clock on instead of passing time.
         def sleep(seconds):
             self.now += seconds
-        return packing_host.Host(ARN, self.aws, self.machine, {'l': 'ci-l', 's': 'ci-s'}, settings, clock=lambda: self.now, sleep=sleep)
+        return packing_host.Host(ARN, self.aws, self.machine, {'l': ('ci-l', '/held-l'), 's': ('ci-s', '/held-s')}, settings, clock=lambda: self.now, sleep=sleep)
 
     def tearDown(self):
         for name in self.machine.started:
@@ -217,7 +226,7 @@ class SupervisorTests(HostCase):
         self.host.tick()
         self.running(name)
         snapshot, process = self.machine.started[name]
-        self.assertEqual((snapshot, process.got), ('ci-l', f'jit-{name}'))
+        self.assertEqual((snapshot, process.got), (('ci-l', '/held-l'), f'jit-{name}'))
         self.assertEqual(self.aws.items[name]['cores'], 32)
         for second in range(3):
             self.now += 1
@@ -244,9 +253,9 @@ class SupervisorTests(HostCase):
         self.assertEqual(self.machine.started, {})
 
     def test_takes_in_the_order_given_and_counts_what_it_just_took(self):
-        names = [self.aws.give(at=990 + n, nonce='n') for n in range(10)]
+        names = [self.aws.give(at=990 + n, nonce='n') for n in range(4)]
         self.host.tick()
-        self.assertEqual([self.aws.items[n]['status'] == 'refused' for n in names], [False] * 9 + [True])
+        self.assertEqual([self.aws.items[n]['status'] == 'refused' for n in names], [False] * 3 + [True])
 
     def test_a_name_that_is_not_this_hosts_is_never_run(self):
         self.aws.items['zz;reboot'] = {'item': 'vm#zz;reboot', 'status': 'given', 'size': 'l', 'given_at': 1}
@@ -263,7 +272,7 @@ class SupervisorTests(HostCase):
         self.assertEqual(self.aws.usage, {})
 
     def test_short_memory_clips_one_says_no_verdict_and_asks_for_the_job_again_once(self):
-        first, second = self.aws.give(nonce='a'), self.aws.give(at=1001, nonce='b', clipped=True)
+        first, second = self.aws.give(nonce='a'), self.aws.give(at=1001, nonce='b', run_again_as='larger')
         self.host.tick()
         self.running(first), self.running(second)
         self.machine.available = 5 * GB
@@ -278,7 +287,26 @@ class SupervisorTests(HostCase):
         self.assertEqual(self.machine.stopped, [second, first])
         self.settle()
         got = {n: [self.aws.items[n][k] for k in ('status', 'no_verdict', 'run_again')] for n in (first, second)}
-        self.assertEqual(got, {first: ['clipped', True, 'larger'], second: ['clipped', True, 'own machine']})
+        self.assertEqual(got, {first: ['clipped', True, 'larger'], second: ['clipped', True, 'alone']})
+
+    def test_a_failure_on_a_full_host_is_no_verdict_and_goes_again_alone(self):
+        def ends(busy, conclusion, **fields):
+            name = self.aws.give(at=int(self.now), nonce='f', **fields)
+            self.machine.busy = busy
+            self.host.tick()
+            self.running(name)
+            for second in range(32):
+                self.now += 1
+                self.machine.used[name] = (second, 1)
+                self.host.tick()
+            self.aws.items[name].update(ran_job=9, conclusion=conclusion)
+            self.machine.finish(name)
+            self.settle()
+            return self.aws.items[name].get('run_again')
+        self.assertEqual(ends(0.95, 'failure'), 'alone')
+        self.assertIsNone(ends(0.95, 'success'))
+        self.assertIsNone(ends(0.5, 'failure'), 'a failure with room to spare is the job\'s own')
+        self.assertIsNone(ends(0.95, 'failure', run_again_as='alone'), 'once')
 
     def test_the_guard_looks_even_when_aws_does_not_answer(self):
         name = self.aws.give()
@@ -373,31 +401,32 @@ class MachineTests(unittest.TestCase):
             self.assertEqual(machine.usage('vm'), (5000000, 3072))
             self.assertIsNone(machine.usage('gone'))
 
-    def test_snapshots_are_checked_before_use(self):
+    def test_a_snapshot_is_for_this_processor_and_what_the_label_promises(self):
+        arm = packing_host.processor('processor\t: 0\nBogoMIPS\t: 2000.00\nCPU implementer\t: 0x41\nCPU architecture: 8\n'
+                                     'CPU variant\t: 0x0\nCPU part\t: 0xd4f\nCPU revision\t: 1\n\nprocessor\t: 1\n')
+        self.assertEqual(arm, '0x41 0x0 0xd4f 1')
+        self.assertEqual(packing_host.processor('vendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 173\nmodel name\t: X\n'
+                                                'stepping\t: 1\n'), 'GenuineIntel 6 173 1')
+        good = {'cpu': arm, 'cores': 32, 'memory_mb': 65536, 'tag': 'ci-l', 'manifest': 'vm/a/manifest', 'data': 'vm/a/data'}
+
         class Store:
-            body = b'disk'
-
-            def __init__(self, **changes):
-                self.current = {'v': 1, 'cpu': 'GenuineIntel 6 173 1', 'sizes': {'l': {'snapshot': 'ci-l', 'cores': 32, 'memory_mb': 65536}},
-                                'files': [{'key': 'vm/a/disk', 'path': 'snapshots/ci-l/disk', 'sha256': hashlib.sha256(b'disk').hexdigest()}], **changes}
-
             def read_store(self, key):
-                return json.dumps(self.current)
+                return json.dumps(made)
 
-            def download(self, key, path):
-                Path(path).write_bytes(self.body)
+            def address(self, key):
+                return f'https://store/{key}'
 
-        cpu = packing_host.processor('processor\t: 0\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 173\nmodel name\t: X\nstepping\t: 1\n\nprocessor\t: 1\n')
-        with tempfile.TemporaryDirectory() as root:
-            self.assertEqual(packing_host.fetch_snapshots(Store(), root, cpu), {'l': 'ci-l'})
-            self.assertEqual(Path(root, 'snapshots/ci-l/disk').read_bytes(), b'disk')
-            file = Store().current['files'][0]
-            for bad in ({'cpu': 'AuthenticAMD 25 1 1'}, {'v': 2}, {'files': [{**file, 'path': '../out'}]},
-                        {'files': [{**file, 'key': 'build/x'}]}, {'files': [{**file, 'sha256': '0' * 64}]},
-                        {'sizes': {'l': {'snapshot': 'ci-l', 'cores': 8, 'memory_mb': 65536}}}):
-                with self.assertRaises(RuntimeError, msg=str(bad)):
-                    packing_host.fetch_snapshots(Store(**bad), root, cpu)
-            self.assertFalse(Path(root).parent.joinpath('out').exists())
+        class Holder:
+            def hold(self, size, addresses):
+                self.got = size, addresses
+                return '/held'
+        made, holder = good, Holder()
+        self.assertEqual(packing_host.fetch_snapshots(Store(), holder, {'l': 'vm/l/latest.json'}, arm), {'l': ('ci-l', '/held')})
+        self.assertEqual(holder.got, ('l', {'manifest': 'https://store/vm/a/manifest', 'data': 'https://store/vm/a/data'}))
+        for bad in ({'cpu': '0x41 0x0 0xd40 1'}, {'cores': 8}, {'data': 'build/x'}):
+            made = {**good, **bad}
+            with self.assertRaises(RuntimeError, msg=str(bad)):
+                packing_host.fetch_snapshots(Store(), holder, {'l': 'vm/l/latest.json'}, arm)
 
 
 # A stand-in for fcvm. `snapshot run` lives until it is killed; `exec` runs the command here, and answers a connection
@@ -450,7 +479,7 @@ class ScriptCase(unittest.TestCase):
 
 class VmScriptTests(ScriptCase):
     def start(self, **env):
-        return subprocess.Popen(['bash', str(APP / 'packing_vm.sh'), 'vm-1', 'ci-l'], env={**self.env, **env},
+        return subprocess.Popen(['bash', str(APP / 'packing_vm.sh'), 'vm-1', 'ci-l', '/held'], env={**self.env, **env},
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     def test_hands_the_registration_over_on_stdin_only_and_destroys_the_vm(self):
@@ -460,7 +489,7 @@ class VmScriptTests(ScriptCase):
         self.assertIn('packing: ready', out)
         self.assertIn('registration SECRET-JIT', out)
         self.assertNotIn('SECRET-JIT', self.calls())
-        self.assertIn("'--host-loopback-ports', ''", self.calls())
+        self.assertIn("'--memory-base', '/held', '--name', 'vm-1', '--rootless-stack', 'tun', '--host-loopback-ports', ''", self.calls())
         alive = subprocess.run(['pgrep', '-f', f'{self.dir.name}/fcvm'], capture_output=True, text=True).stdout
         self.assertEqual(alive, '', 'the VM outlived its job')
 
@@ -489,7 +518,7 @@ class IsolationTests(ScriptCase):
 
     def probe(self, *more, without=()):
         reach = [o for o in [*self.GOOD, *more] if o not in without]
-        return subprocess.run(['bash', str(APP / 'packing_probe.sh'), 'ci-l', '5000', '172.31.0.9', '2600::9'],
+        return subprocess.run(['bash', str(APP / 'packing_probe.sh'), 'ci-l', '/held', '5000', '172.31.0.9', '2600::9'],
                               env={**self.env, 'OPEN': ','.join(reach)}, capture_output=True, text=True, timeout=120)
 
     def test_a_guest_that_reaches_nothing_passes(self):

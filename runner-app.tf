@@ -674,9 +674,9 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
 }
 
 locals {
-  runner_app_env = var.enable_github_runner ? merge(var.dolphin_packing_max_hosts == 0 ? {} : {
-    DOLPHIN_PACKING_MAX = tostring(var.dolphin_packing_max_hosts) # absent at 0: the environment is near its 4 KB
-    }, {
+  # Absent at 0: the environment is near its 4 KB.
+  runner_app_packing_env = var.dolphin_packing_max_hosts == 0 ? {} : { DOLPHIN_PACKING_MAX = tostring(var.dolphin_packing_max_hosts) }
+  runner_app_env = var.enable_github_runner ? {
     # Lambda's environment is 4 KB in all. peak_max and peak_max_vcpus are for the alarms only, and the size lists are
     # the same for every repo: they go once, in REPO_SHARED, which the controller folds into each repo's config.
     REPOS             = jsonencode({ for repo, c in local.runner_app_config : repo => { for k, v in c : k => v if !contains(["peak_max", "peak_max_vcpus", "sizes", "vcpus"], k) } })
@@ -716,7 +716,7 @@ locals {
     VCPU_HOUR_USD = tostring(local.runner_cost.vcpu_hour_usd)
     HOST_HOUR_USD = tostring(local.runner_cost.host_hour_usd)
     REGION_COST   = jsonencode(local.runner_cost.regions)
-  }) : {}
+  } : {}
 }
 
 resource "aws_lambda_function" "runner_app" {
@@ -746,7 +746,7 @@ resource "aws_lambda_function" "runner_app" {
   reserved_concurrent_executions = 10
 
   environment {
-    variables = local.runner_app_env
+    variables = merge(local.runner_app_env, local.runner_app_packing_env)
   }
 
   tags = { Name = "github-app-runner" }
@@ -758,6 +758,10 @@ resource "aws_lambda_function" "runner_app" {
       # little more than Lambda counts, so this errs on the safe side. LAUNCH_NETWORKS grows with the regions.
       condition     = length(jsonencode(local.runner_app_env)) <= 4096
       error_message = "github-app-runner's environment is over Lambda's 4 KB: shorten REPOS, BUDGET_GROUPS or LAUNCH_NETWORKS."
+    }
+    precondition {
+      condition     = length(jsonencode(merge(local.runner_app_env, local.runner_app_packing_env))) <= 4096
+      error_message = "github-app-runner's environment with DOLPHIN_PACKING_MAX is over Lambda's 4 KB."
     }
     precondition {
       # Each listed region has a network, and is one whose expired bootstrap credentials fcvm's cleanup sweeps: it judges
@@ -826,7 +830,7 @@ resource "aws_lambda_function" "runner_app_reconcile" {
   reserved_concurrent_executions = 1
 
   environment {
-    variables = local.runner_app_env
+    variables = merge(local.runner_app_env, local.runner_app_packing_env)
   }
 
   tags = { Name = "github-app-runner-reconcile" }

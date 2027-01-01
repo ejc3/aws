@@ -1,7 +1,7 @@
 #!/bin/bash
 # User data of a packing host (dolphin-labs #14508): a machine that runs many CI jobs, each in a VM of its own, and none on
 # itself. Rendered by the launcher, which fills in the settings and appends the host's own files; nothing secret is here.
-# It boots the nested lane's image (x86_64 fcvm, guest kernel), because both clone the same warm snapshots.
+# ARM bare metal or x86: it asks the machine what it is. The image brings that processor's fcvm and guest kernel.
 set +x
 set -euo pipefail
 exec >>/var/log/github-app-runner.log 2>&1

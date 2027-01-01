@@ -1,5 +1,5 @@
 #!/bin/bash
-# packing_vm.sh NAME SNAPSHOT: one VM for one job (dolphin-labs #14508). packing_host.py starts it as a systemd unit, as the
+# packing_vm.sh NAME SNAPSHOT HELD: one VM for one job (dolphin-labs #14508). packing_host.py starts it as a systemd unit, as the
 # `packing` user. The single-use runner registration comes on standard input and goes on to the listener the same way:
 # never in an argument (readable in /proc) and never in a file.
 #
@@ -7,7 +7,7 @@
 # A stop (systemctl stop, SIGTERM) first interrupts the listener, which tells GitHub at once that the job failed; a VM
 # that only vanished would leave its job "in progress" for many minutes.
 set -euo pipefail
-NAME=$1 SNAPSHOT=$2
+NAME=$1 SNAPSHOT=$2 HELD=$3   # HELD: what `fcvm snapshot hold` printed, the memory all VMs of it share
 FCVM=${FCVM_BIN:-/usr/local/bin/fcvm}
 READY_SECONDS=${PACKING_READY_SECONDS:-60}
 exec 3<&0 </dev/null
@@ -32,7 +32,7 @@ trap stop TERM INT
 
 # No port of the host is offered to the guest, and the guest offers none: what its network may reach is the host's
 # firewall's to say (packing_boot.sh), by this user.
-"$FCVM" snapshot run --snapshot "$SNAPSHOT" --name "$NAME" --rootless-stack tun --host-loopback-ports '' 3<&- &
+"$FCVM" snapshot run --snapshot "$SNAPSHOT" --memory-base "$HELD" --name "$NAME" --rootless-stack tun --host-loopback-ports '' 3<&- &
 VM=$!
 
 deadline=$((SECONDS + READY_SECONDS))

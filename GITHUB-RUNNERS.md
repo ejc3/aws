@@ -1574,14 +1574,19 @@ destroyed (dolphin-labs#14508). In December 2026 its one-job machines held 258 c
 launches a host, whatever the variable says.**
 
 - **The rule** is one function, `may_take()` in `runner-app/packing.py`: the host's state and what is known of the job in,
-  yes or no and the reservation out. Today a fixed factor over cores (3) and memory (1.5), and no new job with under 24 GB
-  free. The launcher asks it before it sends a job, and the host once more before it starts the VM.
+  yes or no and the reservation out. Today a fixed factor: cores once (never more virtual cores than the host has, until
+  measured otherwise), memory 1.5 times, and no new job with under 24 GB free. A job names its processor (`arm64` or
+  `x86_64`) and fits only a host of that kind. The launcher asks it before it sends a job, and the host once more before it starts the VM.
 - **The host** (`packing_host.py`) reads its own items in the packing table and its own single-use registrations
   (`/github-runner/bootstrap/<VM name>`, tagged with its ARN like any machine's). The registration goes to the VM on
   standard input. The host runs no job's code and holds no GitHub credential that outlives a job.
 - **Clip and run again** is one action, `clip()`: the VM is stopped (its runner is interrupted first, so that GitHub hears
   at once), its item says `no_verdict` and `run_again`. Only the memory guard uses it: under 8 GB free, the VM over its
-  share that started last. The second run reserves more; clipped twice, the job gets a machine of its own.
+  share that started last. The second run reserves more, a third has the host alone.
+- **A failure on a full host is no verdict.** When nine cores in ten were busy for half a minute while it ran, its item says
+  `no_verdict` and the job goes again alone, once.
+- **Machine.** ARM bare metal with local disks first (`m8gd.metal-24xl`: 96 cores, 384 GB); x86 by the same code, for jobs
+  that need it. A snapshot is made for each kind and generation of processor, and a host refuses any other.
 - **Isolation.** The firewall refuses every unprivileged user of the host the metadata service, the host's own addresses
   and all private ones. On every boot two VMs of the real snapshot try each of those, and each other
   (`packing_probe.sh`), before the first job: one that gets through, or a probe that cannot run, and the host leaves.

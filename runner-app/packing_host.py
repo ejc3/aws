@@ -17,10 +17,11 @@ runner in it, and destroys the VM when the job ends. The table's items are descr
     takes no more jobs, and powers off when its last VM is gone.
 """
 import gzip
-import hashlib
 import json
 import os
+import platform
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -29,7 +30,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -132,8 +132,8 @@ class Aws:
     def read_store(self, key):
         return self.s3.get_object(Bucket=self.store_bucket, Key=key)['Body'].read()
 
-    def download(self, key, path):
-        self.s3.download_file(self.store_bucket, key, path)
+    def address(self, key):
+        return self.s3.generate_presigned_url('get_object', Params={'Bucket': self.store_bucket, 'Key': key}, ExpiresIn=3600)
 
 
 class Machine:
@@ -142,6 +142,7 @@ class Machine:
     def __init__(self, root='/', vm_command='/usr/local/lib/packing/packing_vm.sh', max_vm_minutes=180):
         self.root, self.vm_command, self.max_vm_minutes = root, vm_command, max_vm_minutes
         self.cores = os.cpu_count() or 1
+        self.arch = {'aarch64': 'arm64'}.get(platform.machine(), platform.machine())
 
     def read(self, path):
         with open(os.path.join(self.root, path)) as f:
@@ -166,13 +167,35 @@ class Machine:
         except (OSError, KeyError, ValueError):
             return None
 
+    def hold(self, size, addresses):
+        """Fetch a snapshot and keep its memory for all its VMs, by a unit that lives as long as the host. Returns the file
+        with the one line that `snapshot hold` prints once all of it is here."""
+        given, held = (os.path.join(self.root, 'run/packing', f'{size}.{kind}') for kind in ('from', 'held'))
+        os.makedirs(os.path.dirname(given), exist_ok=True)
+        with open(given, 'w', opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+            json.dump(addresses, f)
+        shutil.chown(given, USER)
+        unit = f'packing-hold-{size}.service'
+        subprocess.run(
+            ['systemd-run', '--quiet', f'--unit={unit}', f'--uid={USER}', f'--gid={USER}', '-p', f'StandardOutput=file:{held}',
+             f'--setenv=HOME=/home/{USER}', f"--setenv=FCVM_DATA_DIR={os.environ.get('FCVM_DATA_DIR', '')}",
+             '/usr/local/bin/fcvm', 'snapshot', 'hold', '--from', given], check=True, timeout=30)
+        until = time.monotonic() + 900
+        while time.monotonic() < until:
+            if os.path.exists(held) and '"memory_base"' in self.read(held):
+                return held
+            if subprocess.run(['systemctl', 'is-active', '--quiet', unit], timeout=20).returncode:
+                break
+            time.sleep(1)
+        raise RuntimeError(f'the snapshot for {size} did not arrive')
+
     def start(self, name, snapshot):
         return subprocess.Popen(
             ['systemd-run', '--quiet', '--pipe', '--wait', '--collect', f'--unit={name}.service', f'--slice={SLICE}',
              f'--uid={USER}', f'--gid={USER}', '-p', 'SupplementaryGroups=kvm', '-p', 'CPUAccounting=yes',
              '-p', 'MemoryAccounting=yes', '-p', 'KillMode=mixed', '-p', 'TimeoutStopSec=20',
              '-p', f'RuntimeMaxSec={self.max_vm_minutes * 60}', f'--setenv=HOME=/home/{USER}',
-             f"--setenv=FCVM_DATA_DIR={os.environ.get('FCVM_DATA_DIR', '')}", self.vm_command, name, snapshot],
+             f"--setenv=FCVM_DATA_DIR={os.environ.get('FCVM_DATA_DIR', '')}", self.vm_command, name, *snapshot],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
 
     def probe(self, snapshot, port, addresses):
@@ -180,7 +203,7 @@ class Machine:
             ['systemd-run', '--quiet', '--pipe', '--wait', '--collect', f'--slice={SLICE}', f'--uid={USER}', f'--gid={USER}',
              '-p', 'SupplementaryGroups=kvm', f'--setenv=HOME=/home/{USER}',
              f"--setenv=FCVM_DATA_DIR={os.environ.get('FCVM_DATA_DIR', '')}",
-             os.path.join(os.path.dirname(self.vm_command), 'packing_probe.sh'), snapshot, str(port), *addresses],
+             os.path.join(os.path.dirname(self.vm_command), 'packing_probe.sh'), *snapshot, str(port), *addresses],
             capture_output=True, text=True, timeout=180)
 
     def stop(self, name):
@@ -274,9 +297,9 @@ class Host:
         """Stop this VM, say that its run is no verdict, and ask for its job again, once, with a larger reservation.
 
         The launcher acts on the item: it asks GitHub for the job again and gives it `clipped`, which may_take() answers
-        with more. A job clipped a second time is not asked for here again: it gets a machine of its own."""
+        with more; clipped again, it goes alone."""
         vm = self.vms[name]
-        again = 'own machine' if vm.row.get('clipped') else 'larger'
+        again = 'alone' if vm.row.get('run_again_as') else 'larger'
         log(f'{name} clipped: {why}; its job goes again ({again})')
         self.stop(vm, 'clipped', why, no_verdict=True, run_again=again)
 
@@ -323,7 +346,7 @@ class Host:
                 yes, reservation, why = False, None, self.draining
             else:
                 yes, reservation, why = packing.may_take(
-                    view, {'size': row.get('size'), 'clipped': row.get('clipped')}, self.settings)
+                    view, {'size': row.get('size'), 'arch': row.get('arch'), 'run_again': row.get('run_again_as')}, self.settings)
             if not yes:
                 log(f'{name} refused: {why}')
                 self.aws.update_vm(name, {'status': 'refused', 'why': why, 'ended_at': int(self.clock())})
@@ -358,7 +381,7 @@ class Host:
             self.drain('no job for a while')
 
     def state(self):
-        return {'at': int(self.clock()), 'draining': self.draining, 'cores': self.machine.cores, 'memory_mb': self.memory_mb,
+        return {'at': int(self.clock()), 'draining': self.draining, 'arch': self.machine.arch, 'cores': self.machine.cores, 'memory_mb': self.memory_mb,
                 'available_mb': self.available_mb, 'busy_cores': round(self.busy, 1), 'snapshots': sorted(self.snapshots),
                 'vms': len(self.vms), 'born': int(self.born), 'ttl': int(self.clock()) + ROW_TTL_SECONDS}
 
@@ -439,6 +462,13 @@ class Host:
         if unused:
             return
         self.wait_for_outcome(vm)
+        if (vm.row.get('conclusion') == 'failure' and not vm.final and vm.row.get('run_again_as') != 'alone'
+                and packing.slowed(vm.samples, self.machine.cores)):
+            log(f'{vm.name} failed on a full host: no verdict, its job goes again alone')
+            try:
+                self.aws.update_vm(vm.name, {'no_verdict': True, 'run_again': 'alone', 'why': 'failed while the host was full'})
+            except Exception as error:
+                log(f'{vm.name}: not stored that it goes again ({type(error).__name__})')
         self.keep(vm, usage_key(vm.row, vm.name, datetime.fromtimestamp(vm.started, timezone.utc).strftime('%Y-%m-%d')))
 
     def wait_for_outcome(self, vm):
@@ -455,7 +485,7 @@ class Host:
 
     def keep(self, vm, key):
         row = vm.row
-        record = {'v': 1, 'vm': vm.name, 'host': self.instance_id, 'host_cores': self.machine.cores,
+        record = {'v': 1, 'vm': vm.name, 'host': self.instance_id, 'host_cores': self.machine.cores, 'arch': self.machine.arch,
                   'host_memory_mb': self.memory_mb, 'size': row.get('size'), 'reserved': vm.held,
                   'repo': row.get('ran_repo'), 'workflow': row.get('ran_workflow'), 'job': row.get('ran_name'),
                   'job_id': row.get('ran_job'), 'run_id': row.get('ran_run'), 'attempt': row.get('ran_attempt'),
@@ -470,38 +500,26 @@ class Host:
 
 # ---------------------------------------------------------------- the warm snapshot
 def processor(cpuinfo):
-    """Vendor, family, model and stepping: a snapshot restores only on the processor it was made on."""
+    """The processor's kind and generation: a snapshot restores only on the one it was made on."""
     info = dict(re.findall(r'^([^\t:]+?)\s*: (.*)$', cpuinfo.split('\n\n')[0], re.M))
-    return ' '.join(info.get(key, '?') for key in ('vendor_id', 'cpu family', 'model', 'stepping'))
+    names = ('vendor_id', 'cpu family', 'model', 'stepping') if 'vendor_id' in info else (
+        'CPU implementer', 'CPU variant', 'CPU part', 'CPU revision')
+    return ' '.join(info.get(name, '?') for name in names)
 
 
-def fetch_snapshots(aws, data_dir, cpu):
-    """{size: snapshot name}, its files stored under fcvm's data directory, each checked against its sum."""
-    current = json.loads(aws.read_store('vm/current.json'))
-    if current.get('v') != 1 or current.get('cpu') != cpu:
-        raise RuntimeError(f"the snapshot is for {current.get('cpu')!r}, this processor is {cpu!r}")
-    root = os.path.realpath(data_dir)
-
-    def fetch(item):
-        path = os.path.realpath(os.path.join(root, item['path']))
-        if not path.startswith(root + os.sep) or not item['key'].startswith('vm/'):
-            raise RuntimeError(f"a snapshot file outside its place: {item['path']!r}")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        aws.download(item['key'], path)
-        digest = hashlib.sha256()
-        with open(path, 'rb') as f:
-            while block := f.read(2**22):
-                digest.update(block)
-        if digest.hexdigest() != item['sha256']:
-            raise RuntimeError(f"{item['path']} does not match its sum")
-
-    with ThreadPoolExecutor(8) as pool:
-        list(pool.map(fetch, current['files']))
+def fetch_snapshots(aws, machine, latest, cpu):
+    """{size: (tag, the file that names its held memory)}. `latest` is {size: key of its latest.json in the CI store}, whose
+    `manifest` and `data` are what `fcvm snapshot pack` wrote; fcvm checks every piece of them against the manifest."""
     sizes = {}
-    for size, made in current['sizes'].items():
-        if (made['cores'], made['memory_mb']) != packing.SIZES.get(size):
-            raise RuntimeError(f'the snapshot for {size} has {made} and not what the label promises')
-        sizes[size] = made['snapshot']
+    for size, key in sorted(latest.items()):
+        made = json.loads(aws.read_store(key))
+        if made.get('cpu') != cpu:
+            raise RuntimeError(f"the snapshot for {size} is for {made.get('cpu')!r}, this processor is {cpu!r}")
+        if (made.get('cores'), made.get('memory_mb')) != packing.SIZES.get(size):
+            raise RuntimeError(f'the snapshot for {size} is not the machine its label promises: {made}')
+        if not all(str(made.get(part)).startswith('vm/') for part in ('manifest', 'data')):
+            raise RuntimeError(f'the snapshot for {size} lies outside vm/')
+        sizes[size] = made['tag'], machine.hold(size, {part: aws.address(made[part]) for part in ('manifest', 'data')})
     return sizes
 
 
@@ -523,11 +541,9 @@ def main():
     config = json.loads(os.environ['PACKING_CONFIG'])
     aws = Aws(config['arn'], config['table'], config['usage_bucket'], config['store_bucket'], config['store_region'])
     settings = config.get('settings') or {}
-    data_dir = os.environ['FCVM_DATA_DIR']
-    with open('/proc/cpuinfo') as f:
-        snapshots = fetch_snapshots(aws, data_dir, processor(f.read()))
-    subprocess.run(['chown', '-R', f'{USER}:{USER}', data_dir], check=True)
     machine = Machine(max_vm_minutes=settings.get('max_vm_minutes', DEFAULTS['max_vm_minutes']))
+    with open('/proc/cpuinfo') as f:
+        snapshots = fetch_snapshots(aws, machine, config['latest'], processor(f.read()))
     prove_isolation(machine, next(iter(snapshots.values())), config['addresses'])
     log(f"{config['arn']} ready with {snapshots}")
     Host(config['arn'], aws, machine, snapshots, settings).serve()

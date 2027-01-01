@@ -21,9 +21,10 @@ SIZES = {'s': (8, 16384), 'sq': (8, 16384), 'sp': (8, 16384), 'm': (16, 32768),
 # The snapshot each label is cloned from: the priority labels are the same machine under another name.
 SNAPSHOT_OF = {'s': 's', 'sq': 's', 'sp': 's', 'm': 'm', 'l': 'l', 'lq': 'l', 'lp': 'l'}
 
-# cores_factor, memory_factor: how many times over the host's cores and memory may be promised.
+# cores_factor, memory_factor: how many times over the host's cores and memory may be promised. Cores once, until measured
+# otherwise: eight VMs of 32 cores on 96 took up to five times the processor time, and tests failed on their own limits.
 # guard_mb: with less memory free than this no job is taken. clip_mb: with less than this a running one is stopped.
-SETTINGS = {'cores_factor': 3.0, 'memory_factor': 1.5, 'guard_mb': 24576, 'clip_mb': 8192, 'max_vms': 24}
+SETTINGS = {'cores_factor': 1.0, 'memory_factor': 1.5, 'guard_mb': 24576, 'clip_mb': 8192, 'max_vms': 24}
 
 
 def vm_name(instance_id, at, nonce):
@@ -36,6 +37,7 @@ def host_view(state, vms, now):
     held = [vm for vm in vms if vm.get('status') in OPEN]
     return {
         'usable': bool(state) and not state.get('draining') and now - float(state.get('at') or 0) <= STATE_FRESH_SECONDS,
+        'arch': (state or {}).get('arch') or '',
         'snapshots': sorted((state or {}).get('snapshots') or []),
         'cores': float((state or {}).get('cores') or 0),
         'memory_mb': float((state or {}).get('memory_mb') or 0),
@@ -50,21 +52,26 @@ def host_view(state, vms, now):
 def may_take(host, job, settings=None):
     """May this host take this job now? (yes, reservation, why).
 
-    `host` is host_view()'s. `job` is what is known of the job: its `size`, and `clipped` when an earlier run of it was
-    stopped here because a guess was wrong. The reservation is {'cores', 'memory_mb'}, what the job then holds.
+    `host` is host_view()'s. `job` is what is known of the job: its `size`, its `arch` (`arm64` or `x86_64`), and how it goes
+    again, if it does (`run_again`): `larger` when an earlier run was stopped because a guess was wrong, `alone` when that
+    was not enough or a full host may have failed it. The reservation is {'cores', 'memory_mb'}, what the job then holds.
 
     This is the whole policy, and the one place to make it cleverer. Today: a fixed factor over the cores and the memory,
-    and the memory guard. A clipped job reserves the factor times as much, so that what it asks for is really there."""
+    and the memory guard. `larger` reserves the memory without the factor; `alone` takes an empty host, and all of it."""
     rules = {**SETTINGS, **(settings or {})}
     size = job.get('size')
     if size not in SIZES:
         return False, None, f'no VM for size {size!r}'
     cores, memory_mb = SIZES[size]
-    if job.get('clipped'):
-        cores, memory_mb = cores * rules['cores_factor'], memory_mb * rules['memory_factor']
+    if job.get('run_again') == 'larger':
+        memory_mb *= rules['memory_factor']
+    elif job.get('run_again') == 'alone':
+        cores, memory_mb = host['cores'] * rules['cores_factor'], host['memory_mb'] * rules['memory_factor']
     want = {'cores': math.ceil(cores), 'memory_mb': math.ceil(memory_mb)}
     if not host['usable']:
         return False, None, 'the host is leaving or has not been heard from'
+    if job.get('arch') != host['arch']:
+        return False, None, f"the job is for {job.get('arch')}, this host is {host['arch']}"
     if SNAPSHOT_OF[size] not in host['snapshots']:
         return False, None, f'no snapshot for size {size}'
     if host['vms'] >= rules['max_vms']:
@@ -73,9 +80,15 @@ def may_take(host, job, settings=None):
         return False, None, f"{host['available_mb']:.0f} MB free, under the guard of {rules['guard_mb']}"
     if host['reserved_cores'] + want['cores'] > host['cores'] * rules['cores_factor']:
         return False, None, 'its cores are promised'
-    if host['reserved_mb'] + want['memory_mb'] > host['memory_mb'] * rules['memory_factor']:
+    if host['reserved_mb'] + want['memory_mb'] > math.ceil(host['memory_mb'] * rules['memory_factor']):
         return False, None, 'its memory is promised'
     return True, want, 'yes'
+
+
+def slowed(samples, cores):
+    """Was the host so full while this VM ran that a failure may be only its slowness? For half a minute in all, nine cores
+    in ten busy. `samples` are packing_host.py's, one a second; the fourth column is the host's busy cores."""
+    return sum(1 for sample in samples if sample[3] >= 0.9 * cores) >= 30
 
 
 def to_clip(available_mb, running, settings=None):
