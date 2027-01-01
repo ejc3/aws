@@ -13,6 +13,7 @@
 #   KERNEL_RELEASE      ejc3/fcvm release tag carrying the guest kernel
 #   KERNEL_ASSET        guest kernel asset filename
 #   KERNEL_SHA256       SHA-256 of the guest kernel (verified before install to /opt/fcvm/vmlinux)
+#   EXTRA_APT_PACKAGES  more Ubuntu packages, comma separated (optional)
 #
 # Pre-baking these artifacts plus Ubuntu 24.04 userns/UFFD sysctls, /dev/userfaultfd udev rule,
 # subuid/subgid ranges, /etc/fcvm/rootfs-config.toml, and non-KVM runner-bundle assets (/opt/fcvm/assets)
@@ -86,6 +87,8 @@ install_packages() {
   local extra=()
   # What the newer fcvm the x86 image pins also needs: nft for its TUN stack, skopeo for container images.
   if [ "$EXPECTED_ARCH" = x86_64 ]; then extra=(nftables skopeo); fi
+  # The packing host's image names its own: those two and what its supervisor runs on.
+  if [ -n "${EXTRA_APT_PACKAGES:-}" ]; then IFS=, read -ra extra <<<"$EXTRA_APT_PACKAGES"; fi
   DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends \
     "${FCVM_APT_PACKAGES[@]}" "${extra[@]}"
 }
