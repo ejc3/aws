@@ -364,7 +364,8 @@ if [ -n "$GH_ID" ] && [ -n "$GH_LOGIN" ]; then
   as_user git config --global user.email "$GH_ID+$GH_LOGIN@users.noreply.github.com"
   as_user gh auth setup-git >/dev/null 2>&1 || true
   for repo in $(cfg --arg u "$U" '.users[$u].repos[]?'); do
-    [ -d "$H/${repo##*/}" ] || as_user gh repo clone "$repo" "$H/${repo##*/}" >/dev/null 2>&1 || warn "could not clone $repo for $U"
+    # Non-fatal: an account with a pending org invite or scoped token must not fail provision or stall host setup-sync.
+    [ -d "$H/${repo##*/}" ] || as_user gh repo clone "$repo" "$H/${repo##*/}" >/dev/null 2>&1 || echo "WARNING: could not clone $repo for $U (no access?)" >&2
   done
 fi
 
