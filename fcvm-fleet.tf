@@ -502,6 +502,31 @@ resource "aws_s3_bucket_lifecycle_configuration" "fcvm_fleet_coordinator_state" 
   depends_on = [aws_s3_bucket_versioning.fcvm_fleet_private]
 }
 
+# What fleet/tools/gpubox.sh puts under gpubox/ is a file on its way to a test box, deleted once it is there (and a
+# ledger it rewrites). Versioning kept every deleted one for good: 17 GB for one store on 2027-01-01. Only old versions under
+# that prefix expire: every other key, image releases included, keeps its history.
+resource "aws_s3_bucket_lifecycle_configuration" "fcvm_fleet_assets" {
+  provider = aws.fcvm_fleet
+  bucket   = aws_s3_bucket.fcvm_fleet_assets.id
+  rule {
+    id     = "expire-old-gpubox-versions"
+    status = "Enabled"
+    filter {
+      prefix = "gpubox/"
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+    expiration {
+      expired_object_delete_marker = true
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
+    }
+  }
+  depends_on = [aws_s3_bucket_versioning.fcvm_fleet_private]
+}
+
 resource "aws_s3_bucket_public_access_block" "fcvm_fleet_private" {
   for_each                = { assets = aws_s3_bucket.fcvm_fleet_assets.id, state = aws_s3_bucket.fcvm_fleet_coordinator_state.id }
   provider                = aws.fcvm_fleet
