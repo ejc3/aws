@@ -5,7 +5,11 @@
 #
 #   the table     what each host says of itself, and one item a VM (runner-app/packing.py names them). A host's rows are
 #                 its own partition, keyed by its instance ARN.
-#   the bucket    each VM's cores and memory, every second, by repository, workflow and job, with how the job ended.
+#   the bucket    each VM's cores and memory, every second, by repository, workflow and job, with how the job ended. A host's
+#                 records are under its own name, which is aws:userid of its role (<the role's ID>:<the instance's ID>):
+#                   usage/live/<host>/...   a VM still running: the record so far, written over as it grows
+#                   usage/v1/<host>/...     a VM that ended: written once, with If-None-Match: * in one PUT, and never again.
+#                                           412 means that it is there already
 #   the role      a host's, and no job's: a job runs in a VM, which the host's firewall refuses the metadata service. It
 #                 reads and writes its own rows, takes the single-use runner registrations written for it, reads the
 #                 warm snapshots and adds usage records. It never has the runner app's key, or a way to another host's rows.
@@ -96,10 +100,20 @@ resource "aws_s3_bucket_lifecycle_configuration" "dolphin_labs_ci_usage" {
       }
     }
   }
+
+  # A host that vanishes in the middle of an upload leaves parts that no expiry above reaches.
+  rule {
+    id     = "unfinished-uploads"
+    status = "Enabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
+    }
+  }
 }
 
+# There whenever the bucket is, with runners or without.
 resource "aws_s3_bucket_policy" "dolphin_labs_ci_usage" {
-  count    = var.enable_github_runner ? 1 : 0
   provider = aws.ohio
   bucket   = aws_s3_bucket.dolphin_labs_ci_usage.id
   policy = jsonencode({
@@ -117,9 +131,44 @@ resource "aws_s3_bucket_policy" "dolphin_labs_ci_usage" {
         Sid       = "OnlyPackingHostsAndAdministrationWrite"
         Effect    = "Deny"
         Principal = "*"
-        Action    = ["s3:PutObject*", "s3:DeleteObject*", "s3:Replicate*"]
+        Action    = "s3:PutObject"
         Resource  = "${aws_s3_bucket.dolphin_labs_ci_usage.arn}/*"
-        Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, [aws_iam_role.runner_app_packing[0].arn]) } }
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, aws_iam_role.runner_app_packing[*].arn) } }
+      },
+      {
+        Sid         = "AHostWritesUnderItsOwnName"
+        Effect      = "Deny"
+        Principal   = "*"
+        Action      = "s3:PutObject"
+        NotResource = [for kind in ["live", "v1"] : "${aws_s3_bucket.dolphin_labs_ci_usage.arn}/usage/${kind}/$${aws:userid}/*"]
+        Condition   = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
+      },
+      {
+        # Administration's too: a record that is wrong is deleted, not written over.
+        Sid       = "AFinishedRecordIsWrittenOnce"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${aws_s3_bucket.dolphin_labs_ci_usage.arn}/usage/v1/*"
+        Condition = { Null = { "s3:if-none-match" = "true" } }
+      },
+      {
+        # "?*" is at least one more letter: every s3:PutObject... (Acl, Tagging, Retention, their Version forms) but s3:PutObject.
+        Sid       = "OnlyAdministrationDeletesOrChangesARecord"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:DeleteObject*", "s3:PutObject?*", "s3:Replicate*"]
+        Resource  = "${aws_s3_bucket.dolphin_labs_ci_usage.arn}/*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
+      },
+      {
+        # Put...Configuration: lifecycle, replication, encryption, inventory and the rest that are not named PutBucket...
+        Sid       = "OnlyAdministrationChangesTheBucket"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:PutBucket*", "s3:DeleteBucket*", "s3:Put*Configuration"]
+        Resource  = aws_s3_bucket.dolphin_labs_ci_usage.arn
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
       },
     ]
   })
@@ -170,11 +219,26 @@ resource "aws_iam_role_policy" "runner_app_packing_host" {
         Condition = { StringEquals = { "aws:Ec2InstanceSourceVpc" = aws_vpc.ohio_runner[0].id } }
       },
       {
-        # To add, not to read: what other hosts' jobs used is no host's business.
-        Sid      = "AddUsageRecords"
+        # To add, not to read: what other hosts' jobs used is no host's business. Under its own name only, and from Ohio only,
+        # where these hosts run. The bucket's policy refuses another name and a second write too, whatever a role's own says.
+        Sid      = "WriteOwnLiveRecords"
         Effect   = "Allow"
         Action   = "s3:PutObject"
-        Resource = ["${aws_s3_bucket.dolphin_labs_ci_usage.arn}/usage/live/*", "${aws_s3_bucket.dolphin_labs_ci_usage.arn}/usage/v1/*"]
+        Resource = "${aws_s3_bucket.dolphin_labs_ci_usage.arn}/usage/live/$${aws:userid}/*"
+        Condition = {
+          StringEquals = { "aws:Ec2InstanceSourceVpc" = aws_vpc.ohio_runner[0].id }
+          Null         = { "ec2:SourceInstanceARN" = "false" }
+        }
+      },
+      {
+        Sid      = "AddOwnFinishedRecordsOnce"
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "${aws_s3_bucket.dolphin_labs_ci_usage.arn}/usage/v1/$${aws:userid}/*"
+        Condition = {
+          StringEquals = { "aws:Ec2InstanceSourceVpc" = aws_vpc.ohio_runner[0].id, "s3:if-none-match" = "*" }
+          Null         = { "ec2:SourceInstanceARN" = "false" }
+        }
       },
     ]
   })
