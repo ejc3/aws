@@ -113,6 +113,30 @@ class HostScriptTests(unittest.TestCase):
         self.assertIn('owner_ssh_users = sort(distinct(concat(local.nextjs_ct_owners, ["ubuntu"])))', TF)
         self.assertIn('["127.0.0.1", "::1"]', TF)
 
+    def test_dolphin_ssh_scopes_developer_service_tokens_and_pins_audience(self):
+        dz = (ROOT / "dolphin-labs-zone.tf").read_text()
+        app = dz.split('resource "cloudflare_zero_trust_access_application" "dolphin_ssh" {', 1)[1].split("\n}\n", 1)[0]
+        app_code = "\n".join(line for line in app.splitlines() if not line.lstrip().startswith("#"))
+        self.assertIn('domain               = "ssh.dolphin-labs.dev"', app_code)
+        self.assertEqual(
+            re.findall(r"cloudflare_zero_trust_access_policy\.(\w+)\[0\]\.id", app_code),
+            ["dolphin_allowed", "dolphin_ssh_clients"],
+        )
+        self.assertNotIn("bypass", app_code)
+        clients = dz.split('resource "cloudflare_zero_trust_access_policy" "dolphin_ssh_clients" {', 1)[1].split("\n}\n", 1)[0]
+        self.assertEqual(
+            re.findall(r"cloudflare_zero_trust_access_service_token\.(\w+)\[0\]\.id", clients),
+            ["dolphin_ssh_dave"],
+        )
+        pol = dz.split('resource "aws_secretsmanager_secret_policy" "dolphin_ssh_dave" {', 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("local.games_mp_admin_principals", pol)
+        self.assertIn('Effect    = "Deny"', pol)
+        ver = dz.split('resource "aws_secretsmanager_secret_version" "dolphin_ssh_dave" {', 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("depends_on = [aws_secretsmanager_secret_policy.dolphin_ssh_dave]", ver)
+        self.assertIn('("ssh.${local.dolphin_domain}") = {', TF)
+        self.assertIn("cloudflare_zero_trust_access_application.dolphin_ssh[0].aud", TF)
+        self.assertIn("cloudflare_zero_trust_access_application.dolphin_ssh,", TF)
+
     def test_session_policies_narrow_members_and_the_host_only_set(self):
         member = TF.split("nextjs_ct_deny_member = [", 1)[1].split("\n  ]\n", 1)[0]
         host = TF.split("nextjs_ct_deny_host_only = [", 1)[1].split("\n  ]\n", 1)[0]
