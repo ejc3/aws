@@ -813,8 +813,8 @@ empty secret container `workers-stage/costume-accounts` waits for one of four sw
 
    ```bash
    H=https://costume-accounts-stage.dolphin-labs.dev
-   for p in /auth/challenge /v1/me /v1/waits /v1/waits/act /v1/stop /v1/server/ended \
-     /health /v1/me/x /v1/waits/x /v1/waits/act/x /auth/x /v1/keys /v1/identities/link /v1/recovery/complete /v1/emails/remove; do
+   for p in /auth/challenge /v1/me /v1/waits /v1/waits/leave/no /v1/stop /v1/server/ended \
+     /health /v1/me/x /v1/waits/x /v1/waits/act /v1/waits/leave/no/x /auth/x /v1/keys /v1/identities/link /v1/recovery/complete /v1/emails/remove; do
      curl -sS -o /dev/null -w "%{http_code} $p\n" -X POST -H 'content-type: application/json' -d '{}' "$H$p"
    done
    ```

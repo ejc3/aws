@@ -22,8 +22,7 @@ TOKEN = 'cloudflare_zero_trust_access_service_token.costume_accounts_stage_check
 
 OPEN = [".well-known/jwks.json", "auth/challenge", "auth/token", "auth/revoke",
         "v1/me", "v1/notices", "v1/sessions", "v1/sessions/end", "v1/sessions/end-others",
-        "v1/signin/nonce", "v1/emails/code", "v1/stepup", "v1/codes", "v1/codes/confirm",
-        "v1/waits", "v1/waits/ask", "v1/waits/act", "v1/waits/stop", "v1/waits/drop",
+        "v1/signin/nonce", "v1/emails/code", "v1/stepup", "v1/waits", "v1/waits/stop",
         "v1/waits/leave", "v1/waits/leave/now", "v1/waits/leave/no", "v1/account/delete", "v1/account/delete/cancel",
         "auth/stop", "v1/stop", "v1/server/ended", "v1/erasing/done"]
 
@@ -142,7 +141,7 @@ class RouteTests(unittest.TestCase):
 
     def test_no_way_into_an_account_is_added_taken_off_or_got_back_there(self):
         for path in OPEN:
-            self.assertNotRegex(path, r"identities|emails/(remove|verify)|recovery|operator|groups|\*")
+            self.assertNotRegex(path, r"identities|emails/(remove|verify)|codes|waits/(ask|act)|recovery|operator|groups|\*")
 
     def test_what_is_beneath_one_stays_behind_the_hosts_own_policies_and_is_closed_first(self):
         beneath = resource(HOST, ACCESS, "costume_accounts_stage_beneath")

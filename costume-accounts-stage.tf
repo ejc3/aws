@@ -67,15 +67,15 @@ locals {
   # What is called with no Access sign-in, which neither a phone nor Costume's server has. The service decides about each call itself: by a
   # sign-in's token, a proof from Apple or a mailed code, the secret in a mail's link, or the server's signature. dolphin-labs
   # services/identity/scripts/deploy-check.mjs (`costume`, `opens`) has to open each too, and the two change in one review. Linking or
-  # unlinking a way to sign in, taking an address off and getting back in with a backup code are not among them.
+  # unlinking a way to sign in, taking an address off, backup codes and getting back in with one are not among them: they open together, later.
   costume_accounts_stage_open_paths = [
     # signing in inside the app, and the keys that Costume's server checks its tokens with
     ".well-known/jwks.json", "auth/challenge", "auth/token", "auth/revoke",
-    # one's account, one's sign-ins, a fresh proof and the backup codes
+    # one's account, one's sign-ins and a fresh proof
     "v1/me", "v1/notices", "v1/sessions", "v1/sessions/end", "v1/sessions/end-others",
-    "v1/signin/nonce", "v1/emails/code", "v1/stepup", "v1/codes", "v1/codes/confirm",
-    # what waits 14 days, and deleting the account
-    "v1/waits", "v1/waits/ask", "v1/waits/act", "v1/waits/stop", "v1/waits/drop",
+    "v1/signin/nonce", "v1/emails/code", "v1/stepup",
+    # deleting the account, what waits for it, and "that wasn't me"
+    "v1/waits", "v1/waits/stop",
     "v1/waits/leave", "v1/waits/leave/now", "v1/waits/leave/no", "v1/account/delete", "v1/account/delete/cancel",
     # the page that a mail's link leads to, and what it asks
     "auth/stop", "v1/stop",
@@ -240,7 +240,7 @@ resource "github_actions_environment_variable" "costume_accounts_stage_url" {
 
 # What is beneath an open address stays behind Access with the host's own policies: Access lets a path's rule reach what is under it, `<path>/*` is
 # what is under the path and not the path itself, and the more specific application wins. So `v1/waits/x` is shut though `v1/waits` is open, and
-# `v1/waits/act` is open by its own name alone. At most 50 addresses fit in one application.
+# `v1/waits/stop` is open by its own name alone. At most 50 addresses fit in one application.
 resource "cloudflare_zero_trust_access_application" "costume_accounts_stage_beneath" {
   for_each         = local.costume_accounts_stage_routes
   account_id       = var.cloudflare_account_id
