@@ -1566,36 +1566,31 @@ is served.
   to testing on the host installs them with its setup steps.
 - **Turn off:** set the variable to 0.
 
-### Packing hosts (dolphin-labs, off by default)
+### Packing hosts (dolphin-labs, nothing starts one yet)
 
-One large Spot machine runs many of dolphin-labs' jobs, each in a VM cloned from a warm snapshot of `main`, used once and
-destroyed (dolphin-labs#14508). In December 2026 its one-job machines held 258 cores on average and used 76.
-`var.dolphin_packing_max_hosts` (default 0, at most 4) is the switch. **Only the host's side is here so far: nothing
-launches a host, whatever the variable says.**
+One large machine runs many of dolphin-labs' jobs, each in a VM cloned from a warm snapshot of `main`, used once and destroyed
+(dolphin-labs#14508). In December 2026 its one-job machines held 258 cores on average and used 76. Here is only the host's
+side, and it knows neither GitHub nor a runner: who gives it work (the caller) decides what runs where, and what follows.
 
-- **The rule** is one function, `may_take()` in `runner-app/packing.py`: the host's state and what is known of the job in,
-  yes or no and the reservation out. Today a fixed factor: cores once (never more virtual cores than the host has, until
-  measured otherwise), memory 1.5 times, and no new job with under 24 GB free. A job names its processor (`arm64` or
-  `x86_64`) and fits only a host of that kind. The launcher asks it before it sends a job, and the host once more before it starts the VM.
-- **The host** (`packing_host.py`) reads its own items in the packing table and its own single-use registrations
-  (`/github-runner/bootstrap/<VM name>`, tagged with its ARN like any machine's). The registration goes to the VM on
-  standard input. The host runs no job's code and holds no GitHub credential that outlives a job.
-- **Clip and run again** is one action, `clip()`: the VM is stopped (its runner is interrupted first, so that GitHub hears
-  at once), its item says `no_verdict` and `run_again`. Only the memory guard uses it: under 8 GB free, the VM over its
-  share that started last. The second run reserves more, a third has the host alone.
-- **A failure on a full host is no verdict.** When nine cores in ten were busy for half a minute while it ran, its item says
-  `no_verdict` and the job goes again alone, once.
-- **Machine.** ARM bare metal with local disks first (`m8gd.metal-24xl`: 96 cores, 384 GB); x86 by the same code, for jobs
-  that need it. A snapshot is made for each kind and generation of processor, and a host refuses any other.
+- **Start this, run this, tell me how it ended.** The caller writes one item into the host's partition of the packing table:
+  a snapshot, a command, labels, and the cores and memory to hold for it. The command's input, which may be a secret, goes
+  where only that host can read it and from there to the command's standard input. The host answers in the item: `running`,
+  then `ended` with the command's exit, `lost` (the VM or the machine is gone), `clipped` (memory ran short) or `refused`
+  (nothing ran), with what it used and the end of its output. `lost` and `clipped` are never the command's own failure. To
+  run it again is the caller's. `runner-app/packing.py` describes the item.
+- **The rule** is one function, `may_take()` in `packing.py`, asked by the caller and once more by the host. Today cores are
+  promised once, memory 1.5 times, and nothing is taken with under 24 GB free.
+- **Clip.** Under 8 GB free, the VM over its share that started last is stopped.
+- **Machine.** ARM bare metal with local disks first (`m8gd.metal-24xl`: 96 cores, 384 GB); x86 by the same code. A snapshot
+  is for one kind and generation of processor and one data directory (`/mnt/btrfs/fcvm-scratch`); a host refuses any other.
 - **Isolation.** The firewall refuses every unprivileged user of the host the metadata service, the host's own addresses
-  and all private ones. On every boot two VMs of the real snapshot try each of those, and each other
-  (`packing_probe.sh`), before the first job: one that gets through, or a probe that cannot run, and the host leaves.
-- **Record.** Each VM's cores and memory every second, with the host's, in S3 under
-  `usage/v1/repo=/workflow=/job=/<day>/`, with the outcome. A running VM's record so far is stored every minute under
-  `usage/live/`, for a host that vanishes.
-- **Leaving.** After 10 minutes without a job, at 6 hours of age, or on AWS's Spot notice the host takes no more jobs, and
-  powers off when its last VM is gone. On a Spot notice, VMs still running 25 seconds before the end are stopped, with
-  `run_again`.
+  and all private ones but its resolvers. On every boot two VMs of the real snapshot try each of those (`packing_probe.sh`)
+  before the first command: an answer from any, or a probe that cannot run, and the host leaves.
+- **Record.** Each VM's cores and memory every second, with the host's, in S3 under `usage/v1/provider=/<labels>/<day>/`. A
+  running VM's record so far is stored every minute under `usage/live/`, for a host that vanishes.
+- **Leaving.** After 10 minutes with nothing to do, at 6 hours of age, or on the provider's notice the host takes no more, and
+  powers off when its last VM is gone.
+- **The provider** is known to one file, `packing_driver.py`, which also renders what a new host is started with.
 
 ### Unprivileged user namespaces
 

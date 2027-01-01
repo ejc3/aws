@@ -327,14 +327,6 @@ data "archive_file" "runner_app" {
     content  = file("${path.module}/runner-app/bootstrap.sh")
     filename = "bootstrap.sh"
   }
-  # The packing host (dolphin-labs#14508): the rule both sides use, and the files the host's user data carries.
-  dynamic "source" {
-    for_each = toset(["packing.py", "packing_driver.py", "packing_host.py", "packing_vm.sh", "packing_probe.sh", "packing_boot.sh"])
-    content {
-      content  = file("${path.module}/runner-app/${source.value}")
-      filename = source.value
-    }
-  }
 }
 
 resource "aws_iam_role" "runner_app_lambda" {
@@ -674,8 +666,6 @@ resource "aws_iam_role_policy" "runner_app_lambda" {
 }
 
 locals {
-  # Absent at 0: the environment is near its 4 KB.
-  runner_app_packing_env = var.dolphin_packing_max_hosts == 0 ? {} : { DOLPHIN_PACKING_MAX = tostring(var.dolphin_packing_max_hosts) }
   runner_app_env = var.enable_github_runner ? {
     # Lambda's environment is 4 KB in all. peak_max and peak_max_vcpus are for the alarms only, and the size lists are
     # the same for every repo: they go once, in REPO_SHARED, which the controller folds into each repo's config.
@@ -746,7 +736,7 @@ resource "aws_lambda_function" "runner_app" {
   reserved_concurrent_executions = 10
 
   environment {
-    variables = merge(local.runner_app_env, local.runner_app_packing_env)
+    variables = local.runner_app_env
   }
 
   tags = { Name = "github-app-runner" }
@@ -758,10 +748,6 @@ resource "aws_lambda_function" "runner_app" {
       # little more than Lambda counts, so this errs on the safe side. LAUNCH_NETWORKS grows with the regions.
       condition     = length(jsonencode(local.runner_app_env)) <= 4096
       error_message = "github-app-runner's environment is over Lambda's 4 KB: shorten REPOS, BUDGET_GROUPS or LAUNCH_NETWORKS."
-    }
-    precondition {
-      condition     = length(jsonencode(merge(local.runner_app_env, local.runner_app_packing_env))) <= 4096
-      error_message = "github-app-runner's environment with DOLPHIN_PACKING_MAX is over Lambda's 4 KB."
     }
     precondition {
       # Each listed region has a network, and is one whose expired bootstrap credentials fcvm's cleanup sweeps: it judges
@@ -830,7 +816,7 @@ resource "aws_lambda_function" "runner_app_reconcile" {
   reserved_concurrent_executions = 1
 
   environment {
-    variables = merge(local.runner_app_env, local.runner_app_packing_env)
+    variables = local.runner_app_env
   }
 
   tags = { Name = "github-app-runner-reconcile" }
@@ -1780,17 +1766,6 @@ variable "dolphin_nested_kvm_max_runners" {
   validation {
     condition     = var.dolphin_nested_kvm_max_runners >= 0 && var.dolphin_nested_kvm_max_runners <= 4 && floor(var.dolphin_nested_kvm_max_runners) == var.dolphin_nested_kvm_max_runners
     error_message = "dolphin_nested_kvm_max_runners must be an integer between 0 and 4."
-  }
-}
-
-variable "dolphin_packing_max_hosts" {
-  description = "Maximum packing hosts for dolphin-labs-hq/dolphin-labs: one large Spot machine that runs many CI jobs, each in a VM of its own (dolphin-labs#14508). 0, the default, is off"
-  type        = number
-  default     = 0
-
-  validation {
-    condition     = var.dolphin_packing_max_hosts >= 0 && var.dolphin_packing_max_hosts <= 4 && floor(var.dolphin_packing_max_hosts) == var.dolphin_packing_max_hosts
-    error_message = "dolphin_packing_max_hosts must be an integer between 0 and 4."
   }
 }
 

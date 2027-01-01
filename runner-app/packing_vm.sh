@@ -1,57 +1,50 @@
 #!/bin/bash
-# packing_vm.sh NAME SNAPSHOT HELD: one VM for one job (dolphin-labs #14508). packing_host.py starts it as a systemd unit, as the
-# `packing` user. The single-use runner registration comes on standard input and goes on to the listener the same way:
-# never in an argument (readable in /proc) and never in a file.
-#
-# Exit: the listener's own, or 70 when the VM never answered, so no job can have started in it.
-# A stop (systemctl stop, SIGTERM) first interrupts the listener, which tells GitHub at once that the job failed; a VM
-# that only vanished would leave its job "in progress" for many minutes.
+# packing_vm.sh NAME SNAPSHOT HELD COMMAND...: one VM for one command (dolphin-labs #14508). packing_host.py starts it as a
+# systemd unit, as the `packing` user. Its standard input is the command's: never in an argument (readable in /proc), never
+# in a file. Its standard output is all the command prints. What this script itself has to say goes to standard error, where
+# nothing of the guest's can come: `ready`, then `exit N` with the command's own code, or `lost` and why.
+# The VM goes when the command ends, and at once when this script is stopped.
 set -euo pipefail
 NAME=$1 SNAPSHOT=$2 HELD=$3   # HELD: what `fcvm snapshot hold` printed, the memory all VMs of it share
+shift 3
 FCVM=${FCVM_BIN:-/usr/local/bin/fcvm}
 READY_SECONDS=${PACKING_READY_SECONDS:-60}
-exec 3<&0 </dev/null
+exec 3<&0 4>&2 </dev/null 2>/dev/null
 
-VM='' JOB='' STOPPED=0
+LOG=$(mktemp) VM=''
+say() { echo "packing: $*" >&4; }
 end() {
-  if [ -n "$VM" ]; then
-    kill "$VM" 2>/dev/null || true
-    wait "$VM" 2>/dev/null || true
-  fi
-}
-stop() {
-  STOPPED=1
-  if [ -n "$JOB" ]; then
-    timeout -k 1 10 "$FCVM" exec -q --name "$NAME" -- pkill -INT -x Runner.Listener 3<&- || true
-    for _ in $(seq 50); do kill -0 "$JOB" 2>/dev/null || break; sleep 0.1; done
-    kill "$JOB" 2>/dev/null || true
-  fi
+  [ -z "$VM" ] || { kill "$VM" || true; wait "$VM" || true; }
+  rm -f "$LOG"
 }
 trap end EXIT
-trap stop TERM INT
+trap 'exit 143' TERM INT
+answers() { timeout -k 1 5 "$FCVM" exec -q --name "$NAME" -- true 3<&- 4>&-; }
 
 # No port of the host is offered to the guest, and the guest offers none: what its network may reach is the host's
-# firewall's to say (packing_boot.sh), by this user.
-"$FCVM" snapshot run --snapshot "$SNAPSHOT" --memory-base "$HELD" --name "$NAME" --rootless-stack tun --host-loopback-ports '' 3<&- &
+# firewall's to say (packing_boot.sh), by this user. Only the start of its log is kept: a guest can write in it.
+"$FCVM" snapshot run --snapshot "$SNAPSHOT" --memory-base "$HELD" --name "$NAME" --rootless-stack tun --host-loopback-ports '' \
+  3<&- 4>&- > >(head -c 65536 >"$LOG"; exec cat >/dev/null) 2>&1 &
 VM=$!
 
 deadline=$((SECONDS + READY_SECONDS))
-until timeout -k 1 5 "$FCVM" exec -q --name "$NAME" -- true 2>/dev/null 3<&-; do
-  if [ "$STOPPED" = 1 ] || [ "$SECONDS" -ge "$deadline" ] || ! kill -0 "$VM" 2>/dev/null; then
-    echo "packing: $NAME never answered"
+until answers; do
+  if [ "$SECONDS" -ge "$deadline" ] || ! kill -0 "$VM"; then
+    say "lost the VM never answered: $(tail -c 500 "$LOG" | tr '\n' ' ')"
     exit 70
   fi
   sleep 0.05
 done
-[ "$STOPPED" = 0 ] || exit 70
-echo 'packing: ready'
+say ready
 
-"$FCVM" exec -q -i --name "$NAME" -- sudo -u runner -H bash -c \
-  'cd ~/actions-runner && umask 077 && ACTIONS_RUNNER_INPUT_JITCONFIG=$(cat) exec ./bin/Runner.Listener run' <&3 &
+code=0
+"$FCVM" exec -q -i --name "$NAME" -- "$@" <&3 2>&1 3<&- 4>&- &
 JOB=$!
 exec 3<&-
-code=0
 wait "$JOB" || code=$?
-# A stop cut that wait short: ask again for the listener's own exit.
-if [ "$STOPPED" = 1 ]; then code=0; wait "$JOB" || code=$?; fi
-exit "$code"
+# 125 is fcvm's word for a command it could not follow to its end, and may be the command's own: ask the VM.
+if [ "$code" = 125 ] && ! answers; then
+  say 'lost the VM is gone'
+  exit 71
+fi
+say "exit $code"

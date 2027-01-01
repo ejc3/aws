@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""The supervisor of a packing host: one machine, many VMs, one job in each (dolphin-labs #14508).
+"""The supervisor of a packing host: one machine, many VMs, one command in each (dolphin-labs #14508).
 
-The launcher (app_runner.py) writes a `vm#<name>` item into this host's partition of the packing table, and the job's
-single-use runner registration where only this host can read it. This program reads both, clones a VM from the warm snapshot, hands the registration to the
-runner in it, and destroys the VM when the job ends. The table's items are described in packing.py.
+Start this, run this, tell me how it ended: no more. The caller writes a `vm#<name>` item into this host's partition of the
+packing table, and the command's input where only this host can read it. This program reads both, clones a VM from a warm
+snapshot, runs the command in it with the input on its standard input, says in the item how it ended, and destroys the VM. The
+items are described in packing.py. What the command is, and what follows when it fails, the host does not know.
 Everything that is the provider's own goes through packing_driver.py: nothing here names one.
 
-  * THE HOST RUNS NO JOB'S CODE. A job runs in its VM only. The VM's process is the `packing` user's, which owns nothing
-    else here; the host's firewall refuses that user the metadata service, the host and private addresses (packing_boot.sh).
-    What a guest prints is read for two words only, and both can at most keep its own VM until MAX_VM_MINUTES.
-  * WHETHER A JOB FITS is packing.may_take(), asked by the launcher and once more here, with the memory as it is now.
-  * CLIP: when memory runs short, clip() stops one VM, says that its run is no verdict, and asks for the job again. Once.
-  * EVERY SECOND each VM's processor and memory are noted, and kept by provider, repository, workflow and job with the
-    outcome (usage_key()), so that a later policy can learn what a job really takes.
+  * THE HOST RUNS NONE OF IT ITSELF. The VM's process is the `packing` user's, which owns nothing else here; the host's
+    firewall refuses that user the metadata service, the host and private addresses (packing_boot.sh). What a guest prints is
+    kept, its end, and never read for a meaning: what this program goes by comes on another pipe (packing_vm.sh).
+  * WHETHER IT FITS is packing.may_take(), asked by the caller and once more here, with the memory as it is now.
+  * CLIP: when memory runs short one VM is stopped, and the caller told so: that is no verdict on what ran in it.
+  * EVERY SECOND each VM's processor and memory are noted, and kept under the caller's labels (usage_key()), so that a
+    later policy can learn what a job really takes.
   * A host with nothing to do for IDLE_MINUTES, older than MAX_AGE_HOURS, or told that it is taken back,
-    takes no more jobs, and powers off when its last VM is gone.
+    takes no more, and powers off when its last VM is gone.
+  * Nothing on this machine matters once a VM is gone: the item and the record are elsewhere.
 """
 import gzip
 import json
@@ -35,34 +37,33 @@ import packing_driver
 
 SLICE = 'packing.slice'
 USER = 'packing'
-NEVER_READY = 70            # packing_vm.sh: the VM did not answer, so no job started in it
 PUBLISH_SECONDS = 5
 LOST_SECONDS = 5            # how often to ask whether the machine is taken back
-LOST_STOP_SECONDS = 25      # before the end, the VMs still running are stopped, so that GitHub hears of it from them
+LOST_STOP_SECONDS = 25      # before the end, the VMs still running are stopped, so that the caller hears of it in time
 CLIP_PAUSE_SECONDS = 15     # the memory of a stopped VM comes back within this; do not stop a second one for it
 KEEP_SECONDS = 60           # the record so far of a running VM is stored again this often, for a host that vanishes
-OUTCOME_SECONDS = 90        # GitHub's word on a job follows its end by seconds
-GIVEN_SECONDS = 600         # an item is taken or refused within a second or two; the launcher gives up on it long before this
+SAID = 4096                 # of the command's output, this much of its end goes into the item
+GIVEN_SECONDS = 600         # an item is taken or refused within a second or two; the caller gives up on it long before this
 ROW_TTL_SECONDS = 2 * 86400
-DEFAULTS = {'idle_minutes': 10, 'max_age_hours': 6, 'max_vm_minutes': 180, 'no_job_minutes': 10}
+DEFAULTS = {'idle_minutes': 10, 'max_age_hours': 6, 'max_vm_minutes': 180}
 
 
 def log(text):
     print(f'packing: {text}', flush=True)
 
 
-def usage_key(provider, row, vm, day):
-    """Where a VM's record is kept: by provider, repository, workflow and job name, as GitHub named them to the launcher."""
-    part = lambda name: urllib.parse.quote(str(row.get(name) or 'unknown'), safe='')
-    return (f"usage/v1/provider={provider}/repo={part('ran_repo')}/workflow={part('ran_workflow')}/job={part('ran_name')}/"
-            f"{day}/{part('ran_run')}-{part('ran_attempt')}-{vm}.json.gz")
+def usage_key(provider, labels, vm, day):
+    """Where a VM's record is kept: under its labels, in the caller's order."""
+    quote = lambda part: urllib.parse.quote(str(part), safe='')
+    path = ''.join(f"{'='.join(map(quote, str(label).split('=', 1)))}/" for label in labels or ['unlabelled'])
+    return f'usage/v1/provider={provider}/{path}{day}/{vm}.json.gz'
 
 
 class Machine:
     """The machine itself: its memory and cores, its VMs' cgroups and units. Tests give another `root`."""
 
-    def __init__(self, root='/', vm_command='/usr/local/lib/packing/packing_vm.sh', max_vm_minutes=180):
-        self.root, self.vm_command, self.max_vm_minutes = root, vm_command, max_vm_minutes
+    def __init__(self, root='/', vm_command='/usr/local/lib/packing/packing_vm.sh'):
+        self.root, self.vm_command = root, vm_command
         self.cores = os.cpu_count() or 1
         self.arch = {'aarch64': 'arm64'}.get(platform.machine(), platform.machine())
 
@@ -115,21 +116,21 @@ class Machine:
             time.sleep(1)
         raise RuntimeError(f"the snapshot for {size} did not arrive: {' '.join(said)[-600:]}")
 
-    def start(self, name, snapshot):
+    def start(self, name, snapshot, command):
         return subprocess.Popen(
             ['systemd-run', '--quiet', '--pipe', '--wait', '--collect', f'--unit={name}.service', f'--slice={SLICE}',
              f'--uid={USER}', f'--gid={USER}', '-p', 'SupplementaryGroups=kvm', '-p', 'CPUAccounting=yes',
-             '-p', 'MemoryAccounting=yes', '-p', 'KillMode=mixed', '-p', 'TimeoutStopSec=20',
-             '-p', f'RuntimeMaxSec={self.max_vm_minutes * 60}', f'--setenv=HOME=/home/{USER}',
-             f"--setenv=FCVM_DATA_DIR={os.environ.get('FCVM_DATA_DIR', '')}", self.vm_command, name, *snapshot],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+             '-p', 'MemoryAccounting=yes', '-p', 'KillMode=mixed', '-p', 'TimeoutStopSec=10', '--expand-environment=no',
+             f'--setenv=HOME=/home/{USER}', f"--setenv=FCVM_DATA_DIR={os.environ.get('FCVM_DATA_DIR', '')}",
+             self.vm_command, name, snapshot['tag'], snapshot['held'], *command],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def probe(self, snapshot, port, addresses, forbidden, ask):
         return subprocess.run(
             ['systemd-run', '--quiet', '--pipe', '--wait', '--collect', f'--slice={SLICE}', f'--uid={USER}', f'--gid={USER}',
              '-p', 'SupplementaryGroups=kvm', f'--setenv=HOME=/home/{USER}',
              f"--setenv=FCVM_DATA_DIR={os.environ.get('FCVM_DATA_DIR', '')}",
-             os.path.join(os.path.dirname(self.vm_command), 'packing_probe.sh'), *snapshot, str(port), ','.join(forbidden), *ask, *addresses],
+             os.path.join(os.path.dirname(self.vm_command), 'packing_probe.sh'), snapshot['tag'], snapshot['held'], str(port), ','.join(forbidden), *ask, *addresses],
             capture_output=True, text=True, timeout=180)
 
     def stop(self, name):
@@ -142,7 +143,8 @@ class Vm:
         self.status = 'given'
         self.why = ''             # why the host stopped it, if it did
         self.final = None         # the status such a stop ends in
-        self.job_seen = False
+        self.exit = None          # the command's own, once it has one
+        self.said = b''
         self.last = None          # (processor microseconds, at) of the sample before
         self.used_mb = 0
         self.samples = []         # [seconds since the VM's start, its cores in use, its MB, the host's cores, the host's MB free]
@@ -166,7 +168,7 @@ class Host:
     # ------------------------------------------------------------ one second
     def tick(self):
         """One round. Each step alone: a failed call to the provider must not keep the memory guard from looking."""
-        for step in (self.sample, self.guard, self.look_if_lost, self.take, self.stop_jobless, self.leave, self.publish):
+        for step in (self.sample, self.guard, self.look_if_lost, self.take, self.stop_unwanted, self.leave, self.publish):
             try:
                 step()
             except Exception as error:
@@ -200,25 +202,12 @@ class Host:
             for vm in self.running() if not vm.final], self.settings)
         if name:
             self.clipped_at = self.clock()
-            self.clip(name, f'{self.available_mb} MB free on the host')
+            self.stop(self.vms[name], 'clipped', f'{self.available_mb} MB free on the host')
 
-    def clip(self, name, why):
-        """Stop this VM, say that its run is no verdict, and ask for its job again, once, with a larger reservation.
-
-        The launcher acts on the item: it asks GitHub for the job again and gives it `clipped`, which may_take() answers
-        with more; clipped again, it goes alone."""
-        vm = self.vms[name]
-        again = 'alone' if vm.row.get('run_again_as') else 'larger'
-        log(f'{name} clipped: {why}; its job goes again ({again})')
-        self.stop(vm, 'clipped', why, no_verdict=True, run_again=again)
-
-    def stop(self, vm, final, why, **fields):
-        """Stop a VM and say so first: GitHub's word that the job failed can reach the launcher within a second."""
+    def stop(self, vm, final, why):
+        log(f'{vm.name} is stopped ({final}): {why}')
         vm.final, vm.why = final, why
-        try:
-            self.driver.update_vm(vm.name, {'why': why, **fields})
-        finally:
-            self.machine.stop(vm.name)
+        self.machine.stop(vm.name)
 
     def look_if_lost(self):
         now = self.clock()
@@ -230,7 +219,7 @@ class Host:
         if self.ends is not None and self.ends - now <= LOST_STOP_SECONDS:
             for vm in self.running():
                 if not vm.final:
-                    self.stop(vm, 'lost', 'the machine was taken back', no_verdict=True, run_again='same')
+                    self.stop(vm, 'lost', 'the machine was taken back')
 
     def rows(self):
         """The items that can still matter: from the oldest VM here, or the last GIVEN_SECONDS. A day's ended ones stay unread."""
@@ -238,7 +227,7 @@ class Host:
         return self.driver.rows(min([recent, *(vm.name for vm in self.running())]))
 
     def take(self):
-        """Start a VM for each item the launcher wrote, in its order, if it still fits."""
+        """Start a VM for each item the caller wrote, in its order, if it still fits."""
         rows = {row['item'][len(packing.VM):]: row for row in self.rows()}
         with self.lock:
             for name, vm in self.vms.items():
@@ -251,11 +240,12 @@ class Host:
             view = packing.host_view({**self.state(), 'draining': False}, held, self.clock())
             if not self.own.fullmatch(name):
                 yes, reservation, why = False, None, 'not a name of this host'
+            elif not (isinstance(row.get('command'), list) and row['command'] and all(isinstance(w, str) for w in row['command'])):
+                yes, reservation, why = False, None, 'no command'
             elif self.ends is not None:
                 yes, reservation, why = False, None, self.draining
             else:
-                yes, reservation, why = packing.may_take(
-                    view, {'size': row.get('size'), 'arch': row.get('arch'), 'run_again': row.get('run_again_as')}, self.settings)
+                yes, reservation, why = packing.may_take(view, row, self.settings)
             if not yes:
                 log(f'{name} refused: {why}')
                 self.driver.update_vm(name, {'status': 'refused', 'why': why, 'ended_at': int(self.clock())})
@@ -267,16 +257,20 @@ class Host:
             self.threads = [t for t in self.threads if t.is_alive()] + [thread]
             thread.start()
 
-    def stop_jobless(self):
-        """GitHub may give a runner's job to another runner; one that got none for a while is stopped, as a machine is."""
+    def stop_unwanted(self):
+        """What the caller does not want any more, and what has run for longer than it may."""
         for vm in self.running():
-            if (not vm.final and not vm.job_seen and not vm.row.get('ran_job')
-                    and self.clock() - vm.started > self.settings['no_job_minutes'] * 60):
-                self.stop(vm, 'ended', 'no job came')
+            most = min(float(vm.row.get('minutes') or 'inf'), self.settings['max_vm_minutes'])
+            if vm.final:
+                continue
+            if vm.row.get('stop'):
+                self.stop(vm, 'ended', 'the caller stopped it')
+            elif self.clock() - vm.started > most * 60:
+                self.stop(vm, 'ended', f'it ran for {most:g} minutes')
 
     def drain(self, why):
         if not self.draining:
-            log(f'taking no more jobs: {why}')
+            log(f'taking no more: {why}')
             self.draining = why
             self.published = float('-inf')
 
@@ -287,12 +281,14 @@ class Host:
         if now - self.born > self.settings['max_age_hours'] * 3600:
             self.drain('this host is old')
         elif now - self.idle_since > self.settings['idle_minutes'] * 60:
-            self.drain('no job for a while')
+            self.drain('nothing to do for a while')
 
     def state(self):
-        return {'at': int(self.clock()), 'provider': self.driver.provider, 'draining': self.draining, 'arch': self.machine.arch, 'cores': self.machine.cores, 'memory_mb': self.memory_mb,
-                'available_mb': self.available_mb, 'busy_cores': round(self.busy, 1), 'snapshots': sorted(self.snapshots),
-                'vms': len(self.vms), 'born': int(self.born), 'ttl': int(self.clock()) + ROW_TTL_SECONDS}
+        return {'at': int(self.clock()), 'provider': self.driver.provider, 'draining': self.draining, 'arch': self.machine.arch,
+                'cores': self.machine.cores, 'memory_mb': self.memory_mb, 'available_mb': self.available_mb,
+                'busy_cores': round(self.busy, 1), 'vms': len(self.vms), 'born': int(self.born),
+                'snapshots': {name: {part: made[part] for part in ('cores', 'memory_mb')} for name, made in self.snapshots.items()},
+                'ttl': int(self.clock()) + ROW_TTL_SECONDS}
 
     def publish(self):
         if self.clock() - self.published >= PUBLISH_SECONDS:
@@ -304,7 +300,7 @@ class Host:
                 threading.Thread(target=self.keep, args=(vm, f'usage/live/{vm.name}.json.gz'), daemon=True).start()
 
     def done(self):
-        """True once nothing can come any more. The launcher writes an item only while `state` says no `draining`, in one
+        """True once nothing can come any more. The caller writes an item only while `state` says no `draining`, in one
         transaction, so a read after that word is stored sees every item there will be."""
         if not self.draining or self.published == float('-inf') or self.vms:
             return False
@@ -325,39 +321,56 @@ class Host:
 
     # ------------------------------------------------------------ one VM, in a thread of its own
     def run(self, vm):
-        code, problem = None, ''
+        problem = ''
         try:
-            credential = self.driver.credential(vm.name)
-            process = self.machine.start(vm.name, self.snapshots[packing.SNAPSHOT_OF[vm.row['size']]])
-            try:
-                process.stdin.write(credential)
-                process.stdin.close()
-            except BrokenPipeError:
-                pass              # it ended already: its exit says so
-            del credential
-            for line in process.stdout:
-                line = line.strip()
-                if line == 'packing: ready' and vm.status == 'given':
+            given = self.driver.input(vm.name)
+            process = self.machine.start(vm.name, self.snapshots[vm.row['snapshot']], vm.row['command'])
+            pipes = [threading.Thread(target=self.feed, args=(process.stdin, given), daemon=True),
+                     threading.Thread(target=self.listen, args=(process.stdout, vm), daemon=True)]
+            for pipe in pipes:
+                pipe.start()
+            del given
+            for line in process.stderr:
+                word, _, rest = line.decode(errors='replace').strip().removeprefix('packing: ').partition(' ')
+                if word == 'ready':
                     vm.status = 'running'
-                    self.driver.update_vm(vm.name, {'status': 'running', 'ready_ms': int((self.clock() - vm.started) * 1000),
-                                                 **vm.held})
-                elif 'Running job:' in line:
-                    vm.job_seen = True
-            code = process.wait()
+                    self.driver.update_vm(vm.name, {'status': 'running', 'ready_ms': int((self.clock() - vm.started) * 1000), **vm.held})
+                elif word == 'exit':
+                    vm.exit = int(rest)
+                elif word == 'lost':
+                    problem = rest
+            process.wait()
+            for pipe in pipes:
+                pipe.join(10)
         except Exception as error:
             problem = f'{type(error).__name__}: {error}'
-            log(f'{vm.name} failed: {problem}')
             self.machine.stop(vm.name)
         finally:
-            self.finish(vm, code, problem)
+            self.finish(vm, problem)
 
-    def finish(self, vm, code, problem):
-        # A VM that never answered ran nothing: its job still waits, and the launcher gives it a machine.
-        unused = vm.status == 'given' and not vm.final
-        vm.status = vm.final or ('refused' if unused else 'ended')
-        ended = {'status': vm.status, 'ended_at': int(self.clock()), 'exit': -1 if code is None else code}
-        if unused:
-            ended['why'] = problem or ('the VM never answered' if code == NEVER_READY else 'the VM did not start')
+    @staticmethod
+    def feed(pipe, given):
+        try:
+            pipe.write(given.encode())
+            pipe.close()
+        except OSError:
+            pass              # it ended already: its end says so
+
+    @staticmethod
+    def listen(pipe, vm):
+        while some := pipe.read1(65536):
+            vm.said = (vm.said + some)[-SAID:]
+
+    def finish(self, vm, problem):
+        started = vm.status == 'running'
+        if vm.exit is not None:
+            vm.status = 'ended'       # its own end came first, whatever was asked of it meanwhile
+        elif vm.final:
+            vm.status = vm.final
+        else:
+            vm.status, vm.why = ('lost' if started else 'refused'), problem or 'the VM is gone'
+        ended = {'status': vm.status, 'ended_at': int(self.clock()), 'used': self.used(vm), 'said': vm.said.decode(errors='replace')}
+        ended.update({} if vm.exit is None else {'exit': vm.exit}, **({'why': vm.why} if vm.why and vm.exit is None else {}))
         for attempt in range(5):
             try:
                 self.driver.update_vm(vm.name, ended)
@@ -367,38 +380,22 @@ class Host:
                 self.sleep(2 ** attempt)
         with self.lock:
             self.vms.pop(vm.name, None)
-        log(f"{vm.name} {vm.status} after {self.clock() - vm.started:.0f} s, exit {code} {ended.get('why') or vm.why}")
-        if unused:
-            return
-        self.wait_for_outcome(vm)
-        if (vm.row.get('conclusion') == 'failure' and not vm.final and vm.row.get('run_again_as') != 'alone'
-                and packing.slowed(vm.samples, self.machine.cores)):
-            log(f'{vm.name} failed on a full host: no verdict, its job goes again alone')
-            try:
-                self.driver.update_vm(vm.name, {'no_verdict': True, 'run_again': 'alone', 'why': 'failed while the host was full'})
-            except Exception as error:
-                log(f'{vm.name}: not stored that it goes again ({type(error).__name__})')
-        self.keep(vm, usage_key(self.driver.provider, vm.row, vm.name, datetime.fromtimestamp(vm.started, timezone.utc).strftime('%Y-%m-%d')))
+        log(f"{vm.name} {vm.status} after {self.clock() - vm.started:.0f} s, exit {vm.exit} {ended.get('why', '')}")
+        if started:
+            day = datetime.fromtimestamp(vm.started, timezone.utc).strftime('%Y-%m-%d')
+            self.keep(vm, usage_key(self.driver.provider, vm.row.get('labels'), vm.name, day))
 
-    def wait_for_outcome(self, vm):
-        """GitHub tells the launcher what job this was and how it ended, and the launcher writes it into the item."""
-        until = self.clock() + OUTCOME_SECONDS
-        while self.clock() < until:
-            try:
-                vm.row = self.driver.row(vm.name) or vm.row
-            except Exception as error:
-                log(f'{vm.name}: outcome not read ({type(error).__name__})')
-            if vm.row.get('conclusion') or not (vm.job_seen or vm.row.get('ran_job')):
-                return
-            self.sleep(3)
+    def used(self, vm):
+        return {'seconds': int(self.clock() - vm.started), 'cpu_seconds': (vm.last[0] if vm.last else 0) // 10**6,
+                'memory_mb': max([sample[2] for sample in vm.samples], default=0),
+                'host_full_seconds': packing.full_seconds(vm.samples, self.machine.cores)}
 
     def keep(self, vm, key):
         row = vm.row
-        record = {'v': 1, 'provider': self.driver.provider, 'vm': vm.name, 'host': self.id, 'host_cores': self.machine.cores, 'arch': self.machine.arch,
-                  'host_memory_mb': self.memory_mb, 'size': row.get('size'), 'reserved': vm.held,
-                  'repo': row.get('ran_repo'), 'workflow': row.get('ran_workflow'), 'job': row.get('ran_name'),
-                  'job_id': row.get('ran_job'), 'run_id': row.get('ran_run'), 'attempt': row.get('ran_attempt'),
-                  'conclusion': row.get('conclusion'), 'status': vm.status, 'why': vm.why, 'started': int(vm.started),
+        record = {'v': 1, 'provider': self.driver.provider, 'vm': vm.name, 'host': self.id, 'host_cores': self.machine.cores,
+                  'host_memory_mb': self.memory_mb, 'arch': self.machine.arch, 'snapshot': row.get('snapshot'), 'held': vm.held,
+                  'labels': row.get('labels'), 'status': vm.status, 'exit': vm.exit, 'why': vm.why, 'started': int(vm.started),
+                  'used': self.used(vm),
                   'columns': ['second', 'cores', 'memory_mb', 'host_cores_busy', 'host_memory_free_mb'],
                   'samples': list(vm.samples)}
         try:
@@ -417,18 +414,19 @@ def processor(cpuinfo):
 
 
 def fetch_snapshots(driver, machine, latest, cpu):
-    """{size: (tag, the path of its held memory)}. `latest` is {size: key of its latest.json in the CI store}, whose
+    """{name: {tag, held: the path of its memory, cores, memory_mb}}. `latest` is {name: key of its latest.json in the CI store}, whose
     `manifest` and `data` are what `fcvm snapshot pack` wrote; fcvm checks every piece of them against the manifest."""
     sizes = {}
     for size, key in sorted(latest.items()):
         made = json.loads(driver.read_store(key))
         if made.get('cpu') != cpu:
             raise RuntimeError(f"the snapshot for {size} is for {made.get('cpu')!r}, this processor is {cpu!r}")
-        if (made.get('cores'), made.get('memory_mb')) != packing.SIZES.get(size):
-            raise RuntimeError(f'the snapshot for {size} is not the machine its label promises: {made}')
+        if not all(isinstance(made.get(part), int) and made[part] > 0 for part in ('cores', 'memory_mb')):
+            raise RuntimeError(f'the snapshot {size} does not say its size: {made}')
         if not all(str(made.get(part)).startswith('vm/') for part in ('manifest', 'data')):
             raise RuntimeError(f'the snapshot for {size} lies outside vm/')
-        sizes[size] = made['tag'], machine.hold(size, {part: driver.address(made[part]) for part in ('manifest', 'data')})
+        held = machine.hold(size, {part: driver.address(made[part]) for part in ('manifest', 'data')})
+        sizes[size] = {'tag': made['tag'], 'held': held, 'cores': made['cores'], 'memory_mb': made['memory_mb']}
     return sizes
 
 
@@ -457,7 +455,7 @@ def greet(listener):
 def prove_isolation(machine, snapshot, addresses, forbidden, ask):
     """Two VMs of the real snapshot try what a guest must not reach (packing_probe.sh). Raises unless every try was refused.
 
-    On every boot, before the first job, and not only in a test: the firewall, fcvm and the image each change alone."""
+    On every boot, before the first command, and not only in a test: the firewall, fcvm and the image each change alone."""
     with socket.create_server(('::', 0), family=socket.AF_INET6, dualstack_ipv6=True) as listener:
         port = listener.getsockname()[1]
         threading.Thread(target=greet, args=(listener,), daemon=True).start()
@@ -472,14 +470,14 @@ def prove_isolation(machine, snapshot, addresses, forbidden, ask):
         out = machine.probe(snapshot, port, addresses, forbidden, ask)
     log(f'isolation: {out.stdout.strip()} {out.stderr.strip()[-600:]}')
     if out.returncode != 0 or not out.stdout.rstrip().endswith('isolated'):
-        raise RuntimeError('a guest reached what it must not, or the probe did not run: taking no job')
+        raise RuntimeError('a guest reached what it must not, or the probe did not run: taking nothing')
 
 
 def main():
     config = json.loads(os.environ['PACKING_CONFIG'])
     driver = packing_driver.Aws(config['key'], **config['driver']).open()
     settings = config.get('settings') or {}
-    machine = Machine(max_vm_minutes=settings.get('max_vm_minutes', DEFAULTS['max_vm_minutes']))
+    machine = Machine()
     with open('/proc/cpuinfo') as f:
         snapshots = fetch_snapshots(driver, machine, config['latest'], processor(f.read()))
     prove_isolation(machine, next(iter(snapshots.values())), config['addresses'], config['forbidden'], driver.ask)

@@ -120,12 +120,6 @@ NESTED_REGIONS = ('us-east-2',)
 NESTED_VCPUS = 32
 NESTED_MAX_LIMIT = 4
 NESTED_IMAGE = 'dolphin-labs-nested-runner'
-# Packing hosts (dolphin-labs #14508): one large machine that runs many jobs, each in a VM of its own, in place of a
-# machine a job. packing.py has the rule for what fits, packing_host.py is the program on the host. Off at 0, the default;
-# nothing launches one yet.
-PACKING_REPO = PROD_REPO
-PACKING_MAX_LIMIT = 4
-PACKING_FILES = ('packing.py', 'packing_driver.py', 'packing_host.py', 'packing_vm.sh', 'packing_probe.sh')
 # The events a production release's run may come from (dolphin-labs cloudflare-stage.yml's triggers, and a push).
 PROD_EVENTS = ('push', 'workflow_dispatch', 'workflow_run', 'repository_dispatch')
 # The Dolphin pool's absolute backstop, above every budget group's burst ceiling (runner-app.tf). Raised from 24 hosts
@@ -440,11 +434,6 @@ def config():
         cfg['nested_max'] = nested_max
         cfg['sizes'] = {**cfg['sizes'], NESTED_SIZE: list(NESTED_TYPES)}
         cfg['vcpus'] = {**cfg['vcpus'], NESTED_SIZE: NESTED_VCPUS}
-    packing_max = int(os.environ.get('DOLPHIN_PACKING_MAX') or '0')
-    if packing_max < 0 or packing_max > PACKING_MAX_LIMIT:
-        raise RuntimeError('invalid Dolphin packing host configuration')
-    if packing_max and PACKING_REPO in repos:
-        repos[PACKING_REPO]['packing_max'] = packing_max
     return repos, launch_networks()
 
 
@@ -1615,19 +1604,6 @@ def user_data(repo, labels, jit=False):
         script = f.read()
     return (script.replace('@@REPO@@', repo).replace('@@LABELS@@', labels)
             .replace('@@REGISTRATION@@', 'jit' if jit else 'repository'))
-
-
-def packing_user_data(settings):
-    """A packing host's user data: packing_boot.sh with the host's own files and settings in it. Lines that are only a
-    comment stay here: EC2 takes 16 KiB (compressed, launch())."""
-    def text(name):
-        with open(os.path.join(HERE, name)) as f:
-            return re.sub(r'(?m)^[ \t]*#(?!!|@@).*\n', '', f.read())
-    files = ''.join(f"cat >\"$LIB/{name}\" <<'PACKING_FILE_END'\n{text(name)}PACKING_FILE_END\n" for name in PACKING_FILES)
-    config = json.dumps(settings)
-    if "'" in config:
-        raise RuntimeError('a packing setting with a quote in it')
-    return text('packing_boot.sh').replace('#@@FILES@@\n', files).replace('@@CONFIG@@', config)
 
 
 def broker(instance_id, token, expires, region=CONTROL_REGION):

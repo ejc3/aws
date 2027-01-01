@@ -3,12 +3,14 @@
 
 The supervisor, the rule, the firewall and the VMs know cores, memory, a processor and a disk; what a provider has of its own
 comes from here: who this machine is, its local disks, the addresses a VM must not reach, when the machine is taken back
-(`lost`), the jobs given to it and their registrations, its snapshots, and where usage records are written. What the
-launcher needs (`price`, `start`, `list`, `stop`) belongs in this file too.
+(`lost`), what is given to it to run and the input of that, its snapshots, where usage records are written, and what a new
+machine is started with (`user_data`). What whoever starts machines needs (`price`, `start`, `list`, `stop`) belongs here too.
 
 Run as a program, before anything is installed, it prints facts() for packing_boot.sh: so boto3 is imported late.
 """
 import json
+import os
+import re
 import subprocess
 import time
 import urllib.error
@@ -20,10 +22,11 @@ import packing
 
 METADATA = 'http://169.254.169.254/latest'
 CONTROL_REGION = 'us-west-1'
+FILES = ('packing.py', 'packing_driver.py', 'packing_host.py', 'packing_vm.sh', 'packing_probe.sh')
 
 
 class Aws:
-    """AWS, as a packing host sees it with its own role: its own rows, its own registrations, its snapshots, its usage records."""
+    """AWS, as a packing host sees it with its own role: its own rows, its own inputs, its snapshots, its usage records."""
     provider = 'aws'
     forbidden = ('169.254.169.254', 'fd00:ec2::254')      # the metadata service: whoever asks it has the machine's role
     # Asked this, that service answers with this word. A guest's own metadata address answers too, without it.
@@ -98,7 +101,7 @@ class Aws:
         self.table.put_item(Item={'host': self.key, 'item': packing.STATE, **{k: self.plain(v) for k, v in fields.items()}})
 
     def update_vm(self, name, fields):
-        """Set fields of a VM's item that exists. The launcher sets others (`ran_*`, `conclusion`): neither overwrites."""
+        """Set fields of a VM's item that exists. The caller may set `stop` meanwhile: neither overwrites."""
         names = {f'#{i}': key for i, key in enumerate(fields)}
         self.table.update_item(
             Key={'host': self.key, 'item': packing.VM + name},
@@ -106,9 +109,9 @@ class Aws:
             ConditionExpression='attribute_exists(#item)', ExpressionAttributeNames={**names, '#item': 'item'},
             ExpressionAttributeValues={f':{i}': self.plain(v) for i, v in enumerate(fields.values())})
 
-    def credential(self, name):
-        """The registration written for this VM, deleted before it is used. As in bootstrap.sh: until the launcher has
-        written it there is no tag to match, so IAM's refusal means "not yet"."""
+    def input(self, name):
+        """What this VM's command gets on its standard input: a secret, deleted before it is used. As in bootstrap.sh: until
+        it is written there is no tag to match, so IAM's refusal means "not yet"."""
         parameter = f'/github-runner/bootstrap/{name}'
         for _ in range(30):
             try:
@@ -120,7 +123,7 @@ class Aws:
                     raise
                 time.sleep(1)
         else:
-            raise RuntimeError('no registration arrived')
+            raise RuntimeError('no input arrived')
         self.ssm.delete_parameter(Name=parameter)
         return value
 
@@ -133,6 +136,21 @@ class Aws:
 
     def address(self, key):
         return self.s3.generate_presigned_url('get_object', Params={'Bucket': self.store_bucket, 'Key': key}, ExpiresIn=3600)
+
+    # ------------------------------------------------------------ a new machine
+    @staticmethod
+    def user_data(settings):
+        """What a new packing host is started with: packing_boot.sh with the host's own files and settings in it. Lines that
+        are only a comment, and what a file says of itself at its top, stay here: EC2 takes 16 KiB, compressed."""
+        def text(name):
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name)) as f:
+                told = re.sub(r'\A(#![^\n]*\n)?""".*?"""\n', r'\1', f.read(), flags=re.S)
+                return re.sub(r'(?m)^[ \t]*#(?!!|@@).*\n', '', told)
+        files = ''.join(f"cat >\"$LIB/{name}\" <<'PACKING_FILE_END'\n{text(name)}PACKING_FILE_END\n" for name in FILES)
+        config = json.dumps(settings)
+        if "'" in config:
+            raise RuntimeError('a packing setting with a quote in it')
+        return text('packing_boot.sh').replace('@@CONFIG@@', config).replace('#@@FILES@@\n', files)
 
 
 if __name__ == '__main__':

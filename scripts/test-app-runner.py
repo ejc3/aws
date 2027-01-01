@@ -5497,7 +5497,7 @@ class BudgetTerraformTests(unittest.TestCase):
         self.assertIn("BUDGET_TABLE = aws_dynamodb_table.runner_app_budget[0].name", env)
         for name in ("runner_app", "runner_app_reconcile"):
             fn = re.search(rf'resource "aws_lambda_function" "{name}" \{{.*?\n\}}', APP_TF, re.S).group()
-            self.assertIn("variables = merge(local.runner_app_env, ", fn, name)
+            self.assertIn("variables = local.runner_app_env", fn, name)
         self.assertRegex(APP_TF, r'budget_group\s+= lookup\(local.runner_app_budget_group, repo, ""\)')
 
     def test_the_throttled_vcpu_cap_is_the_refill_rate_less_the_throttled_hosts_overhead(self):

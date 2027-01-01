@@ -1,11 +1,11 @@
 #!/bin/bash
 # User data of a packing host (dolphin-labs #14508): a machine that runs many CI jobs, each in a VM of its own, and none on
-# itself. Rendered by the launcher, which fills in the settings and appends the host's own files; nothing secret is here.
+# itself. Rendered by packing_driver.py, which fills in the settings and appends the host's own files; nothing secret is here.
 # ARM or x86: it asks the machine what it is. The image brings that processor's fcvm and guest kernel.
 set +x
 set -euo pipefail
 exec >>/var/log/github-app-runner.log 2>&1
-# Whatever ends the supervisor, the machine goes: the launcher starts it so that a shutdown deletes it.
+# Whatever ends the supervisor, the machine goes: it is started so that a shutdown deletes it.
 trap 'sync; shutdown -h now' EXIT
 
 ROOT=${PACKING_ROOT:-}

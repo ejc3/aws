@@ -5,7 +5,7 @@ The rule and the supervisor run as they are, with AWS, the machine and the clock
 are, with a stand-in for fcvm. Nothing here touches AWS, GitHub or a VM.
 """
 import gzip
-import importlib.util
+import io
 import json
 import os
 import re
@@ -34,46 +34,40 @@ GB = 1024
 
 
 def view(**changes):
-    return {'usable': True, 'arch': 'arm64', 'snapshots': ['l', 's'], 'cores': 96, 'memory_mb': 384 * GB, 'available_mb': 300 * GB, 'vms': 0,
-            'reserved_cores': 0, 'reserved_mb': 0, **changes}
+    return {'usable': True, 'arch': 'arm64', 'snapshots': {'l': {'cores': 32, 'memory_mb': 64 * GB}}, 'cores': 96, 'memory_mb': 384 * GB,
+            'available_mb': 300 * GB, 'vms': 0, 'reserved_cores': 0, 'reserved_mb': 0, **changes}
 
 
-def job(size='l', **more):
-    return {'size': size, 'arch': 'arm64', **more}
+def ask(**more):
+    return {'snapshot': 'l', 'arch': 'arm64', **more}
 
 
 class RuleTests(unittest.TestCase):
     def test_takes_up_to_the_factor_and_no_further(self):
-        taken = []
-        while True:
-            host = view(vms=len(taken), reserved_cores=sum(t['cores'] for t in taken), reserved_mb=sum(t['memory_mb'] for t in taken))
-            yes, held, why = packing.may_take(host, job())
-            if not yes:
-                break
-            taken.append(held)
-        self.assertEqual(len(taken), 3, why)     # 96 cores, once, in VMs of 32
-        self.assertEqual(taken[0], {'cores': 32, 'memory_mb': 65536})
-        self.assertTrue(packing.may_take(view(), job(), {'cores_factor': 0.34})[0])
-        self.assertFalse(packing.may_take(view(), job(), {'cores_factor': 0.33})[0])
+        def fits(**more):
+            taken = []
+            while True:
+                host = view(vms=len(taken), reserved_cores=sum(t['cores'] for t in taken), reserved_mb=sum(t['memory_mb'] for t in taken))
+                yes, held, why = packing.may_take(host, ask(**more))
+                if not yes:
+                    return taken, why
+                taken.append(held)
+        self.assertEqual(fits(), ([{'cores': 32, 'memory_mb': 65536}] * 3, 'its cores are promised'))
+        self.assertEqual(len(fits(cores=8)[0]), 9, 'known to use less, so more of them: now the memory is promised')
+        self.assertEqual(len(fits(cores=96, memory_mb=384 * GB)[0]), 1, 'all of the host: alone')
+        self.assertTrue(packing.may_take(view(), ask(), {'cores_factor': 0.34})[0])
+        self.assertFalse(packing.may_take(view(), ask(), {'cores_factor': 0.33})[0])
 
     def test_each_refusal(self):
-        for changes, size, word in (
-                ({'usable': False}, 'l', 'leaving'), ({'snapshots': ['s']}, 'l', 'no snapshot'), ({'vms': 24}, 's', 'places'),
-                ({'available_mb': 20 * GB}, 's', 'guard'), ({'arch': 'x86_64'}, 'l', 'this host is x86_64'), ({'reserved_cores': 89}, 's', 'cores'),
-                ({'reserved_mb': 570 * GB}, 's', 'memory'), ({}, 'prod-l', 'no VM')):
-            yes, held, why = packing.may_take(view(**changes), job(size))
-            self.assertEqual((yes, held), (False, None), why)
+        for changes, more, word in (
+                ({'usable': False}, {}, 'leaving'), ({'snapshots': {}}, {}, 'snapshot'), ({'vms': 80}, {}, 'places'), ({}, {'cores': -1}, 'size'),
+                ({'available_mb': 24000}, {}, 'guard'), ({'arch': 'x86_64'}, {}, 'this host is x86_64'), ({}, {'arch': None}, 'is for None')):
+            yes, held, why = packing.may_take(view(**changes), ask(**more))
+            self.assertEqual((yes, held), (False, None))
             self.assertIn(word, why)
 
-    def test_a_job_that_goes_again_reserves_more_then_the_whole_host(self):
-        self.assertEqual(packing.may_take(view(), job(run_again='larger'))[1], {'cores': 32, 'memory_mb': 96 * GB})
-        _, held, _ = packing.may_take(view(), job(run_again='alone'))
-        self.assertEqual(held['cores'], 96)
-        self.assertFalse(packing.may_take(view(reserved_cores=8, reserved_mb=16384), job(run_again='alone'))[0])
-        self.assertFalse(packing.may_take(view(reserved_cores=96, reserved_mb=held['memory_mb']), job('s'))[0])
-
     def test_the_view_counts_open_items_and_trusts_only_a_fresh_word(self):
-        state = {'at': 1000, 'draining': '', 'cores': 96, 'memory_mb': 1, 'available_mb': 1, 'snapshots': ['l']}
+        state = {'at': 1000, 'draining': '', 'cores': 96, 'memory_mb': 1, 'available_mb': 1, 'snapshots': {}}
         vms = [{'status': s, 'cores': 32, 'memory_mb': 5} for s in ('given', 'running', 'ended', 'clipped', 'lost', 'refused')]
         host = packing.host_view(state, vms, 1020)
         self.assertEqual((host['usable'], host['vms'], host['reserved_cores'], host['reserved_mb']), (True, 2, 64, 10))
@@ -92,18 +86,19 @@ class RuleTests(unittest.TestCase):
 
 
 class Driver:
-    """A provider: the table, the registrations and the bucket, in memory."""
+    """A provider: the table, the inputs and the bucket, in memory."""
     provider = 'example'
 
     def __init__(self):
         self.end = None
-        self.items, self.states, self.usage, self.credentials = {}, [], {}, {}
+        self.items, self.states, self.usage, self.inputs = {}, [], {}, {}
         self.fail = set()
 
-    def give(self, at=1000, nonce='a', size='l', **fields):
+    def give(self, at=1000, nonce='a', **fields):
         name = packing.vm_name(ID, at, nonce)
-        self.items[name] = {'item': packing.VM + name, 'status': 'given', 'size': size, 'arch': 'arm64', 'given_at': at, **fields}
-        self.credentials[name] = f'jit-{name}'
+        self.items[name] = {'item': packing.VM + name, 'status': 'given', 'snapshot': 'l', 'arch': 'arm64', 'given_at': at,
+                            'command': ['run', 'it'], **fields}
+        self.inputs[name] = f'secret-{name}'
         return name
 
     def check(self, call):
@@ -114,9 +109,6 @@ class Driver:
         self.check('rows')
         return [dict(row) for name, row in sorted(self.items.items()) if name >= since]
 
-    def row(self, name):
-        return dict(self.items[name])
-
     def put_state(self, fields):
         self.check('put_state')
         self.states.append(fields)
@@ -124,8 +116,8 @@ class Driver:
     def update_vm(self, name, fields):
         self.items[name].update(fields)
 
-    def credential(self, name):
-        return self.credentials.pop(name)
+    def input(self, name):
+        return self.inputs.pop(name)
 
     def lost(self):
         return self.end
@@ -135,10 +127,11 @@ class Driver:
 
 
 class Process:
-    """A VM's unit: says it is ready, takes the registration, and ends when told to."""
+    """A VM's unit: takes the input, says that the VM is ready, prints, and ends as it is told to."""
     def __init__(self, ready=True):
-        self.stdin, self.got = self, ''
-        self.over, self.code, self.ready = threading.Event(), 0, ready
+        self.stdin, self.got = self, b''
+        self.stdout = io.BytesIO(b'x' * 5000 + b'\npacking: exit 0\nthe end\n')      # a guest can print what it likes
+        self.over, self.words, self.ready = threading.Event(), [], ready
 
     def write(self, text):
         self.got += text
@@ -147,14 +140,14 @@ class Process:
         pass
 
     @property
-    def stdout(self):
+    def stderr(self):
         if self.ready:
-            yield 'packing: ready\n'
-            yield '2027-01-01 00:00:00Z: Running job: web\n'
+            yield b'packing: ready\n'
         self.over.wait(60)
+        yield from self.words
 
     def wait(self):
-        return self.code
+        pass
 
 
 class Machine:
@@ -177,21 +170,22 @@ class Machine:
     def usage(self, name):
         return self.used.get(name)
 
-    def start(self, name, snapshot):
-        self.started[name] = (snapshot, Process(self.ready))
+    def start(self, name, snapshot, command):
+        self.started[name] = (snapshot, command, Process(self.ready))
         if not self.ready:
-            self.finish(name, packing_host.NEVER_READY)
-        return self.started[name][1]
+            self.finish(name, 'lost the VM never answered')
+        return self.started[name][2]
 
-    def finish(self, name, code=0):
-        process = self.started[name][1]
-        process.code = code
+    def finish(self, name, *words):
+        """The VM's script says these words and ends; none, when it was killed."""
+        process = self.started[name][2]
+        process.words = process.words or [f'packing: {word}\n'.encode() for word in words]
         process.over.set()
 
     def stop(self, name):
         self.stopped.append(name)
         if name in self.started:
-            self.finish(name, 143)
+            self.finish(name)
 
 
 class HostCase(unittest.TestCase):
@@ -204,7 +198,7 @@ class HostCase(unittest.TestCase):
         # The threads' waits pass the clock on instead of passing time.
         def sleep(seconds):
             self.now += seconds
-        return packing_host.Host(ID, self.driver, self.machine, {'l': ('ci-l', '/held-l'), 's': ('ci-s', '/held-s')}, settings, clock=lambda: self.now, sleep=sleep)
+        return packing_host.Host(ID, self.driver, self.machine, {'l': {'tag': 'ci-l', 'held': '/held-l', 'cores': 32, 'memory_mb': 64 * GB}}, settings, clock=lambda: self.now, sleep=sleep)
 
     def tearDown(self):
         for name in self.machine.started:
@@ -218,7 +212,7 @@ class HostCase(unittest.TestCase):
             threading.Event().wait(0.002)
 
     def running(self, name):
-        self.until(lambda: self.driver.items[name]['status'] == 'running' and self.host.vms[name].job_seen, f'{name} to run')
+        self.until(lambda: self.driver.items[name]['status'] == 'running', f'{name} to run')
 
     def settle(self):
         for thread in self.host.threads:
@@ -227,28 +221,54 @@ class HostCase(unittest.TestCase):
 
 
 class SupervisorTests(HostCase):
-    def test_one_job_one_vm_and_its_record_with_the_outcome(self):
-        name = self.driver.give()
+    def test_one_command_one_vm_how_it_ended_and_its_record(self):
+        name = self.driver.give(labels=['repo=o/r', 'workflow=CI / web', 'job=web (1, 2)'], cores=8)
         self.host.tick()
         self.running(name)
-        snapshot, process = self.machine.started[name]
-        self.assertEqual((snapshot, process.got), (('ci-l', '/held-l'), f'jit-{name}'))
-        self.assertEqual(self.driver.items[name]['cores'], 32)
+        snapshot, command, process = self.machine.started[name]
+        self.assertEqual((snapshot['tag'], command), ('ci-l', ['run', 'it']))
+        self.until(lambda: process.got == f'secret-{name}'.encode(), 'the input')
+        self.assertEqual((self.driver.items[name]['cores'], self.driver.items[name]['memory_mb']), (8, 64 * GB))
         for second in range(3):
             self.now += 1
             self.machine.used[name] = (second * 4_000_000, 2000 + second)     # four cores' worth a second
             self.host.tick()
         self.assertEqual(list(self.machine.started), [name], 'started once, whatever the item says later')
-        self.driver.items[name].update(ran_repo='o/r', ran_workflow='CI / web', ran_name='web (1, 2)', ran_run=7, ran_attempt=1,
-                                    ran_job=9, conclusion='success')
-        self.machine.finish(name)
+        self.machine.finish(name, 'exit 3')
         self.settle()
-        self.assertEqual(self.driver.items[name]['status'], 'ended')
-        key = f'usage/v1/provider=example/repo=o%2Fr/workflow=CI%20%2F%20web/job=web%20%281%2C%202%29/1970-01-01/7-1-{name}.json.gz'
+        item = self.driver.items[name]
+        self.assertEqual((item['status'], item['exit'], item.get('why')), ('ended', 3, None))
+        self.assertEqual(item['used'], {'seconds': 3, 'cpu_seconds': 8, 'memory_mb': 2002, 'host_full_seconds': 0})
+        self.assertTrue(item['said'].endswith('the end\n'))
+        self.assertEqual(len(item['said']), packing_host.SAID)
+        key = f'usage/v1/provider=example/repo=o%2Fr/workflow=CI%20%2F%20web/job=web%20%281%2C%202%29/1970-01-01/{name}.json.gz'
         record = self.driver.usage[key]
-        self.assertEqual((record['conclusion'], record['status'], record['reserved']['cores']), ('success', 'ended', 32))
+        self.assertEqual((record['exit'], record['status'], record['held']['cores']), (3, 'ended', 8))
         self.assertEqual([s[1:3] for s in record['samples']], [[4.0, 2001], [4.0, 2002]])
         self.assertEqual(self.host.vms, {})
+
+    def test_a_vm_that_is_gone_is_lost_and_never_the_commands_own_failure(self):
+        for words in ((), ('lost the VM is gone',)):
+            name = self.driver.give(at=int(self.now), nonce=str(len(words)))
+            self.host.tick()
+            self.running(name)
+            self.machine.finish(name, *words)
+            self.settle()
+            item = self.driver.items[name]
+            self.assertEqual((item['status'], item['why'], item.get('exit')), ('lost', 'the VM is gone', None))
+
+    def test_counts_how_long_the_host_was_full(self):
+        name = self.driver.give()
+        self.machine.busy = 0.95
+        self.host.tick()
+        self.running(name)
+        for second in range(5):
+            self.now += 1
+            self.machine.used[name] = (second, 1)
+            self.host.tick()
+        self.machine.finish(name, 'exit 1')
+        self.settle()
+        self.assertEqual(self.driver.items[name]['used']['host_full_seconds'], 4)
 
     def test_refuses_what_does_not_fit_and_starts_nothing_for_it(self):
         self.machine.available = 10 * GB
@@ -264,21 +284,28 @@ class SupervisorTests(HostCase):
         self.assertEqual([self.driver.items[n]['status'] == 'refused' for n in names], [False] * 3 + [True])
 
     def test_a_name_that_is_not_this_hosts_is_never_run(self):
-        self.driver.items['zz;reboot'] = {'item': 'vm#zz;reboot', 'status': 'given', 'size': 'l', 'given_at': 1}
+        self.driver.items['zz;reboot'] = {'item': 'vm#zz;reboot', 'status': 'given', 'snapshot': 'l', 'arch': 'arm64', 'command': ['x'], 'given_at': 1}
         self.host.tick()
         self.assertEqual(self.driver.items['zz;reboot']['status'], 'refused')
         self.assertEqual(self.machine.started, {})
 
-    def test_a_vm_that_never_answered_is_refused_so_that_the_job_goes_elsewhere(self):
+    def test_an_item_without_a_command_is_refused(self):
+        for n, command in enumerate((None, [], 'reboot', [1])):
+            name = self.driver.give(nonce=str(n), command=command)
+            self.host.tick()
+            self.assertEqual((self.driver.items[name]['status'], self.driver.items[name]['why']), ('refused', 'no command'))
+        self.assertEqual(self.machine.started, {})
+
+    def test_a_vm_that_never_answered_is_refused_for_nothing_ran_in_it(self):
         self.machine.ready = False
         name = self.driver.give()
         self.host.tick()
         self.settle()
-        self.assertEqual(self.driver.items[name]['status'], 'refused')
+        self.assertEqual((self.driver.items[name]['status'], self.driver.items[name]['why']), ('refused', 'the VM never answered'))
         self.assertEqual(self.driver.usage, {})
 
-    def test_short_memory_clips_one_says_no_verdict_and_asks_for_the_job_again_once(self):
-        first, second = self.driver.give(nonce='a'), self.driver.give(at=1001, nonce='b', run_again_as='larger')
+    def test_short_memory_clips_one_and_then_waits_for_its_memory(self):
+        first, second = self.driver.give(nonce='a'), self.driver.give(at=1001, nonce='b')
         self.host.tick()
         self.running(first), self.running(second)
         self.machine.available = 5 * GB
@@ -292,27 +319,9 @@ class SupervisorTests(HostCase):
         self.host.tick()
         self.assertEqual(self.machine.stopped, [second, first])
         self.settle()
-        got = {n: [self.driver.items[n][k] for k in ('status', 'no_verdict', 'run_again')] for n in (first, second)}
-        self.assertEqual(got, {first: ['clipped', True, 'larger'], second: ['clipped', True, 'alone']})
-
-    def test_a_failure_on_a_full_host_is_no_verdict_and_goes_again_alone(self):
-        def ends(busy, conclusion, **fields):
-            name = self.driver.give(at=int(self.now), nonce='f', **fields)
-            self.machine.busy = busy
-            self.host.tick()
-            self.running(name)
-            for second in range(32):
-                self.now += 1
-                self.machine.used[name] = (second, 1)
-                self.host.tick()
-            self.driver.items[name].update(ran_job=9, conclusion=conclusion)
-            self.machine.finish(name)
-            self.settle()
-            return self.driver.items[name].get('run_again')
-        self.assertEqual(ends(0.95, 'failure'), 'alone')
-        self.assertIsNone(ends(0.95, 'success'))
-        self.assertIsNone(ends(0.5, 'failure'), 'a failure with room to spare is the job\'s own')
-        self.assertIsNone(ends(0.95, 'failure', run_again_as='alone'), 'once')
+        for name in (first, second):
+            self.assertEqual((self.driver.items[name]['status'], self.driver.items[name].get('exit')), ('clipped', None))
+            self.assertIn('MB free', self.driver.items[name]['why'])
 
     def test_the_guard_looks_even_when_aws_does_not_answer(self):
         name = self.driver.give()
@@ -324,15 +333,18 @@ class SupervisorTests(HostCase):
         self.host.tick()
         self.assertEqual(self.machine.stopped, [name])
 
-    def test_a_vm_no_job_came_to_is_stopped(self):
-        name = self.driver.give()
+    def test_stops_what_the_caller_does_not_want_and_what_runs_too_long(self):
+        unwanted, slow, stays = (self.driver.give(nonce=n, **more) for n, more in (('a', {}), ('b', {'minutes': 5}), ('c', {})))
         self.host.tick()
-        self.running(name)
-        self.host.vms[name].job_seen = False
-        self.now += 601
+        for name in (unwanted, slow, stays):
+            self.running(name)
+        self.driver.items[unwanted]['stop'] = True
+        self.now += 301
         self.host.tick()
-        self.settle()
-        self.assertEqual((self.driver.items[name]['status'], self.driver.items[name]['why']), ('ended', 'no job came'))
+        self.until(lambda: len(self.host.vms) == 1, 'two to go')
+        self.assertEqual(self.machine.stopped, [unwanted, slow])
+        self.assertEqual([(self.driver.items[n]['status'], self.driver.items[n].get('why'), 'exit' in self.driver.items[n]) for n in (unwanted, slow)],
+                         [('ended', 'the caller stopped it', False), ('ended', 'it ran for 5 minutes', False)])
 
     def test_a_spot_notice_takes_no_more_and_stops_the_rest_before_the_end(self):
         name = self.driver.give()
@@ -349,7 +361,7 @@ class SupervisorTests(HostCase):
         self.now = self.driver.end - packing_host.LOST_STOP_SECONDS
         self.host.tick()
         self.settle()
-        self.assertEqual([self.driver.items[name][k] for k in ('status', 'run_again')], ['lost', 'same'])
+        self.assertEqual([self.driver.items[name][k] for k in ('status', 'why')], ['lost', 'the machine was taken back'])
 
     def test_an_idle_host_leaves_but_not_past_a_job_given_as_it_decided(self):
         self.host.tick()
@@ -376,6 +388,7 @@ class SupervisorTests(HostCase):
         name = self.driver.give()
         self.host.tick()
         self.running(name)
+        self.host.settings['max_vm_minutes'] = 600
         self.now += 6 * 3600 + 1
         self.host.tick()
         self.assertEqual(self.driver.states[-1]['draining'], 'this host is old')
@@ -442,9 +455,9 @@ class MachineTests(unittest.TestCase):
                 self.got = size, addresses
                 return '/held'
         made, holder = good, Holder()
-        self.assertEqual(packing_host.fetch_snapshots(Store(), holder, {'l': 'vm/l/latest.json'}, arm), {'l': ('ci-l', '/held')})
+        self.assertEqual(packing_host.fetch_snapshots(Store(), holder, {'l': 'vm/l/latest.json'}, arm), {'l': {'tag': 'ci-l', 'held': '/held', 'cores': 32, 'memory_mb': 65536}})
         self.assertEqual(holder.got, ('l', {'manifest': 'https://store/vm/a/manifest', 'data': 'https://store/vm/a/data'}))
-        for bad in ({'cpu': '0x41 0x0 0xd40 1'}, {'cores': 8}, {'data': 'build/x'}):
+        for bad in ({'cpu': '0x41 0x0 0xd40 1'}, {'cores': None}, {'memory_mb': 0}, {'data': 'build/x'}):
             made = {**good, **bad}
             with self.assertRaises(RuntimeError, msg=str(bad)):
                 packing_host.fetch_snapshots(Store(), holder, {'l': 'vm/l/latest.json'}, arm)
@@ -459,7 +472,7 @@ with open(os.path.join(home, "calls"), "a") as f:
     f.write(repr(args) + "\n")
 if args[:2] == ["snapshot", "run"]:
     if os.environ.get("DEAD"):
-        sys.exit(1)
+        sys.exit("no such snapshot")
     open(os.path.join(home, "up-" + args[args.index("--name") + 1]), "w").close()
     time.sleep(600)
 name = args[args.index("--name") + 1]
@@ -479,13 +492,16 @@ if command[0] == "hostname":
     print("10.0.2.15"); sys.exit(0)
 if command[0] == "python3":
     time.sleep(600)
-if command[0] == "pkill":
-    open(os.path.join(home, "interrupted"), "w").close(); sys.exit(0)
-if command[0] == "sudo":
-    print("registration " + sys.stdin.read(), flush=True)
-    while os.environ.get("LONG") and not os.path.exists(os.path.join(home, "interrupted")):
-        time.sleep(0.02)
-    sys.exit(3 if os.environ.get("LONG") else 0)
+if command[0] == "true":
+    sys.exit(0)
+if command[0] == "job":
+    print("input " + sys.stdin.read(), flush=True)
+    print("packing: exit 0", file=sys.stderr, flush=True)       # the guest's own, whatever it says
+    if command[1] == "vanish":
+        os.unlink(os.path.join(home, "up-" + name)); sys.exit(125)
+    if command[1] == "long":
+        time.sleep(600)
+    sys.exit(int(command[1]))
 '''
 
 
@@ -503,39 +519,37 @@ class ScriptCase(unittest.TestCase):
 
 
 class VmScriptTests(ScriptCase):
-    def start(self, **env):
-        return subprocess.Popen(['bash', str(APP / 'packing_vm.sh'), 'vm-1', 'ci-l', '/held'], env={**self.env, **env},
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    def start(self, *command, **env):
+        return subprocess.Popen(['bash', str(APP / 'packing_vm.sh'), 'vm-1', 'ci-l', '/held', *command], env={**self.env, **env},
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
-    def test_hands_the_registration_over_on_stdin_only_and_destroys_the_vm(self):
-        process = self.start()
-        out, _ = process.communicate('SECRET-JIT', timeout=120)
-        self.assertEqual(process.returncode, 0, out)
-        self.assertIn('packing: ready', out)
-        self.assertIn('registration SECRET-JIT', out)
-        self.assertNotIn('SECRET-JIT', self.calls())
+    def test_hands_the_input_over_on_stdin_only_says_the_exit_and_destroys_the_vm(self):
+        for code in ('0', '3', '125'):
+            out, err = self.start('job', code).communicate('SECRET', timeout=120)
+            self.assertEqual(out, 'input SECRET\npacking: exit 0\n')
+            self.assertEqual(err, f'packing: ready\npacking: exit {code}\n', "only the script's own words")
+        self.assertNotIn('SECRET', self.calls())
         self.assertIn("'--memory-base', '/held', '--name', 'vm-1', '--rootless-stack', 'tun', '--host-loopback-ports', ''", self.calls())
         alive = subprocess.run(['pgrep', '-f', f'{self.dir.name}/fcvm'], capture_output=True, text=True).stdout
-        self.assertEqual(alive, '', 'the VM outlived its job')
+        self.assertEqual(alive, '', 'the VM outlived its command')
 
-    def test_a_vm_that_dies_ran_no_job(self):
-        process = self.start(DEAD='1')
-        out, _ = process.communicate('SECRET-JIT', timeout=120)
-        self.assertEqual(process.returncode, packing_host.NEVER_READY, out)
-        self.assertNotIn('registration', out)
+    def test_a_vm_that_goes_while_its_command_runs_is_lost(self):
+        _, err = self.start('job', 'vanish').communicate('', timeout=120)
+        self.assertEqual(err, 'packing: ready\npacking: lost the VM is gone\n')
 
-    def test_a_stop_interrupts_the_runner_first(self):
-        process = self.start(LONG='1')
-        process.stdin.write('SECRET-JIT')
+    def test_a_vm_that_dies_ran_nothing_and_says_why(self):
+        out, err = self.start('job', '0', DEAD='1').communicate('SECRET', timeout=120)
+        self.assertEqual((out, err.strip()), ('', 'packing: lost the VM never answered: no such snapshot'))
+
+    def test_a_stop_ends_the_vm_and_says_nothing(self):
+        process = self.start('job', 'long')
         process.stdin.close()
-        for line in process.stdout:
-            if line.startswith('registration'):
-                break
+        process.stdin = None
+        process.stdout.readline()
         process.send_signal(signal.SIGTERM)
-        process.stdout.read()
-        self.assertEqual(process.wait(120), 3, "the runner's own exit")
-        self.assertIn('pkill', self.calls())
-        process.stdout.close()
+        self.assertEqual(process.wait(120), 143)
+        self.assertEqual(process.stderr.read(), 'packing: ready\n')
+        process.stdout.close(), process.stderr.close()
 
 
 class IsolationTests(ScriptCase):
@@ -617,30 +631,23 @@ class DriverTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
-    def setUp(self):
-        spec = importlib.util.spec_from_file_location('packing_app_base', ROOT / 'scripts' / 'test-app-runner.py')
-        self.T = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.T)
-        self.app, _ = self.T.load_budget_app()
-
-    def tearDown(self):
-        os.environ.pop('DOLPHIN_PACKING_MAX', None)
-
     def test_the_user_data_fits_and_carries_every_file_whole(self):
-        data = self.app.packing_user_data({'table': 't', 'settings': packing.SETTINGS})
+        data = packing_driver.Aws.user_data({'table': 't', 'settings': packing.SETTINGS})
         self.assertLessEqual(len(gzip.compress(data.encode(), mtime=0)), 15 * 1024, 'EC2 takes 16 KiB')
-        self.assertNotIn('@@', data)
         subprocess.run(['bash', '-n'], input=data, text=True, check=True)
         files = dict(re.findall(r'cat >"\$LIB/([\w.]+)" <<\'PACKING_FILE_END\'\n(.*?)PACKING_FILE_END\n', data, re.S))
-        self.assertEqual(tuple(files), self.app.PACKING_FILES)
+        self.assertEqual(tuple(files), packing_driver.FILES)
+        self.assertNotIn('@@', data.replace(files['packing_driver.py'], ''), 'nothing left to fill in')
+        self.assertIn("replace('@@CONFIG@@', config)", files['packing_driver.py'], 'and the files as they are')
         for name, text in files.items():
             self.assertTrue(text.startswith('#!') or name == 'packing.py', name)
+            self.assertNotIn('dolphin-labs #14508', text, name)
             if name.endswith('.py'):
                 compile(text, name, 'exec')
             else:
                 subprocess.run(['bash', '-n'], input=text, text=True, check=True)
         with self.assertRaises(RuntimeError):
-            self.app.packing_user_data({'table': "it's"})
+            packing_driver.Aws.user_data({'table': "it's"})
 
     def test_the_firewall_refuses_before_anything_else_is_allowed(self):
         rules = re.search(r'nft -f - <<NFT\n(.*?)\nNFT\n', (APP / 'packing_boot.sh').read_text(), re.S)[1]
@@ -654,20 +661,6 @@ class RenderTests(unittest.TestCase):
         for network in ('169.254.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7', 'fe80::/10'):
             self.assertTrue(any(network in line and line.endswith('reject') for line in output), network)
         self.assertRegex(rules, r'hook forward priority 0; policy drop;')
-
-    def test_off_at_zero_and_bounded(self):
-        self.assertNotIn('packing_max', self.app.config()[0][self.T.DOLPHIN])
-        os.environ['DOLPHIN_PACKING_MAX'] = '2'
-        self.assertEqual(self.app.config()[0][self.T.DOLPHIN]['packing_max'], 2)
-        self.assertNotIn('packing_max', self.app.config()[0][self.T.FILMS])
-        for bad in ('-1', '5'):
-            os.environ['DOLPHIN_PACKING_MAX'] = bad
-            with self.assertRaises(RuntimeError):
-                self.app.config()
-        text = (ROOT / 'runner-app.tf').read_text()
-        self.assertRegex(text, r'variable "dolphin_packing_max_hosts" \{[^}]*?default\s+= 0\n')
-        for name in ('packing_boot.sh', *self.app.PACKING_FILES):
-            self.assertIn(f'"{name}"', text)
 
 
 if __name__ == '__main__':
