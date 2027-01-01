@@ -404,6 +404,10 @@ scratch. Use `pbox capacity N kvm-64` to score that pool without launching. When
 --fallback` (or `--regions us-east-1,us-west-2`) then launches at a fallback site (`pbox-fallback.tf`: one per US region,
 every AZ but the home one, best spot placement score first) **with a fresh, empty work volume** that is deleted with the
 box, and no NFS scratch. `pbox capacity FLAVOR` shows the scores; `ip`, `ssh`, `status` and `down` find a box wherever it runs.
+**Spot prices of every US zone** for the types of `var.spot_zones_groups` are a record of their own, written every five minutes
+for the program that starts dolphin-labs' test machines (`spot-zones.tf`, `scripts/spot-zones.py`, #1851): the price now and a
+core-hour, the mean and highest of 7 and 30 days, and the placement score of its group with the time it was read. Read it with
+`aws s3 cp s3://spot-zones-<account>/zones.json -`; its `format` says what each field is. The `pbox` menu does not use it.
 `pbox up N FLAVOR --open` launches at home with interface 0 replaced (`--network-interfaces`, the subnet and both groups
 from the pointer's `open` entry): the SSH group plus `aws_security_group.ohio_pbox_open`, which lets every protocol and
 port in from `0.0.0.0/0` and `::/0`, and one delegated IPv6 /80 (`Ipv6PrefixCount=1`). `up` and `status` print the /80;
