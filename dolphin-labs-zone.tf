@@ -172,6 +172,98 @@ resource "cloudflare_zero_trust_access_application" "dolphin_labs" {
 }
 
 # ---------------------------------------------------------------------------------
+# Dedicated Access application for SSH to nextjs-dev over the dolphin-labs-dev tunnel.
+# Overrides *.dolphin-labs.dev so per-developer SSH service tokens (dolphin_ssh_clients)
+# authenticate to ssh.dolphin-labs.dev only and never to preview web apps. Admits members
+# of dolphin-labs-hq (GitHub) and dedicated per-developer SSH service tokens.
+# ---------------------------------------------------------------------------------
+resource "cloudflare_zero_trust_access_service_token" "dolphin_ssh_dave" {
+  count      = local.dolphin_enabled ? 1 : 0
+  account_id = var.cloudflare_account_id
+  name       = "dolphin-ssh-dave"
+  duration   = "8760h" # 1 year
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "cloudflare_zero_trust_access_policy" "dolphin_ssh_clients" {
+  count            = local.dolphin_enabled ? 1 : 0
+  account_id       = var.cloudflare_account_id
+  name             = "dolphin-labs SSH: developer devices"
+  decision         = "non_identity"
+  session_duration = "24h"
+
+  include = [
+    {
+      service_token = {
+        token_id = cloudflare_zero_trust_access_service_token.dolphin_ssh_dave[0].id
+      }
+    },
+  ]
+}
+
+resource "aws_secretsmanager_secret" "dolphin_ssh_dave" {
+  count                   = local.dolphin_enabled ? 1 : 0
+  name                    = "dolphin-ssh-dave-access"
+  description             = "Cloudflare Access service token for Dave to reach ssh.dolphin-labs.dev (administration-only; delivered to Dave)"
+  recovery_window_in_days = 7
+  tags                    = { Name = "dolphin-ssh-dave-access", Managed = "terraform" }
+}
+
+resource "aws_secretsmanager_secret_policy" "dolphin_ssh_dave" {
+  count      = local.dolphin_enabled ? 1 : 0
+  secret_arn = aws_secretsmanager_secret.dolphin_ssh_dave[0].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.dolphin_ssh_dave[0].arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }
+    }]
+  })
+}
+
+resource "aws_secretsmanager_secret_version" "dolphin_ssh_dave" {
+  count     = local.dolphin_enabled ? 1 : 0
+  secret_id = aws_secretsmanager_secret.dolphin_ssh_dave[0].id
+  secret_string = jsonencode({
+    client_id     = cloudflare_zero_trust_access_service_token.dolphin_ssh_dave[0].client_id
+    client_secret = cloudflare_zero_trust_access_service_token.dolphin_ssh_dave[0].client_secret
+    hostname      = "ssh.dolphin-labs.dev"
+  })
+  depends_on = [aws_secretsmanager_secret_policy.dolphin_ssh_dave]
+}
+
+resource "cloudflare_zero_trust_access_application" "dolphin_ssh" {
+  count                = local.dolphin_enabled ? 1 : 0
+  account_id           = var.cloudflare_account_id
+  name                 = "dolphin-labs SSH"
+  domain               = "ssh.dolphin-labs.dev"
+  type                 = "self_hosted"
+  session_duration     = "24h"
+  app_launcher_visible = false
+
+  allowed_idps = [cloudflare_zero_trust_access_identity_provider.github[0].id]
+
+  # Policy attachment MUST be declared here so Terraform does not drop it on apply.
+  policies = [
+    {
+      id         = cloudflare_zero_trust_access_policy.dolphin_allowed[0].id
+      precedence = 1
+    },
+    {
+      id         = cloudflare_zero_trust_access_policy.dolphin_ssh_clients[0].id
+      precedence = 2
+    },
+  ]
+}
+
+# ---------------------------------------------------------------------------------
 # Dolphin Maps PRODUCTION: maps.dolphin-labs.dev, served by the Worker dolphin-maps-prod (ejc3/aws #529). Not a preview:
 # production left with the dolphin-labs Vercel team (#503), and the owner chose this host on 2026-10-19. The Worker is
 # web/wrangler.jsonc env.production in dolphin-labs-hq/dolphin-maps (workers.dev and previews off, so this route is its

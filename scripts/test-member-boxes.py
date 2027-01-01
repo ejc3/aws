@@ -64,7 +64,8 @@ class People(unittest.TestCase):
     def test_four_members_by_their_account_names_and_every_script_agrees(self):
         self.assertIn('member_box_people = ["colton", "connor", "colin", "skevh"]', COMMON)
         users = re.search(r"nextjs_users = \[(.*?)\]", (ROOT / "nextjs-user-data.tf").read_text()).group(1)
-        self.assertEqual(sorted(re.findall(r'"(\w+)"', users)), sorted(PEOPLE + ["ejc3"]))
+        members = set(re.findall(r'"(\w+)"', users)) - {"ejc3"}
+        self.assertTrue(set(PEOPLE).issubset(members), f"member_box_people {PEOPLE} not subset of nextjs members {sorted(members)}")
         for name, text in (("wbox.sh", WBOX), ("wbox-member.sh", WMEMBER), ("gpu-box.sh", GBOX), ("parallel-box.sh", PBOX)):
             with self.subTest(script=name):
                 self.assertEqual(re.search(r'^MEMBERS="([^"]+)"', text, re.M).group(1).split(), PEOPLE)

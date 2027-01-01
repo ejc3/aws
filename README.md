@@ -5236,8 +5236,11 @@ The cutover plan is in the pull request that added the container layer.
 ### Dolphin SSH through Cloudflare
 
 `ssh.dolphin-labs.dev` reaches this host's existing SSH daemon on `127.0.0.1:22`
-through the Dolphin tunnel. The existing wildcard DNS and GitHub Access application
-protect it: first sign in as a member of `dolphin-labs-hq`, then authenticate to SSH
+through the Dolphin tunnel. A dedicated Access application (`dolphin_ssh` in
+`dolphin-labs-zone.tf`, pinned by audience in `cloudflared`) overrides the wildcard
+and admits `dolphin-labs-hq` GitHub members plus dedicated per-developer SSH service
+tokens (which cannot reach `*.dolphin-labs.dev` web previews). First pass Access
+(browser GitHub sign-in or a per-developer service token), then authenticate to SSH
 with your existing key. This does not grant any new Unix accounts or change direct
 public SSH/ET access. For the owner's Dolphin checkout, use the `ejc3` account.
 
