@@ -134,11 +134,13 @@ esac
 if [ "$NESTED_HOST" = 1 ]; then
   command -v nft >/dev/null 2>&1 || { apt-get update -q && apt-get install -y -q nftables; }
   nft -f - <<'NFT_EOF'
+table inet github_runner_metadata
+flush table inet github_runner_metadata
 table inet github_runner_metadata {
   chain output {
     type filter hook output priority 0; policy accept;
-    meta skuid runner ip daddr 169.254.169.254 reject
-    meta skuid runner ip6 daddr fd00:ec2::254 reject
+    meta skuid != 0 ip daddr 169.254.169.254 reject
+    meta skuid != 0 ip6 daddr fd00:ec2::254 reject
   }
   chain forward {
     type filter hook forward priority 0; policy accept;

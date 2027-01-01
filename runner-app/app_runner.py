@@ -612,7 +612,7 @@ def org_jit_config(cfg, token, instance_id, size):
         raise RuntimeError('GitHub returned no usable single-runner JIT configuration')
     # JIT has no expires_at field. The host consumes this once; the parameter reaper has a
     # short upper bound for undelivered credentials, independent of GitHub's validity window.
-    return blob, now() + BOOT_GRACE
+    return blob, now() + (KVM_BOOT_GRACE if size == NESTED_SIZE else BOOT_GRACE)
 
 
 def check_installation_scope(installation, owner, jwt):
@@ -1753,9 +1753,9 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
     to the next region; only in the last region the walk reaches is such a refusal raised (LaunchRefused), as it was
     with one region. A region left that way is counted (LaunchRefusals, Reason=fallback-spot-quota or
     fallback-refused), so a region that keeps refusing is seen even while the fallback launches."""
-    networks = as_networks(subnets)
-    regions = [n['region'] for n in networks]
     kvm, nested = size == KVM_SIZE, size == NESTED_SIZE
+    networks = [n for n in as_networks(subnets) if not nested or n['region'] in NESTED_REGIONS]
+    regions = [n['region'] for n in networks]
     labels = ','.join(KVM_REGISTER_LABELS) if kvm else f"{cfg['label']},{size}"
     org_group = None if kvm else cfg.get('org_group')
     # EC2 accepts 16 KiB before base64 encoding. cloud-init decompresses these bytes at boot.
@@ -1766,7 +1766,7 @@ def launch(repo, cfg, subnets, size, job_id, token, nonce):
     image_in = runner_images(repo, cfg, regions, arch='arm64' if kvm else 'x86_64',
                              image_name=KVM_IMAGE if kvm else NESTED_IMAGE if nested else None)
     pools = [(n['region'], n['security_group_id'], subnet, t) for n in networks for t in cfg['sizes'][size]
-             for subnet in n['subnets'] if not nested or n['region'] in NESTED_REGIONS]
+             for subnet in n['subnets']]
     # Only a nested host asks for the processor extensions; every other launch is as it was.
     options = {'CpuOptions': {'NestedVirtualization': 'enabled'}} if nested else {}
     # Stable: the refused pools keep their order among themselves, and so do the others; a refused pool goes behind
@@ -2753,7 +2753,7 @@ def record_scan(repo, cfg, scanned, jobs, outcome_of, live, busy, result):
     (next_cursor); one that failed or raised does not, so a job no pool can ever serve cannot stop the scan for good.
     The cursor write is skipped once the repo's turn is over (save_scan_cursor), and the next round then re-reads from
     where this one started."""
-    cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'kvm cap', 'deferred', 'host taken')})
+    cursor = next_cursor(scanned, {job for job, _ in jobs if outcome_of.get(job) in (None, 'cap', 'kvm cap', 'nested cap', 'deferred', 'host taken')})
     if cursor != scanned['read']:
         save_scan_cursor(repo, cursor)
     save_waiting(repo, {job: (size, scanned['ages'].get(job, 0.0)) for job, size in jobs
@@ -3367,7 +3367,7 @@ TICK_HANDLED = ('launched', 'exists', 'claimed', 'host taken', 'not queued', 'in
 TICK_PRUNE_OUTCOMES = ('not queued', 'ineligible production job', 'ineligible kvm job')
 # Waiting at a limit that is working as designed: a repo's or the pool's cap, or the budget's group wait. Not counted in
 # PollerQueuedUnlaunched (a burst at its cap is the cap working); LaunchRefusals and Throttled say when these bind.
-TICK_AT_LIMIT = ('cap', 'kvm cap', 'deferred')
+TICK_AT_LIMIT = ('cap', 'kvm cap', 'nested cap', 'deferred')
 
 
 # Quiet runs, one item per repo in the budget table (quiet/<repo>): {run id: [updated_at, read at, tried at]} of the runs the tick

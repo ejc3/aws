@@ -263,6 +263,10 @@ data "archive_file" "runner_app_image" {
     content  = file("${path.module}/runner-app/bootstrap.sh")
     filename = "bootstrap.sh"
   }
+  source {
+    content  = local.runner_app_image_manifest
+    filename = "images.json"
+  }
   dynamic "source" {
     # Each script once: several images share one.
     for_each = toset([for image in local.runner_app_images : image.script])
@@ -478,6 +482,25 @@ resource "aws_cloudwatch_log_group" "runner_app_image" {
   retention_in_days = 90
 }
 
+locals {
+  # Bundled into the Lambda zip as images.json so adding image pins never hits Lambda's 4 KB env limit.
+  runner_app_image_manifest = jsonencode({
+    for name, image in local.runner_app_images : name => merge(image, {
+      arch          = try(image.arch, "amd64")
+      builder_types = try(image.arch, "amd64") == "arm64" ? local.runner_app_image_arm64_types : local.runner_app_image_amd64_types
+    })
+  })
+  runner_app_image_env = var.enable_github_runner ? {
+    LAUNCH_SUBNETS    = jsonencode([for subnet in local.runner_launch_subnets : { subnet_id = subnet.id, availability_zone = subnet.availability_zone }])
+    SECURITY_GROUP_ID = aws_security_group.runner_app[0].id
+    INSTANCE_PROFILE  = aws_iam_instance_profile.runner_app_image_builder[0].name
+    ACCOUNT_ID        = data.aws_caller_identity.current.account_id
+    KEEP_IMAGES       = "3"
+    COPY_REGIONS      = jsonencode(local.runner_app_image_copy_regions)
+    BUILDER_VOLUME_GB = tostring(local.runner_app_image_builder_volume_gb)
+  } : {}
+}
+
 resource "aws_lambda_function" "runner_app_image" {
   count            = var.enable_github_runner ? 1 : 0
   filename         = data.archive_file.runner_app_image.output_path
@@ -493,24 +516,17 @@ resource "aws_lambda_function" "runner_app_image" {
   reserved_concurrent_executions = 1
 
   environment {
-    variables = {
-      IMAGES = jsonencode({
-        for name, image in local.runner_app_images : name => merge(image, {
-          arch          = try(image.arch, "amd64")
-          builder_types = try(image.arch, "amd64") == "arm64" ? local.runner_app_image_arm64_types : local.runner_app_image_amd64_types
-        })
-      })
-      LAUNCH_SUBNETS    = jsonencode([for subnet in local.runner_launch_subnets : { subnet_id = subnet.id, availability_zone = subnet.availability_zone }])
-      SECURITY_GROUP_ID = aws_security_group.runner_app[0].id
-      INSTANCE_PROFILE  = aws_iam_instance_profile.runner_app_image_builder[0].name
-      ACCOUNT_ID        = data.aws_caller_identity.current.account_id
-      KEEP_IMAGES       = "3"
-      COPY_REGIONS      = jsonencode(local.runner_app_image_copy_regions)
-      BUILDER_VOLUME_GB = tostring(local.runner_app_image_builder_volume_gb)
-    }
+    variables = local.runner_app_image_env
   }
 
   tags = { Name = "github-app-runner-image" }
+
+  lifecycle {
+    precondition {
+      condition     = length(jsonencode(local.runner_app_image_env)) <= 4096
+      error_message = "github-app-runner-image's environment is over Lambda's 4 KB limit."
+    }
+  }
 
   depends_on = [aws_iam_role_policy.runner_app_image_lambda, aws_cloudwatch_log_group.runner_app_image]
 }

@@ -1083,6 +1083,16 @@ class DolphinFcvmImageScriptTests(unittest.TestCase):
                       "rev-parse must run as the checkout owner to avoid Git dubious-ownership errors")
 
 
+class BundledImagesConfigTests(unittest.TestCase):
+    def test_reads_bundled_images_json_when_env_absent(self):
+        mod, _ = load_builder()
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "images.json").write_text(json.dumps(IMAGES))
+            with unittest.mock.patch.dict(os.environ, {}, clear=False), unittest.mock.patch.object(mod, "HERE", tmp):
+                os.environ.pop("IMAGES", None)
+                self.assertEqual(mod.images_config(), IMAGES)
+
+
 class TerraformTests(unittest.TestCase):
     def block(self, kind, name, text=IMAGE_TF):
         return re.search(r'^resource "' + kind + r'" "' + name + r'" \{\n.*?^\}', text, re.M | re.S).group()
@@ -1104,7 +1114,10 @@ class TerraformTests(unittest.TestCase):
         self.assertIn("input = jsonencode({})", self.block("aws_cloudwatch_event_target", "runner_app_image_advance"))
         fn = self.block("aws_lambda_function", "runner_app_image")
         self.assertIn("reserved_concurrent_executions = 1", fn)
-        self.assertIn('KEEP_IMAGES       = "3"', fn)
+        self.assertIn("variables = local.runner_app_image_env", fn)
+        self.assertIn("length(jsonencode(local.runner_app_image_env)) <= 4096", fn)
+        self.assertIn('KEEP_IMAGES       = "3"', IMAGE_TF)
+        self.assertIn('filename = "images.json"', IMAGE_TF)
         self.assertIn('alarm_name          = "github-app-runner-image-errors"', self.block("aws_cloudwatch_metric_alarm", "runner_app_image_errors"))
         self.assertIn('--payload \'{"build": ["imagine-runner"]}\'', IMAGE_TF, "the on-demand call is written down")
 

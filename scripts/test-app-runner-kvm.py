@@ -651,8 +651,8 @@ else:
         code, journal, log, env_file, *_ = self.run_bootstrap(labels="dolphin,nested", arch="x86_64")
         self.assertEqual(code, 0, log)
         rule = next(i for i, line in enumerate(journal) if line.startswith("nft "))
-        self.assertIn("meta skuid runner ip daddr 169.254.169.254 reject", journal[rule])
-        self.assertIn("meta skuid runner ip6 daddr fd00:ec2::254 reject", journal[rule])
+        self.assertIn("meta skuid != 0 ip daddr 169.254.169.254 reject", journal[rule])
+        self.assertIn("meta skuid != 0 ip6 daddr fd00:ec2::254 reject", journal[rule])
         self.assertLess(rule, journal.index("read broker"))
         self.assertIn("usermod -aG kvm runner", journal)
         self.assertIn("FCVM_DATA_DIR=", env_file)
@@ -713,6 +713,36 @@ class NestedLaneTests(KvmEnvCleanup):
         with mock.patch.object(app, "org_pool_token", return_value="ORG"), contextlib.redirect_stdout(io.StringIO()):
             app.ensure_runner(DOLPHIN, repos[DOLPHIN], networks, "PAT", "4", "nested", [])
         self.assertEqual(ec2s[R.WEST].launched, [], "a region outside NESTED_REGIONS is never asked")
+
+    def test_nested_image_only_in_west_still_launches_in_ohio_from_canonical(self):
+        app, ec2s, *_ = self.load("1", regions=True)
+        repos, networks = app.config()
+        ec2s[R.WEST].images = [{"ImageId": "ami-west-nested", "CreationDate": "2027-01-01T00:00:00Z"}]
+        ec2s[R.OHIO].images = []
+        with mock.patch.object(app, "org_pool_token", return_value="ORG"),                 mock.patch.object(app, "org_jit_config", return_value=("JIT", app.now() + app.KVM_BOOT_GRACE)),                 contextlib.redirect_stdout(io.StringIO()) as out:
+            outcome, _ = app.ensure_runner(DOLPHIN, repos[DOLPHIN], networks, "PAT", "9", "nested", [])
+        self.assertEqual(outcome, "launched", out.getvalue())
+        self.assertEqual(len(ec2s[R.OHIO].launched), 1)
+        self.assertEqual(ec2s[R.WEST].launched, [])
+
+    def test_nested_jit_expiry_uses_fifteen_minute_boot_grace_and_nested_cap_holds_cursor_and_tick(self):
+        app, *_ = self.load("1", regions=True)
+        repos, _ = app.config()
+        cfg = repos[DOLPHIN]
+        t0 = app.now()
+        with mock.patch.object(app, "now", return_value=t0),                 mock.patch.object(app, "github", return_value={"encoded_jit_config": "QUJDRA==", "runner": {"name": "i-1"}}):
+            _, exp_nested = app.org_jit_config(cfg, "ORG", "i-1", "nested")
+            _, exp_plain = app.org_jit_config(cfg, "ORG", "i-1", "l")
+        self.assertEqual(exp_nested - t0, app.KVM_BOOT_GRACE)
+        self.assertEqual(exp_plain - t0, app.BOOT_GRACE)
+        self.assertIn("nested cap", app.TICK_AT_LIMIT)
+        k1, k2 = ("2027-01-01T00:01:00Z", 10), ("2027-01-01T00:02:00Z", 11)
+        scanned = {"read": {}, "done": {"queued": [k1, k2]}, "ended": {"queued": False},
+                   "runs": {"99": ("queued", k2)}, "ages": {"99": 30.0}}
+        saved = []
+        with mock.patch.object(app, "save_scan_cursor", side_effect=lambda _r, c: saved.append(c)),                 mock.patch.object(app, "save_waiting"):
+            app.record_scan(DOLPHIN, cfg, scanned, [("99", "nested")], {"99": "nested cap"}, [], set(), {})
+        self.assertEqual(saved, [{"queued": k1}])
 
 
 class KvmTerraformTests(unittest.TestCase):
