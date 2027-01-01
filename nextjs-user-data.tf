@@ -482,7 +482,7 @@ cat > /usr/local/bin/claude-rc-ensure <<'RCENSURE'
 set -uo pipefail
 WHO="$${1:?usage: claude-rc-ensure <user>}"
 H="/home/$WHO"
-tm() { sudo -u "$WHO" -H env HOME="$H" tmux "$@" 2>/dev/null; }
+tm() { sudo -u "$WHO" -H env HOME="$H" TMUX_TMPDIR="$H/.local/state/tmux" tmux "$@" 2>/dev/null; }
 # EVERY window, not just the first (fixed 2026-09-25 by Claude): agents-start can launch more
 # than one managed claude per user (~/.config/agent-extra-dirs), and the first-window-only
 # version never looked at the others. Each window is judged on its own screen and rate-limited
@@ -1384,7 +1384,9 @@ echo "wrote $OUT ($(wc -c < "$OUT") bytes, $(printf '%s' "$REPOS" | grep -c '^- 
 KIDAGENTS
 chmod 755 /usr/local/bin/kid-agents-refresh
 
-# Runs t-claude itself, on the user's DEFAULT tmux socket -- deliberately not a separate
+# Runs t-claude itself, on the user's own tmux server -- deliberately the same one an
+# interactive `t-claude` resolves to (both use the per-user socket directory under the
+# account's home, set by ~/.zshrc and the claude-rc@ unit), and NOT a separate
 # "-L agents" socket. Earlier this ran bare `claude --remote-control` isolated on its own
 # socket specifically to avoid colliding with an interactive t-claude session; the isolation
 # is no longer wanted -- the remote-control session from the phone and a session opened by
@@ -1407,6 +1409,11 @@ cat > /usr/local/bin/agents-start <<'AGENTS'
 set -uo pipefail
 WHO="$1"
 export HOME="/home/$WHO"
+# This user's tmux server: private socket directory under their own home (same one
+# ~/.zshrc and the claude-rc@ unit use), so the sessions agents-start launches are
+# visible only to this user.
+export TMUX_TMPDIR="/home/$WHO/.local/state/tmux"
+mkdir -p -m 700 "$TMUX_TMPDIR"
 WORKDIR="$(/usr/local/bin/agent-dir "$WHO")"
 # Every selected folder, even if Claude is retired there, for codex-seed@<user>.
 DIRS_STATE="$HOME/.local/state/agents-start"
@@ -1484,6 +1491,7 @@ Type=oneshot
 RemainAfterExit=yes
 User=%i
 Environment=HOME=/home/%i
+Environment=TMUX_TMPDIR=/home/%i/.local/state/tmux
 Environment=TERM=xterm-256color
 WorkingDirectory=/home/%i
 ExecStart=/usr/local/bin/agents-start %i

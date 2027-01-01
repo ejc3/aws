@@ -344,6 +344,10 @@ OPENCODE
   user_shell_env = <<-USERENV
 set -e
 mkdir -p ~/.local/bin ~/.config ~/.zsh
+# Per-user tmux server: the socket directory lives under the user's own home, so each
+# account's tmux server is visible only to that account (tmux makes its tmux-<uid>
+# socket subdirectory 0700; nothing under a 0750 home is reachable by other users).
+mkdir -p -m 700 ~/.local/state/tmux
 curl -sS https://starship.rs/install.sh | sh -s -- -y -b ~/.local/bin
 cat > ~/.config/starship.toml << 'TOML'
 format = "$directory$git_branch$git_status$character"
@@ -368,6 +372,10 @@ ATUINHOOKS
 [ -d ~/.zsh/zsh-syntax-highlighting ] || git clone https://github.com/zsh-users/zsh-syntax-highlighting ~/.zsh/zsh-syntax-highlighting
 cat > ~/.zshrc << 'ZSH'
 export PATH="$HOME/.local/bin:$HOME/.atuin/bin:$HOME/.cargo/bin:$HOME/.opencode/bin:$PATH"
+# Own tmux server, private to this account: the socket directory is under $HOME (tmux's
+# tmux-<uid> socket subdirectory is 0700), so no other user can list, attach to, or
+# kill this account's sessions. Matches the claude-rc@ unit and agents-start.
+export TMUX_TMPDIR="$HOME/.local/state/tmux"
 # No CARGO_TARGET_DIR here. One target directory shared by every checkout lets cargo take a
 # sibling worktree's test binary for fresh and run code from the wrong checkout (ejc3/fcvm
 # CLAUDE.md, "Never share CARGO_TARGET_DIR across worktrees"). Each repository routes its own

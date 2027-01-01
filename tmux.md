@@ -37,11 +37,32 @@ survives instance recreation.
 ## The tmux model (quick reference)
 
 ```
-tmux SERVER (one per machine)
-└── SESSION      a group of related projects — you attach/detach here (this is what persists)
-    └── WINDOW   one project (a folder) — a "tab"; one visible at a time, fills the screen
+tmux SERVER (one per USER: the socket lives in the user's own private
+             ~/.local/state/tmux directory, visible only to that user)
+└── SESSION    a group of related projects — you attach/detach here (this is what persists)
+    └── WINDOW one project (a folder) — a "tab"; one visible at a time, fills the screen
         └── PANE a split running one program (claude, a shell, …)
 ```
+
+**Per-user servers.** Every account on a box (colton, connor, colin, ejc3, …, and ubuntu
+on the metal hosts) gets its own tmux server, and it is visible only to that account:
+
+- the socket directory is `~/.local/state/tmux` (created 0700 at provisioning), and tmux
+  puts its `tmux-<uid>` socket subdirectory inside it with mode 0700 — no other user can
+  list, attach to, or kill that account's sessions, even on a shared host;
+- it is set in three places so everything meets in the same server: `~/.zshrc`
+  (`export TMUX_TMPDIR="$HOME/.local/state/tmux"`), the `claude-rc@<user>.service` unit
+  (`Environment=TMUX_TMPDIR=…`, which `agents-start` also exports for its `zsh -c` launch
+  shell), and the metal `fcvm-claude-rc.service` / `fcvm-claude-active-repos` pair for
+  ubuntu — plus the `claude-rc-ensure` repair helper, which passes it through its
+  `sudo -u … tmux` calls;
+- the guarantee is mutual: nobody can see your sessions, and you cannot see anyone else's —
+  a mistake (or an agent) in one account's server cannot touch another account's windows.
+
+Migrating: boxes pick this up when their user-data runs (instance recreation or a
+re-provisioning apply). A server still running from `/tmp/tmux-<uid>` keeps working until
+then; both models can coexist on one box during the rollover, but sessions always meet in
+whichever socket directory their launching environment had.
 
 ## t-claude — launch / organize claude in tmux
 

@@ -1,10 +1,11 @@
 # Boot-time Claude remote control for the two metal development hosts.
 #
 # Colton and Connor each have a claude-rc@ unit because they are separate Unix users and
-# therefore own separate tmux servers. All metal repositories belong to ubuntu and share
-# one default tmux server, so they must share one systemd cgroup too. Independent per-repo
-# units would make whichever unit created tmux own the server; stopping that unit would
-# then kill every other repository's Claude session.
+# therefore own separate tmux servers -- each in a private socket directory under that
+# user's home (TMUX_TMPDIR), visible only to that user. All metal repositories belong to
+# ubuntu and share ubuntu's one tmux server, so they must share one systemd cgroup too.
+# Independent per-repo units would make whichever unit created tmux own the server; stopping
+# that unit would then kill every other repository's Claude session.
 locals {
   metal_claude_remote_control = <<-SETUP
 # The managed boot service needs t-claude's argument-passthrough support, so systemd gets
@@ -95,6 +96,13 @@ grep -qxF '[ -f ~/.config/fcvm-t-claude.zsh ] && source ~/.config/fcvm-t-claude.
   /home/ubuntu/.zshrc \
   || printf '%s\n' '[ -f ~/.config/fcvm-t-claude.zsh ] && source ~/.config/fcvm-t-claude.zsh' \
     >> /home/ubuntu/.zshrc
+# ubuntu's tmux server lives in its own private socket directory -- the same one the boot
+# unit and the launcher set -- so an interactive t-claude and the boot-launched sessions
+# meet in the same server, and no other user can list, attach to, or kill ubuntu's
+# sessions.
+install -d -m 700 -o ubuntu -g ubuntu /home/ubuntu/.local/state/tmux
+grep -qxF 'export TMUX_TMPDIR="$HOME/.local/state/tmux"' /home/ubuntu/.zshrc \
+  || printf '%s\n' 'export TMUX_TMPDIR="$HOME/.local/state/tmux"' >> /home/ubuntu/.zshrc
 chown ubuntu:ubuntu /home/ubuntu/.zshrc
 
 # Launch the folders with session activity in the last 30 days (owner, 2026-10-13): a person prompted
@@ -107,6 +115,10 @@ cat > /usr/local/bin/fcvm-claude-active-repos <<'LAUNCHER'
 set -uo pipefail
 
 export HOME=/home/ubuntu
+# ubuntu's own tmux server, private socket directory under its home (matches the unit's
+# Environment and the .zshrc export): visible only to ubuntu.
+export TMUX_TMPDIR=/home/ubuntu/.local/state/tmux
+mkdir -p -m 700 "$TMUX_TMPDIR"
 export PATH=/home/ubuntu/.local/bin:/home/ubuntu/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 STATE="$HOME/.local/state/fcvm-claude"
 REPOS=$(mktemp)
@@ -270,6 +282,7 @@ Type=oneshot
 RemainAfterExit=yes
 User=ubuntu
 Environment=HOME=/home/ubuntu
+Environment=TMUX_TMPDIR=/home/ubuntu/.local/state/tmux
 Environment=TERM=xterm-256color
 Environment=PATH=/home/ubuntu/.local/bin:/home/ubuntu/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/home/ubuntu
@@ -289,7 +302,8 @@ ExecCondition=/bin/sh -c 'command -v claude >/dev/null 2>&1 && claude auth statu
 ExecStart=/usr/local/bin/fcvm-claude-active-repos
 TimeoutStartSec=300
 
-# Every repository uses ubuntu's default tmux server. Keep all boot-launched sessions in
+# Every repository uses ubuntu's tmux server (now in ubuntu's private socket directory
+# under /home/ubuntu, like every other user's). Keep all boot-launched sessions in
 # one cgroup; separate per-repo units would let one unit kill the shared server.
 # OOMPolicy=continue: if the kernel OOM-kills a runaway build/test child inside one pane,
 # systemd's default OOMPolicy=stop would kill the entire cgroup -- wiping ubuntu's tmux

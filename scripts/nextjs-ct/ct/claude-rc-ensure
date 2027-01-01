@@ -24,7 +24,7 @@
 set -uo pipefail
 WHO="${1:?usage: claude-rc-ensure <user>}"
 H="/home/$WHO"
-tm() { sudo -u "$WHO" -H env HOME="$H" tmux "$@" 2>/dev/null; }
+tm() { sudo -u "$WHO" -H env HOME="$H" TMUX_TMPDIR="$H/.local/state/tmux" tmux "$@" 2>/dev/null; }
 # Native Claude Code uses the version basename as its Linux process name. The
 # claw-master wrapper does not prove that Claude itself started. Keep recognizing
 # older "claude" processes, and check the executable of version-named candidates
