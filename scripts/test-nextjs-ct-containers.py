@@ -1855,5 +1855,128 @@ wait "$child"
         self.assertFalse(self.log.read_text())
 
 
+class NdevCrashLoopAndDisableTests(unittest.TestCase):
+    """Regression tests for ejc3/aws#1798 (ndev@ start limits, broken-dir skip/prune, preserve disabled)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="test-ndev-1798.")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.ndev_dir = self.root / "ndev"
+        (self.ndev_dir / "instances").mkdir(parents=True)
+        self.systemd_dir = self.root / "systemd"
+        self.systemd_dir.mkdir(parents=True)
+        self.bin_dir = self.root / "bin"
+        self.bin_dir.mkdir()
+        self.calls = self.root / "systemctl.calls"
+        self.calls.write_text("")
+        fake = self.bin_dir / "systemctl"
+        fake.write_text(f"#!/bin/bash\nprintf '%s\\n' \"$*\" >> {self.calls}\nexit 0\n")
+        fake.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{self.bin_dir}:{os.environ.get('PATH', '')}",
+                        NDEV_DIR=str(self.ndev_dir), SYSTEMD_DIR=str(self.systemd_dir))
+
+    def _write_instance(self, label, project_dir):
+        (self.ndev_dir / "instances" / f"{label}.env").write_text(
+            f"HOST={label}.cc-games.dev\nPORT=3200\nDIR={project_dir}\nWHO=ejc3\n"
+        )
+        drop = self.systemd_dir / f"ndev@{label}.service.d"
+        drop.mkdir(parents=True, exist_ok=True)
+        (drop / "user.conf").write_text("[Service]\nUser=ejc3\n")
+
+    def test_ndev_unit_sets_start_limit_in_unit_section(self):
+        unit = (ROOT / "scripts/nextjs-ct/ct/units/ndev@.service").read_text()
+        unit_section = unit.split("[Service]")[0]
+        self.assertIn("StartLimitIntervalSec=600", unit_section)
+        self.assertIn("StartLimitBurst=5", unit_section)
+
+    def test_ndev_run_check_skips_leftover_dir_and_allows_dev_script_or_app_dir(self):
+        script = str(ROOT / "scripts/nextjs-ct/ct/ndev-run")
+        # Leftover folder: package.json without scripts.dev and no app/pages dir.
+        leftover = self.root / "leftover"
+        leftover.mkdir()
+        (leftover / "package.json").write_text('{"name": "stale"}')
+        self._write_instance("ejc3-stale", leftover)
+        r = subprocess.run(["bash", script, "--check", "ejc3-stale"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no scripts.dev or Next.js app/pages", r.stderr)
+
+        # Custom scripts.dev without Next.js app/pages (e.g. Vite preview): allowed.
+        vite = self.root / "vite-app"
+        vite.mkdir()
+        (vite / "package.json").write_text('{"scripts": {"dev": "vite"}}')
+        self._write_instance("ejc3-vite", vite)
+        r = subprocess.run(["bash", script, "--check", "ejc3-vite"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # Next.js app/ without scripts.dev: allowed.
+        nextjs = self.root / "next-app"
+        (nextjs / "src" / "app").mkdir(parents=True)
+        (nextjs / "package.json").write_text('{"name": "next-only"}')
+        self._write_instance("ejc3-next", nextjs)
+        r = subprocess.run(["bash", script, "--check", "ejc3-next"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_ndev_prune_tracks_broken_dir_and_retires_after_one_week(self):
+        script = str(ROOT / "scripts/nextjs-ct/ct/ndev-prune")
+        leftover = self.root / "leftover"
+        leftover.mkdir()
+        (leftover / "package.json").write_text('{"name": "stale"}')
+        self._write_instance("ejc3-stale", leftover)
+
+        vite = self.root / "vite-app"
+        vite.mkdir()
+        (vite / "package.json").write_text('{"scripts": {"dev": "vite"}}')
+        self._write_instance("ejc3-vite", vite)
+
+        # Day 0: records broken timestamp without unpublishing yet.
+        env0 = dict(self.env, NDEV_PRUNE_NOW="1000000")
+        r0 = subprocess.run(["bash", script], env=env0, capture_output=True, text=True)
+        self.assertEqual(r0.returncode, 0, r0.stderr)
+        self.assertTrue((self.ndev_dir / "instances/ejc3-stale.env").exists())
+        self.assertEqual((self.ndev_dir / "broken/ejc3-stale").read_text().strip(), "1000000")
+
+        # Day 6: still kept.
+        env6 = dict(self.env, NDEV_PRUNE_NOW=str(1000000 + 6 * 86400))
+        subprocess.run(["bash", script], env=env6, capture_output=True, text=True, check=True)
+        self.assertTrue((self.ndev_dir / "instances/ejc3-stale.env").exists())
+
+        # Day 7: unpublished and cleaned up; healthy scripts.dev app stays untouched.
+        env7 = dict(self.env, NDEV_PRUNE_NOW=str(1000000 + 7 * 86400))
+        r7 = subprocess.run(["bash", script], env=env7, capture_output=True, text=True, check=True)
+        self.assertIn("unpublishing", r7.stdout)
+        self.assertFalse((self.ndev_dir / "instances/ejc3-stale.env").exists())
+        self.assertFalse((self.ndev_dir / "broken/ejc3-stale").exists())
+        self.assertFalse((self.systemd_dir / "ndev@ejc3-stale.service.d").exists())
+        self.assertIn("disable --now ndev@ejc3-stale.service", self.calls.read_text().splitlines())
+        self.assertTrue((self.ndev_dir / "instances/ejc3-vite.env").exists())
+
+    def test_ndev_prune_clears_broken_marker_when_app_returns(self):
+        script = str(ROOT / "scripts/nextjs-ct/ct/ndev-prune")
+        proj = self.root / "recovering"
+        proj.mkdir()
+        (proj / "package.json").write_text('{"name": "mid-rebase"}')
+        self._write_instance("ejc3-rec", proj)
+
+        env0 = dict(self.env, NDEV_PRUNE_NOW="2000000")
+        subprocess.run(["bash", script], env=env0, capture_output=True, text=True, check=True)
+        self.assertTrue((self.ndev_dir / "broken/ejc3-rec").exists())
+
+        (proj / "app").mkdir()
+        env1 = dict(self.env, NDEV_PRUNE_NOW="2000100")
+        subprocess.run(["bash", script], env=env1, capture_output=True, text=True, check=True)
+        self.assertFalse((self.ndev_dir / "broken/ejc3-rec").exists())
+        self.assertTrue((self.ndev_dir / "instances/ejc3-rec.env").exists())
+
+    def test_provision_preserves_manually_disabled_and_masked_ndev_units(self):
+        provision = (ROOT / "scripts/nextjs-ct/ct/provision").read_text()
+        self.assertIn("declare -A ndev_existed=()", provision)
+        self.assertIn('[ "$state" = masked ] && continue', provision)
+        self.assertIn('if [ -n "${ndev_existed[$label]:-}" ] && [ "$state" != enabled ]; then', provision)
+        register = (ROOT / "scripts/nextjs-ct/ct/ndev-register").read_text()
+        self.assertIn('rm -f "/var/lib/ndev/broken/$LABEL"', register)
+        self.assertIn('systemctl reset-failed "ndev@$LABEL.service"', register)
+
+
 if __name__ == "__main__":
     unittest.main(buffer=True)

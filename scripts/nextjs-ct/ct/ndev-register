@@ -25,12 +25,14 @@ TMP=$(mktemp /var/lib/ndev/instances/.new.XXXXXX)
 printf 'HOST=%s\nPORT=%s\nDIR=%s\nWHO=%s\n' "$HOST" "$PORT" "$DIR" "$WHO" > "$TMP"
 chmod 644 "$TMP"
 mv -f "$TMP" "/var/lib/ndev/instances/$LABEL.env"
+rm -f "/var/lib/ndev/broken/$LABEL"
 
 # %i is the label; a drop-in names the real account so ndev@ejc3-foo runs as ejc3.
 DROP_DIR="/etc/systemd/system/ndev@$LABEL.service.d"
 mkdir -p "$DROP_DIR"
 printf '[Service]\nUser=%s\nGroup=%s\nWorkingDirectory=/home/%s\nEnvironment=HOME=/home/%s\n' "$WHO" "$WHO" "$WHO" "$WHO" > "$DROP_DIR/user.conf"
 systemctl daemon-reload
+systemctl reset-failed "ndev@$LABEL.service" >/dev/null 2>&1 || true
 systemctl enable "ndev@$LABEL.service" >/dev/null 2>&1
 systemctl restart "ndev@$LABEL.service"
 echo "registered $HOST -> port $PORT (ndev@$LABEL, enabled at boot)"

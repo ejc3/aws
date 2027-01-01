@@ -406,12 +406,16 @@ done < <(cfg --arg u "$U" '.users[$u].windows_mcp // [] | .[]')
 bash "$SHARED/snippets/box-tools.sh" || warn "box tools install failed"
 ln -sfn "$SHARED/macpbox" /usr/local/bin/macpbox || warn "macpbox link failed"
 
-# Re-enable what this account published, then retire what was deleted, then start the agents.
+# Re-enable what this account published (preserving units disabled or masked by hand), then retire
+# what was deleted or left without a runnable app, then start the agents.
+declare -A ndev_existed=()
 for envf in /var/lib/ndev/instances/*.env; do
   [ -s "$envf" ] || continue
   label=$(basename "$envf" .env)
+  case "$label" in *[!a-z0-9-]*|"") continue ;; esac
   DIR=$(sed -n 's/^DIR=//p' "$envf" | head -1)
   [ -n "$DIR" ] && [ -d "$DIR" ] || continue
+  [ -f "/etc/systemd/system/ndev@$label.service.d/user.conf" ] && ndev_existed["$label"]=1
   install -d "/etc/systemd/system/ndev@$label.service.d"
   printf '[Service]\nUser=%s\nGroup=%s\nWorkingDirectory=/home/%s\nEnvironment=HOME=/home/%s\n' "$U" "$U" "$U" "$U" \
     > "/etc/systemd/system/ndev@$label.service.d/user.conf"
@@ -419,7 +423,16 @@ done
 systemctl daemon-reload
 for envf in /var/lib/ndev/instances/*.env; do
   [ -s "$envf" ] || continue
-  systemctl enable --now "ndev@$(basename "$envf" .env).service" >/dev/null 2>&1 || true
+  label=$(basename "$envf" .env)
+  case "$label" in *[!a-z0-9-]*|"") continue ;; esac
+  DIR=$(sed -n 's/^DIR=//p' "$envf" | head -1)
+  [ -n "$DIR" ] && [ -d "$DIR" ] || continue
+  state=$(systemctl is-enabled "ndev@$label.service" 2>/dev/null || true)
+  [ "$state" = masked ] && continue
+  if [ -n "${ndev_existed[$label]:-}" ] && [ "$state" != enabled ]; then
+    continue
+  fi
+  systemctl enable --now "ndev@$label.service" >/dev/null 2>&1 || true
 done
 /usr/local/bin/ndev-prune || true
 /usr/local/bin/agents-enable || true
