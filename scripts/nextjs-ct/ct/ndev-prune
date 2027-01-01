@@ -1,60 +1,22 @@
 #!/bin/bash
-# ndev-prune -- retire every project published in this container whose directory no longer exists,
-# or whose directory has lacked both scripts.dev and a Next.js app/pages directory for a week:
-# stop and disable its ndev@<label> unit and remove its env file and drop-in. The host drops the
-# hostname's route by itself (nextjs-ct-ndev-sync routes only env files whose directory exists).
+# ndev-prune -- retire every project published in this container whose directory no longer exists:
+# stop, disable, and unmask its ndev@<label> unit and remove its env file and drop-in. The host
+# drops the hostname's route by itself (nextjs-ct-ndev-sync routes only env files whose directory
+# exists). Per AGENTS.md, retirement keys ONLY on the recorded DIR being gone.
 set -uo pipefail
 NDEV_DIR="${NDEV_DIR:-/var/lib/ndev}"
 SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
-BROKEN_DIR="$NDEV_DIR/broken"
-BROKEN_SECS="${NDEV_PRUNE_BROKEN_SECS:-604800}"
-NOW="${NDEV_PRUNE_NOW:-$(date +%s)}"
-
-has_runnable_app() {
-  local d="$1"
-  if [ -f "$d/package.json" ] && jq -e '.scripts.dev | type == "string" and length > 0' "$d/package.json" >/dev/null 2>&1; then
-    return 0
-  fi
-  for sub in app src/app pages src/pages; do
-    [ -d "$d/$sub" ] && return 0
-  done
-  return 1
-}
-
-unpublish() {
-  local label="$1" f="$2" reason="$3"
-  echo "ndev-prune: $label $reason; unpublishing"
-  systemctl disable --now "ndev@$label.service" >/dev/null 2>&1 || true
-  systemctl reset-failed "ndev@$label.service" >/dev/null 2>&1 || true
-  rm -f "$f" "$BROKEN_DIR/$label"
-  rm -rf "$SYSTEMD_DIR/ndev@$label.service.d"
-}
-
 for f in "$NDEV_DIR"/instances/*.env; do
   [ -f "$f" ] || continue
   label=$(basename "$f" .env)
   case "$label" in *[!a-z0-9-]*|"") continue ;; esac
   dir=$(sed -n 's/^DIR=//p' "$f" | head -n 1)
-  if [ -z "$dir" ] || [ ! -d "$dir" ]; then
-    unpublish "$label" "$f" "project dir '$dir' is gone"
-    continue
-  fi
-  if has_runnable_app "$dir"; then
-    rm -f "$BROKEN_DIR/$label"
-    continue
-  fi
-  mkdir -p "$BROKEN_DIR"
-  stamp="$BROKEN_DIR/$label"
-  first=$(cat "$stamp" 2>/dev/null || true)
-  case "$first" in
-    ''|*[!0-9]*)
-      printf '%s\n' "$NOW" > "$stamp"
-      echo "ndev-prune: $label's project dir '$dir' has no runnable app; tracking for retirement"
-      continue
-      ;;
-  esac
-  if [ $(( NOW - first )) -ge "$BROKEN_SECS" ]; then
-    unpublish "$label" "$f" "project dir '$dir' has lacked a runnable app for $(( (NOW - first) / 86400 ))d"
-  fi
+  [ -n "$dir" ] && [ -d "$dir" ] && continue
+  echo "ndev-prune: $label's project dir '$dir' is gone; unpublishing"
+  systemctl disable --now "ndev@$label.service" >/dev/null 2>&1 || true
+  systemctl unmask "ndev@$label.service" >/dev/null 2>&1 || true
+  systemctl reset-failed "ndev@$label.service" >/dev/null 2>&1 || true
+  rm -f "$f"
+  rm -rf "$SYSTEMD_DIR/ndev@$label.service.d"
 done
 systemctl daemon-reload

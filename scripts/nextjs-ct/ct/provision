@@ -407,7 +407,7 @@ bash "$SHARED/snippets/box-tools.sh" || warn "box tools install failed"
 ln -sfn "$SHARED/macpbox" /usr/local/bin/macpbox || warn "macpbox link failed"
 
 # Re-enable what this account published (preserving units disabled or masked by hand), then retire
-# what was deleted or left without a runnable app, then start the agents.
+# what was deleted, then start the agents.
 declare -A ndev_existed=()
 for envf in /var/lib/ndev/instances/*.env; do
   [ -s "$envf" ] || continue
@@ -428,7 +428,7 @@ for envf in /var/lib/ndev/instances/*.env; do
   DIR=$(sed -n 's/^DIR=//p' "$envf" | head -1)
   [ -n "$DIR" ] && [ -d "$DIR" ] || continue
   state=$(systemctl is-enabled "ndev@$label.service" 2>/dev/null || true)
-  [ "$state" = masked ] && continue
+  case "$state" in masked|masked-runtime) continue ;; esac
   if [ -n "${ndev_existed[$label]:-}" ] && [ "$state" != enabled ]; then
     continue
   fi

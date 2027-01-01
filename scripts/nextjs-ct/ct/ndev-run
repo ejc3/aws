@@ -20,7 +20,8 @@ if [ ! -f "$ENVF" ] && [ -f "$NDEV_DIR/$LABEL.env" ]; then
 fi
 has_runnable_app() {
   local d="$1"
-  if [ -f "$d/package.json" ] && jq -e '.scripts.dev | type == "string" and length > 0' "$d/package.json" >/dev/null 2>&1; then
+  [ -f "$d/package.json" ] || return 1
+  if jq -e '.scripts.dev | type == "string" and length > 0' -- "$d/package.json" >/dev/null 2>&1; then
     return 0
   fi
   for sub in app src/app pages src/pages; do
