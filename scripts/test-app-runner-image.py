@@ -542,6 +542,30 @@ class ImageScriptTests(unittest.TestCase):
         self.assertIn("usermod -aG docker runner", text, "a job reaches docker's socket without sudo")
 
 
+class FcvmImageScriptTests(unittest.TestCase):
+    """runner-app/images/dolphin-labs-fcvm-runner.sh's assets step, run with a fake fcvm."""
+
+    def test_what_fcvm_setup_writes_in_the_runners_cargo_home_is_given_back_to_the_runner(self):
+        tmp = Path(tempfile.mkdtemp(prefix="image-script."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(tmp)])
+        # `setup --runner-bundle` builds with cargo, as root: it leaves a crate cache of its own.
+        (tmp / "fcvm").write_text('#!/bin/bash\n[ "$2" = --runner-bundle ] && mkdir -p "$CARGO_HOME/registry/cache"; '
+                                  'echo "ran $2" >>"$LOG"\n')
+        (tmp / "fcvm").chmod(0o755)
+        script = (f"set -euo pipefail\nexport IMAGE_SCRIPT_FUNCTIONS_ONLY=1 RUNNER_HOME={tmp}/home RUNNER_USER=runner "
+                  f"FCVM_BIN={tmp}/fcvm CONFIG_PATH={tmp}/etc/config.toml PREBAKED_ASSETS_DIR={tmp}/assets\n"
+                  f"source {FCVM_SCRIPT}\n"
+                  'render_fcvm_config() { : >"$2"; }; chown() { echo "chown $*" >>"$LOG"; }\n'
+                  "configure_fcvm_config_and_assets\n")
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                             env={**os.environ, "TMPDIR": str(tmp), "LOG": str(tmp / "log")})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        did = (tmp / "log").read_text().splitlines()
+        given = f"chown -R runner:runner {tmp}/home/.cargo {tmp}/home/.rustup"
+        self.assertIn(given, did)
+        self.assertGreater(did.index(given), did.index("ran --runner-bundle"))
+
+
 class NodeWebImageScriptTests(unittest.TestCase):
     """runner-app/images/node-web-runner.sh's Node and Python steps, run for real against local archives and a fake curl."""
 

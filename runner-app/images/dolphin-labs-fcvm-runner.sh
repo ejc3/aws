@@ -258,6 +258,9 @@ configure_fcvm_config_and_assets() {
   render_fcvm_config "$gen_dir/fcvm/rootfs-config.toml" "$stage_cfg" "$PREBAKED_ASSETS_DIR" "$work_tmp/data"
   CARGO_HOME="$RUNNER_HOME/.cargo" RUSTUP_HOME="$RUNNER_HOME/.rustup" PATH="$RUNNER_HOME/.cargo/bin:$PATH" \
     "$FCVM_BIN" setup --runner-bundle "$bundle_tmp" --config "$stage_cfg"
+  # That setup builds with cargo, as root, in the runner's own Cargo home: a job's cargo then fails with
+  # "Permission denied" on a crate root left there.
+  chown -R "$RUNNER_USER:$RUNNER_USER" "$RUNNER_HOME/.cargo" "$RUNNER_HOME/.rustup"
   chown -R "$RUNNER_USER:$RUNNER_USER" "$PREBAKED_ASSETS_DIR"
 }
 
