@@ -15,8 +15,8 @@ exec >>/var/log/github-runner-warm-tiny.log 2>&1
 REPO='@@REPO@@'
 LABELS='@@LABELS@@'
 SLOTS='@@SLOTS@@'
-RUNNER_VERSION='2.338.2'
-RUNNER_SHA256='baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40'
+RUNNER_VERSION='2.339.1'
+RUNNER_SHA256='54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f'
 export AWS_DEFAULT_REGION=us-west-1 DEBIAN_FRONTEND=noninteractive
 
 fail_poweroff() {

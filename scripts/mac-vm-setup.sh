@@ -104,8 +104,8 @@ RUSTUP_VERSION=1.29.3
 RUSTUP_SHA256=63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f
 RUST_TARGETS=aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin,wasm32-unknown-unknown
 # The runner, pinned: dolphin-labs' ci-vm.sh's version and the SHA-256 GitHub publishes for it.
-RUNNER_VERSION=2.338.0
-RUNNER_SHA256=df4cebda25c86a886ed204e49fee63f5c2e7cec5f447b5c98440a826bbdf9df2
+RUNNER_VERSION=2.339.1
+RUNNER_SHA256=7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962
 
 usage() {
   echo "usage: mac-vm-setup.sh ci|skevh|air-ci --lan SSH_DEST [--runners|--simulator-slots|--rust|--drop-keychain]" >&2

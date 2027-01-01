@@ -8,7 +8,7 @@ import re
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-RELEASES_API = "https://api.github.com/repos/actions/runner/releases?per_page=100"
+RELEASES_API = "https://api.github.com/repos/actions/runner/releases?per_page=30"
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 VERSION = r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})"
 
@@ -39,10 +39,24 @@ def pinned_app_version(source):
     return pins[0]
 
 
+def pinned_mac_version(source):
+    """The Mac VM setup script's pin (scripts/mac-vm-setup.sh). Keeping it equal to the Linux
+    fleets ensures the daily release check covers Mac reprovisioning too."""
+    pins = re.findall(r"^RUNNER_VERSION=([0-9.]+)$", source, re.M)
+    if len(pins) != 1:
+        raise ValueError("expected exactly one literal RUNNER_VERSION in the Mac VM setup script")
+    version(pins[0])
+    return pins[0]
+
+
 def pinned_versions():
     pin = pinned_version((ROOT / "runner-autoscale.tf").read_text())
     if pinned_app_version((ROOT / "runner-app" / "bootstrap.sh").read_text()) != pin:
         raise ValueError("runner-app/bootstrap.sh and runner-autoscale.tf pin different runner versions")
+    if pinned_app_version((ROOT / "runner-warm-tiny" / "bootstrap.sh").read_text()) != pin:
+        raise ValueError("runner-warm-tiny/bootstrap.sh and runner-autoscale.tf pin different runner versions")
+    if pinned_mac_version((ROOT / "scripts" / "mac-vm-setup.sh").read_text()) != pin:
+        raise ValueError("scripts/mac-vm-setup.sh and runner-autoscale.tf pin different runner versions")
     return pin
 
 

@@ -1725,8 +1725,8 @@ process), so an in-flight request may finish after the polling admission deadlin
 It preserves the existing NVMe/IPv6 gates, validates GitHub's exact `.runner` identity,
 and conditionally claims the same instance-ARN DynamoDB row before starting any service.
 
-Bootstrap downloads runner `2.338.2` and verifies its architecture-specific SHA-256
-against the [official release asset digests](https://github.com/actions/runner/releases/tag/v2.338.2)
+Bootstrap downloads runner `2.339.1` and verifies its architecture-specific SHA-256
+against the [official release asset digests](https://github.com/actions/runner/releases/tag/v2.339.1)
 before extraction. A failed download or checksum never reaches registration.
 Registration uses `--ephemeral --disableupdate`, so automatic updates cannot replace the
 verified wrapper. The credential is unset from the shell and its SSM
@@ -1740,11 +1740,11 @@ deletion and requests poweroff; earlier
 NVMe/IPv6/download failures retain the controller's existing startup/lease reaping.
 Controller cleanup remains the fallback if a shutdown request fails.
 
-Verified against released runner `v2.338.2`, source commit
-[`d1eb12d`](https://github.com/actions/runner/tree/d1eb12d4b115c301201de27d667284e1a80f2ab5):
-[`Runner.cs`](https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L602)
+Verified against released runner `v2.339.1`, source commit
+[`2c08e0f`](https://github.com/actions/runner/tree/2c08e0f25a4a47d58d3b7a04f70bb13cd84861e6):
+[`Runner.cs`](https://github.com/actions/runner/blob/2c08e0f25a4a47d58d3b7a04f70bb13cd84861e6/src/Runner.Listener/Runner.cs)
 returns success after an ephemeral job, and
-[`RunnerService.js`](https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Misc/layoutbin/RunnerService.js#L83)
+[`RunnerService.js`](https://github.com/actions/runner/blob/2c08e0f25a4a47d58d3b7a04f70bb13cd84861e6/src/Misc/layoutbin/RunnerService.js#L83)
 stops on that exit. The environment setting stops unknown/signal exits after one
 failure; known retry/update exits remain capped at ten consecutive attempts. The
 standard `runsvc.sh` waits for that wrapper, allowing systemd's post-stop hook to run.

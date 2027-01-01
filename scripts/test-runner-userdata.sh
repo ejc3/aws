@@ -405,7 +405,7 @@ mkdir -p "$REG_TMP/bin" "$REG_TMP/work"
 # the fake extractor can run. Actual release packages are verified separately at
 # each reviewed version bump.
 echo "verified runner package:"
-if grep -q '^RUNNER_VERSION="2.338.2"$' "$USERDATA" \
+if grep -q '^RUNNER_VERSION="2.339.1"$' "$USERDATA" \
    && ! grep -q 'actions/runner/releases/latest' "$USERDATA"; then
     ok "runner version is pinned instead of resolved from mutable latest"
 else
@@ -426,7 +426,7 @@ download_case() { # scenario arch expected_rc expected_extract
       curl() {
         echo download >> "$JOURNAL"
         case " $* " in
-          *" https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-$RUNNER_ARCH-2.338.2.tar.gz -o runner.tar.gz ") : ;;
+          *" https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-linux-$RUNNER_ARCH-2.339.1.tar.gz -o runner.tar.gz ") : ;;
           *) return 90 ;;
         esac
         [ "$FAKE_SCENARIO" != download_failure ] || return 22
@@ -437,8 +437,8 @@ download_case() { # scenario arch expected_rc expected_extract
         read -r digest filename
         [ "$filename" = runner.tar.gz ] || return 91
         case "$RUNNER_ARCH:$digest" in
-          arm64:670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945) : ;;
-          x64:baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40) : ;;
+          arm64:e281e58381a03c67a5f4387b0323ac57c879e24872a46e14570b1ef0690f49d0) : ;;
+          x64:54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f) : ;;
           *) return 91 ;;
         esac
         if [ "$FAKE_SCENARIO" = checksum_failure ]; then

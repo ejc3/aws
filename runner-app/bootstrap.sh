@@ -28,15 +28,15 @@ fi
 REPO='@@REPO@@'
 LABELS='@@LABELS@@'
 REGISTRATION='@@REGISTRATION@@'
-RUNNER_VERSION='2.338.2'
+RUNNER_VERSION='2.339.1'
 case "$(uname -m)" in
   aarch64|arm64)
     RUNNER_ARCH='arm64'
-    RUNNER_SHA256='670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945'
+    RUNNER_SHA256='e281e58381a03c67a5f4387b0323ac57c879e24872a46e14570b1ef0690f49d0'
     ;;
   x86_64|amd64)
     RUNNER_ARCH='x64'
-    RUNNER_SHA256='baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40'
+    RUNNER_SHA256='54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f'
     ;;
   *)
     echo "github-app-runner: unsupported architecture $(uname -m)" >&2
