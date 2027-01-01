@@ -1759,9 +1759,9 @@ variable "enable_dolphin_runner_pool" {
 }
 
 variable "dolphin_nested_kvm_max_runners" {
-  description = "Maximum concurrent x86 nested-virtualization runners for dolphin-labs-hq/dolphin-labs, [self-hosted, dolphin, nested] (0, the default, disables the lane)"
+  description = "Maximum concurrent x86 nested-virtualization runners for dolphin-labs-hq/dolphin-labs, [self-hosted, dolphin, nested] (0 disables the lane)"
   type        = number
-  default     = 0
+  default     = 4
 
   validation {
     condition     = var.dolphin_nested_kvm_max_runners >= 0 && var.dolphin_nested_kvm_max_runners <= 4 && floor(var.dolphin_nested_kvm_max_runners) == var.dolphin_nested_kvm_max_runners
