@@ -77,8 +77,8 @@ locals {
     # deleting the account, what waits for it, and "that wasn't me"
     "v1/waits", "v1/waits/stop",
     "v1/waits/leave", "v1/waits/leave/now", "v1/waits/leave/no", "v1/account/delete", "v1/account/delete/cancel",
-    # the page that a mail's link leads to, and what it asks
-    "auth/stop", "v1/stop",
+    # the two pages that a mail's link leads to, about a new sign-in and about a deletion, and what the first asks
+    "auth/stop", "v1/stop", "auth/keep",
     # what Costume's server asks, signed with its own key: what has ended, and that an account's data is gone
     "v1/server/ended", "v1/erasing/done",
   ]

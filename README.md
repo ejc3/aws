@@ -809,11 +809,11 @@ empty secret container `workers-stage/costume-accounts` waits for one of four sw
    ```
 8. Only once dolphin-labs has opened these routes in `env.costume` and the check after that deploy has passed, with the routes still behind Access: turn on
    `costume_accounts_stage_routes_enabled` and apply. What the app, Costume's server and a mail's link call then answers without the Access sign-in, each
-   address by itself, and what is beneath one stays behind it. Check from outside, with no credential. The first six may not be 302, and the rest must be:
+   address by itself, and what is beneath one stays behind it. Check from outside, with no credential. The first seven may not be 302, and the rest must be:
 
    ```bash
    H=https://costume-accounts-stage.dolphin-labs.dev
-   for p in /auth/challenge /v1/me /v1/waits /v1/waits/leave/no /v1/stop /v1/server/ended \
+   for p in /auth/challenge /v1/me /v1/waits /v1/waits/leave/no /v1/stop /auth/keep /v1/server/ended \
      /health /v1/me/x /v1/waits/x /v1/waits/act /v1/waits/leave/no/x /auth/x /v1/keys /v1/identities/link /v1/recovery/complete /v1/emails/remove; do
      curl -sS -o /dev/null -w "%{http_code} $p\n" -X POST -H 'content-type: application/json' -d '{}' "$H$p"
    done

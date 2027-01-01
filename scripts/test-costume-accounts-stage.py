@@ -24,7 +24,7 @@ OPEN = [".well-known/jwks.json", "auth/challenge", "auth/token", "auth/revoke",
         "v1/me", "v1/notices", "v1/sessions", "v1/sessions/end", "v1/sessions/end-others",
         "v1/signin/nonce", "v1/emails/code", "v1/stepup", "v1/waits", "v1/waits/stop",
         "v1/waits/leave", "v1/waits/leave/now", "v1/waits/leave/no", "v1/account/delete", "v1/account/delete/cancel",
-        "auth/stop", "v1/stop", "v1/server/ended", "v1/erasing/done"]
+        "auth/stop", "v1/stop", "auth/keep", "v1/server/ended", "v1/erasing/done"]
 
 
 def block(text, header):
