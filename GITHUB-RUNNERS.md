@@ -1903,6 +1903,10 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
   `github-app-runner-instance-role` below, by reference, plus listing the CI store and reading `build/`, and `vm/` from a
   host in Ohio. The controller may launch only hosts tagged `Repo=dolphin-labs-hq/dolphin-labs` with it. Films and Maps
   share those hosts, as any repository added to the Dolphin pool would, so their jobs can read the store too. Nothing secret may be put in it.
+- **`github-app-runner-packing-role`** (`dolphin-labs-packing.tf`; a packing host, which runs no job itself): that first
+  policy by reference, its own partition of `github-app-runner-packing`, reading `vm/` of the CI store from Ohio, and adding
+  usage records to their bucket. It cannot read another host's rows, the records, or the runner app's key. Nothing launches
+  a host with it yet.
 - **`github-actions-terraform`** (main and staging): explicit Deny `*`, no AWS
   authority, state, or secret payload access. Old CodeArtifact token/publisher
   resource-policy grants are removed; repositories and packages are retained.

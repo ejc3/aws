@@ -98,6 +98,9 @@ jobs:
       - name: "dolphin-labs' CI store: one workflow on main writes each prefix, its own runners only read (rendered policies, offline)"
         run: python3 -S -B scripts/test-dolphin-labs-ci-store.py
 
+      - name: "dolphin-labs' packing hosts: each its own rows, the snapshots and the usage records, and no more (rendered policies, offline)"
+        run: python3 -S -B scripts/test-dolphin-labs-packing.py
+
       - name: Verify regional Fleet renders image selection
         run: python3 -S -B scripts/test-fcvm-renders-region.py
 
