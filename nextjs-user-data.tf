@@ -128,6 +128,9 @@ locals {
     ]
     dave = [
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDiMctmXSeeNTI0jbt2bryS23fls0ENgF9vOZOY2nqnt maps-project@garage-wsl",
+      # The owner's dev box, fcvm-metal-arm (`ssh -l dave nextjs-dev`), to set up and help with Dolphin Maps (owner,
+      # 2027-01-01). The fleet hop key, here from that box's address alone and with no agent forwarded.
+      "from=\"${join(",", local.fcvm_arm_active_public_ips)}\",no-agent-forwarding ${trimspace(tls_private_key.dev_hop.public_key_openssh)}",
     ]
     # All of ejc3's keys, including two that were installed by hand and existed only on
     # the running instance -- invisible to terraform and silently lost on any rebuild.
@@ -180,6 +183,7 @@ locals {
   nextjs_user_repos = {
     skevh = ["dolphin-labs-hq/dolphin-labs", "dolphin-labs-hq/dolphin-aws"]
     ejc3  = ["dolphin-labs-hq/dolphin-labs", "dolphin-labs-hq/dolphin-aws"]
+    dave  = ["dolphin-labs-hq/dolphin-maps"]
   }
 
   nextjs_user_data = <<-SCRIPT
