@@ -204,7 +204,9 @@ resource "aws_lambda_function" "runner_webhook_front" {
   # throttled 13 deliveries of 10:01 that day; GitHub does not send one again, so 13 jobs of that run had no host launched
   # for them, and 14 of its jobs waited six to ten minutes. 47 were lost by 10:30 that day and 70 the
   # day before. 100 takes two such runs at once; an execution lasts about 0.3 s.
-  reserved_concurrent_executions = 100
+  # 250 since 2027-01-01: several batches and main's run now start together. At 100 the front throttled 55 deliveries
+  # in the five minutes from 00:23Z that day and 56 in those from 00:48Z, with all 100 in use.
+  reserved_concurrent_executions = 250
 
   environment {
     variables = {
