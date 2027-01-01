@@ -80,7 +80,11 @@ PROFILE=(-d single -m single)
 mkfs.btrfs -q "${PROFILE[@]}" "${DISKS[@]}"
 mkdir -p "$ROOT/mnt/btrfs"
 mount -o noatime "${DISKS[0]}" "$ROOT/mnt/btrfs"
-install -d -o packing -g packing "$DATA"
+# The image's config names both directories (runner-app/images/dolphin-labs-fcvm-runner.sh): fcvm's kernel, firecracker and
+# first disk come from the image, not from the internet.
+install -d -o packing -g packing "$DATA" "$ROOT/mnt/btrfs/fcvm-assets"
+cp -a "$ROOT/opt/fcvm/assets/." "$ROOT/mnt/btrfs/fcvm-assets/"
+chown -R packing:packing "$ROOT/mnt/btrfs/fcvm-assets"
 
 export FCVM_DATA_DIR=$DATA
 fcvm setup --runtime-dir --config /etc/fcvm/rootfs-config.toml
