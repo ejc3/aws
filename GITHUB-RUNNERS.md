@@ -1546,10 +1546,10 @@ It is served exactly as Imagine is, and is separated from `ejc3/fcvm` and `ejc3/
 - **Must stay private** while these runners serve it, like every Pattern C repo (Threat model, below).
 - **macOS.** The `swift` job runs on GitHub's `macos-15`; these pools are x86 Linux only.
 
-### Nested-virtualization lane (dolphin-labs, off by default)
+### Nested-virtualization lane (dolphin-labs)
 
 `[self-hosted, dolphin, nested]` is a virtual machine with `/dev/kvm`, for jobs that start inside a warm fcvm VM
-(dolphin-labs#13147). `var.dolphin_nested_kvm_max_runners` (default 0, at most 4) turns it on; at 0 no job with that label
+(dolphin-labs#13147). `var.dolphin_nested_kvm_max_runners` (default 4, at most 4) turns it on; at 0 no job with that label
 is served.
 
 - **Hosts:** `c8id`, `m8id` or `r8id.8xlarge` (32 vCPU, local NVMe for fcvm's btrfs store), spot, Ohio only, one
