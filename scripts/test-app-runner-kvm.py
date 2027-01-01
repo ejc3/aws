@@ -717,7 +717,7 @@ class NestedLaneTests(KvmEnvCleanup):
     def test_nested_image_only_in_west_still_launches_in_ohio_from_canonical(self):
         app, ec2s, *_ = self.load("1", regions=True)
         repos, networks = app.config()
-        ec2s[R.WEST].images = [{"ImageId": "ami-west-nested", "CreationDate": "2027-01-01T00:00:00Z"}]
+        ec2s[R.WEST].images = [T.ami("ami-west-nested", "2027-01-01T00:00:00Z", name=app.NESTED_IMAGE, repo=DOLPHIN)]
         ec2s[R.OHIO].images = []
         with mock.patch.object(app, "org_pool_token", return_value="ORG"),                 mock.patch.object(app, "org_jit_config", return_value=("JIT", app.now() + app.KVM_BOOT_GRACE)),                 contextlib.redirect_stdout(io.StringIO()) as out:
             outcome, _ = app.ensure_runner(DOLPHIN, repos[DOLPHIN], networks, "PAT", "9", "nested", [])
@@ -743,6 +743,27 @@ class NestedLaneTests(KvmEnvCleanup):
         with mock.patch.object(app, "save_scan_cursor", side_effect=lambda _r, c: saved.append(c)),                 mock.patch.object(app, "save_waiting"):
             app.record_scan(DOLPHIN, cfg, scanned, [("99", "nested")], {"99": "nested cap"}, [], set(), {})
         self.assertEqual(saved, [{"queued": k1}])
+
+    def test_reap_keeps_offline_nested_jit_record_within_boot_grace_and_reaps_after(self):
+        app, ec2s, *_ = self.load("1", regions=True)
+        repos, _ = app.config()
+        cfg = repos[DOLPHIN]
+        t0 = app.now()
+        def inst(iid, mins):
+            return {"InstanceId": iid, "LaunchTime": t0 - app.timedelta(minutes=mins),
+                    "State": {"Name": "running"},
+                    "Tags": [{"Key": "Repo", "Value": DOLPHIN}, {"Key": "Size", "Value": "nested"}]}
+        live = [inst("i-booting", 12), inst("i-online-idle", 12), inst("i-expired", 16)]
+        ec2s[R.OHIO].instances = list(live)
+        runners = {
+            "i-booting": {"id": 1, "name": "i-booting", "status": "offline", "busy": False},
+            "i-online-idle": {"id": 2, "name": "i-online-idle", "status": "online", "busy": False},
+            "i-expired": {"id": 3, "name": "i-expired", "status": "offline", "busy": False},
+        }
+        with mock.patch.object(app, "now", return_value=t0),                 mock.patch.object(app, "github", return_value={}),                 contextlib.redirect_stdout(io.StringIO()):
+            kept = app.reap(DOLPHIN, cfg, "PAT", live, runners, complete=True)
+        self.assertEqual([i["InstanceId"] for i in kept], ["i-booting"])
+        self.assertEqual(set(ec2s[R.OHIO].terminated + ec2s[R.WEST].terminated), {"i-online-idle", "i-expired"})
 
 
 class KvmTerraformTests(unittest.TestCase):

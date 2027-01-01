@@ -2556,14 +2556,16 @@ def reap(repo, cfg, pat, live, runners, complete=True, pooled_dead=None, sweep_o
         runner = runners.get(instance_id)
         reason, idle = None, False
         boot_grace = KVM_BOOT_GRACE if tag(instance, 'Size') in (KVM_SIZE, NESTED_SIZE) else BOOT_GRACE
+        # Org JIT pre-creates an offline runner record at launch; do not reap it as idle before boot_grace expires.
+        idle_limit = max(IDLE_LIMIT, boot_grace) if runner is not None and runner.get('status') == 'offline' else IDLE_LIMIT
         if age > MAX_LIFETIME:
             reason = f'older than {MAX_LIFETIME}'
         elif runner is None and complete and age > boot_grace and not registered_now(repo, instance_id, pat, path):
             # The listing is from the start of the round: a slow boot may have registered since,
             # and could be starting a job. Recheck this one name before killing it.
             reason = f'not registered after {boot_grace}'
-        elif runner is not None and not runner.get('busy') and age > IDLE_LIMIT:
-            reason, idle = f'idle after {IDLE_LIMIT}', True
+        elif runner is not None and not runner.get('busy') and age > idle_limit:
+            reason, idle = f'idle after {idle_limit}', True
         if reason and idle:
             # `busy` is from the listing at the start of the round: GitHub may have given this
             # runner a job since, and terminating first would kill it. Deregister FIRST --
