@@ -329,7 +329,7 @@ data "archive_file" "runner_app" {
   }
   # The packing host (dolphin-labs#14508): the rule both sides use, and the files the host's user data carries.
   dynamic "source" {
-    for_each = toset(["packing.py", "packing_host.py", "packing_vm.sh", "packing_probe.sh", "packing_boot.sh"])
+    for_each = toset(["packing.py", "packing_driver.py", "packing_host.py", "packing_vm.sh", "packing_probe.sh", "packing_boot.sh"])
     content {
       content  = file("${path.module}/runner-app/${source.value}")
       filename = source.value

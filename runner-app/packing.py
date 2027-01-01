@@ -1,9 +1,9 @@
 """What a packing host is carrying, and whether it may take one more job (dolphin-labs #14508).
 
-Pure rules, no AWS and no clock of their own, because both sides use this one file: the launcher (app_runner.py), before
+Pure rules, no provider and no clock of their own, because both sides use this one file: the launcher (app_runner.py), before
 it sends a job to a host, and the host itself (packing_host.py), before it starts the VM.
 
-A host has one partition in the packing table, keyed by its instance ARN:
+A host has one partition in the packing table, under the key its provider gives it (packing_driver.py):
   item `state`       what the host says of itself, every few seconds (Host.publish in packing_host.py)
   item `vm#<name>`   one job's VM, written once by the launcher with status `given`, then by the host:
                      given -> running -> ended | clipped | lost,  or  given -> refused
@@ -27,9 +27,9 @@ SNAPSHOT_OF = {'s': 's', 'sq': 's', 'sp': 's', 'm': 'm', 'l': 'l', 'lq': 'l', 'l
 SETTINGS = {'cores_factor': 1.0, 'memory_factor': 1.5, 'guard_mb': 24576, 'clip_mb': 8192, 'max_vms': 24}
 
 
-def vm_name(instance_id, at, nonce):
+def vm_name(host_id, at, nonce):
     """The VM's name, its runner's and its credential's. Sorts by the time it was given, so that recent items are one range."""
-    return f'{instance_id}-v{int(at):010d}-{nonce[:8]}'
+    return f'{host_id}-v{int(at):010d}-{nonce[:8]}'
 
 
 def host_view(state, vms, now):

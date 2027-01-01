@@ -18,11 +18,14 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
+import urllib.error
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / 'runner-app'
 sys.path.insert(0, str(APP))
 import packing        # noqa: E402
+import packing_driver # noqa: E402
 import packing_host   # noqa: E402
 
 ARN = 'arn:aws:ec2:us-east-2:111111111111:instance/i-0123456789abcdef0'
@@ -88,9 +91,12 @@ class RuleTests(unittest.TestCase):
         self.assertIsNone(packing.to_clip(0, []))
 
 
-class Aws:
-    """The table, the credentials and the bucket, in memory."""
+class Driver:
+    """A provider: the table, the registrations and the bucket, in memory."""
+    provider = 'example'
+
     def __init__(self):
+        self.end = None
         self.items, self.states, self.usage, self.credentials = {}, [], {}, {}
         self.fail = set()
 
@@ -120,6 +126,9 @@ class Aws:
 
     def credential(self, name):
         return self.credentials.pop(name)
+
+    def lost(self):
+        return self.end
 
     def keep_usage(self, key, body):
         self.usage[key] = json.loads(gzip.decompress(body))
@@ -155,7 +164,7 @@ class Machine:
 
     def __init__(self):
         self.available, self.used, self.cpu = 300 * GB, {}, 0
-        self.started, self.stopped, self.end, self.ready = {}, [], None, True
+        self.started, self.stopped, self.ready = {}, [], True
 
     def memory(self):
         return 384 * GB, self.available
@@ -184,21 +193,18 @@ class Machine:
         if name in self.started:
             self.finish(name, 143)
 
-    def spot_end(self):
-        return self.end
-
 
 class HostCase(unittest.TestCase):
     def setUp(self):
         self.now = 1000.0
-        self.aws, self.machine = Aws(), Machine()
+        self.driver, self.machine = Driver(), Machine()
         self.host = self.make()
 
     def make(self, **settings):
         # The threads' waits pass the clock on instead of passing time.
         def sleep(seconds):
             self.now += seconds
-        return packing_host.Host(ARN, self.aws, self.machine, {'l': ('ci-l', '/held-l'), 's': ('ci-s', '/held-s')}, settings, clock=lambda: self.now, sleep=sleep)
+        return packing_host.Host(ID, self.driver, self.machine, {'l': ('ci-l', '/held-l'), 's': ('ci-s', '/held-s')}, settings, clock=lambda: self.now, sleep=sleep)
 
     def tearDown(self):
         for name in self.machine.started:
@@ -212,7 +218,7 @@ class HostCase(unittest.TestCase):
             threading.Event().wait(0.002)
 
     def running(self, name):
-        self.until(lambda: self.aws.items[name]['status'] == 'running' and self.host.vms[name].job_seen, f'{name} to run')
+        self.until(lambda: self.driver.items[name]['status'] == 'running' and self.host.vms[name].job_seen, f'{name} to run')
 
     def settle(self):
         for thread in self.host.threads:
@@ -222,57 +228,57 @@ class HostCase(unittest.TestCase):
 
 class SupervisorTests(HostCase):
     def test_one_job_one_vm_and_its_record_with_the_outcome(self):
-        name = self.aws.give()
+        name = self.driver.give()
         self.host.tick()
         self.running(name)
         snapshot, process = self.machine.started[name]
         self.assertEqual((snapshot, process.got), (('ci-l', '/held-l'), f'jit-{name}'))
-        self.assertEqual(self.aws.items[name]['cores'], 32)
+        self.assertEqual(self.driver.items[name]['cores'], 32)
         for second in range(3):
             self.now += 1
             self.machine.used[name] = (second * 4_000_000, 2000 + second)     # four cores' worth a second
             self.host.tick()
         self.assertEqual(list(self.machine.started), [name], 'started once, whatever the item says later')
-        self.aws.items[name].update(ran_repo='o/r', ran_workflow='CI / web', ran_name='web (1, 2)', ran_run=7, ran_attempt=1,
+        self.driver.items[name].update(ran_repo='o/r', ran_workflow='CI / web', ran_name='web (1, 2)', ran_run=7, ran_attempt=1,
                                     ran_job=9, conclusion='success')
         self.machine.finish(name)
         self.settle()
-        self.assertEqual(self.aws.items[name]['status'], 'ended')
-        key = f'usage/v1/repo=o%2Fr/workflow=CI%20%2F%20web/job=web%20%281%2C%202%29/1970-01-01/7-1-{name}.json.gz'
-        record = self.aws.usage[key]
+        self.assertEqual(self.driver.items[name]['status'], 'ended')
+        key = f'usage/v1/provider=example/repo=o%2Fr/workflow=CI%20%2F%20web/job=web%20%281%2C%202%29/1970-01-01/7-1-{name}.json.gz'
+        record = self.driver.usage[key]
         self.assertEqual((record['conclusion'], record['status'], record['reserved']['cores']), ('success', 'ended', 32))
         self.assertEqual([s[1:3] for s in record['samples']], [[4.0, 2001], [4.0, 2002]])
         self.assertEqual(self.host.vms, {})
 
     def test_refuses_what_does_not_fit_and_starts_nothing_for_it(self):
         self.machine.available = 10 * GB
-        name = self.aws.give()
+        name = self.driver.give()
         self.host.tick()
-        self.assertEqual(self.aws.items[name]['status'], 'refused')
-        self.assertIn('guard', self.aws.items[name]['why'])
+        self.assertEqual(self.driver.items[name]['status'], 'refused')
+        self.assertIn('guard', self.driver.items[name]['why'])
         self.assertEqual(self.machine.started, {})
 
     def test_takes_in_the_order_given_and_counts_what_it_just_took(self):
-        names = [self.aws.give(at=990 + n, nonce='n') for n in range(4)]
+        names = [self.driver.give(at=990 + n, nonce='n') for n in range(4)]
         self.host.tick()
-        self.assertEqual([self.aws.items[n]['status'] == 'refused' for n in names], [False] * 3 + [True])
+        self.assertEqual([self.driver.items[n]['status'] == 'refused' for n in names], [False] * 3 + [True])
 
     def test_a_name_that_is_not_this_hosts_is_never_run(self):
-        self.aws.items['zz;reboot'] = {'item': 'vm#zz;reboot', 'status': 'given', 'size': 'l', 'given_at': 1}
+        self.driver.items['zz;reboot'] = {'item': 'vm#zz;reboot', 'status': 'given', 'size': 'l', 'given_at': 1}
         self.host.tick()
-        self.assertEqual(self.aws.items['zz;reboot']['status'], 'refused')
+        self.assertEqual(self.driver.items['zz;reboot']['status'], 'refused')
         self.assertEqual(self.machine.started, {})
 
     def test_a_vm_that_never_answered_is_refused_so_that_the_job_goes_elsewhere(self):
         self.machine.ready = False
-        name = self.aws.give()
+        name = self.driver.give()
         self.host.tick()
         self.settle()
-        self.assertEqual(self.aws.items[name]['status'], 'refused')
-        self.assertEqual(self.aws.usage, {})
+        self.assertEqual(self.driver.items[name]['status'], 'refused')
+        self.assertEqual(self.driver.usage, {})
 
     def test_short_memory_clips_one_says_no_verdict_and_asks_for_the_job_again_once(self):
-        first, second = self.aws.give(nonce='a'), self.aws.give(at=1001, nonce='b', run_again_as='larger')
+        first, second = self.driver.give(nonce='a'), self.driver.give(at=1001, nonce='b', run_again_as='larger')
         self.host.tick()
         self.running(first), self.running(second)
         self.machine.available = 5 * GB
@@ -286,12 +292,12 @@ class SupervisorTests(HostCase):
         self.host.tick()
         self.assertEqual(self.machine.stopped, [second, first])
         self.settle()
-        got = {n: [self.aws.items[n][k] for k in ('status', 'no_verdict', 'run_again')] for n in (first, second)}
+        got = {n: [self.driver.items[n][k] for k in ('status', 'no_verdict', 'run_again')] for n in (first, second)}
         self.assertEqual(got, {first: ['clipped', True, 'larger'], second: ['clipped', True, 'alone']})
 
     def test_a_failure_on_a_full_host_is_no_verdict_and_goes_again_alone(self):
         def ends(busy, conclusion, **fields):
-            name = self.aws.give(at=int(self.now), nonce='f', **fields)
+            name = self.driver.give(at=int(self.now), nonce='f', **fields)
             self.machine.busy = busy
             self.host.tick()
             self.running(name)
@@ -299,59 +305,59 @@ class SupervisorTests(HostCase):
                 self.now += 1
                 self.machine.used[name] = (second, 1)
                 self.host.tick()
-            self.aws.items[name].update(ran_job=9, conclusion=conclusion)
+            self.driver.items[name].update(ran_job=9, conclusion=conclusion)
             self.machine.finish(name)
             self.settle()
-            return self.aws.items[name].get('run_again')
+            return self.driver.items[name].get('run_again')
         self.assertEqual(ends(0.95, 'failure'), 'alone')
         self.assertIsNone(ends(0.95, 'success'))
         self.assertIsNone(ends(0.5, 'failure'), 'a failure with room to spare is the job\'s own')
         self.assertIsNone(ends(0.95, 'failure', run_again_as='alone'), 'once')
 
     def test_the_guard_looks_even_when_aws_does_not_answer(self):
-        name = self.aws.give()
+        name = self.driver.give()
         self.host.tick()
         self.running(name)
-        self.aws.fail = {'rows', 'put_state'}
+        self.driver.fail = {'rows', 'put_state'}
         self.machine.available = 5 * GB
         self.now += 1
         self.host.tick()
         self.assertEqual(self.machine.stopped, [name])
 
     def test_a_vm_no_job_came_to_is_stopped(self):
-        name = self.aws.give()
+        name = self.driver.give()
         self.host.tick()
         self.running(name)
         self.host.vms[name].job_seen = False
         self.now += 601
         self.host.tick()
         self.settle()
-        self.assertEqual((self.aws.items[name]['status'], self.aws.items[name]['why']), ('ended', 'no job came'))
+        self.assertEqual((self.driver.items[name]['status'], self.driver.items[name]['why']), ('ended', 'no job came'))
 
     def test_a_spot_notice_takes_no_more_and_stops_the_rest_before_the_end(self):
-        name = self.aws.give()
+        name = self.driver.give()
         self.host.tick()
         self.running(name)
         self.now += 5
-        self.machine.end = self.now + 120
+        self.driver.end = self.now + 120
         self.host.tick()
-        self.assertTrue(self.aws.states[-1]['draining'])
-        late = self.aws.give(at=int(self.now), nonce='late')
+        self.assertTrue(self.driver.states[-1]['draining'])
+        late = self.driver.give(at=int(self.now), nonce='late')
         self.host.tick()
-        self.assertEqual(self.aws.items[late]['status'], 'refused')
+        self.assertEqual(self.driver.items[late]['status'], 'refused')
         self.assertEqual(self.machine.stopped, [], 'a short job may still finish')
-        self.now = self.machine.end - packing_host.SPOT_STOP_SECONDS
+        self.now = self.driver.end - packing_host.LOST_STOP_SECONDS
         self.host.tick()
         self.settle()
-        self.assertEqual([self.aws.items[name][k] for k in ('status', 'run_again')], ['lost', 'same'])
+        self.assertEqual([self.driver.items[name][k] for k in ('status', 'run_again')], ['lost', 'same'])
 
     def test_an_idle_host_leaves_but_not_past_a_job_given_as_it_decided(self):
         self.host.tick()
         self.assertFalse(self.host.done())
         self.now += 601
         self.host.tick()
-        self.assertTrue(self.aws.states[-1]['draining'])
-        name = self.aws.give(at=int(self.now))      # written just before `draining` was
+        self.assertTrue(self.driver.states[-1]['draining'])
+        name = self.driver.give(at=int(self.now))      # written just before `draining` was
         self.assertFalse(self.host.done())
         self.host.tick()
         self.running(name)
@@ -361,27 +367,27 @@ class SupervisorTests(HostCase):
         self.assertTrue(self.host.done())
 
     def test_does_not_leave_before_its_last_word_is_stored(self):
-        self.aws.fail = {'put_state'}
+        self.driver.fail = {'put_state'}
         self.now += 601
         self.host.tick()
         self.assertFalse(self.host.done())
 
     def test_an_old_host_leaves_when_its_vms_are_done(self):
-        name = self.aws.give()
+        name = self.driver.give()
         self.host.tick()
         self.running(name)
         self.now += 6 * 3600 + 1
         self.host.tick()
-        self.assertEqual(self.aws.states[-1]['draining'], 'this host is old')
+        self.assertEqual(self.driver.states[-1]['draining'], 'this host is old')
         self.assertFalse(self.host.done())
 
     def test_a_running_vms_record_is_stored_every_minute(self):
-        name = self.aws.give()
+        name = self.driver.give()
         self.host.tick()
         self.running(name)
         self.now += 61
         self.host.tick()
-        self.until(lambda: f'usage/live/{name}.json.gz' in self.aws.usage, 'the record so far')
+        self.until(lambda: f'usage/live/{name}.json.gz' in self.driver.usage, 'the record so far')
 
 
 class MachineTests(unittest.TestCase):
@@ -518,18 +524,18 @@ class IsolationTests(ScriptCase):
 
     def probe(self, *more, without=()):
         reach = [o for o in [*self.GOOD, *more] if o not in without]
-        return subprocess.run(['bash', str(APP / 'packing_probe.sh'), 'ci-l', '/held', '5000', '172.31.0.9', '2600::9'],
+        return subprocess.run(['bash', str(APP / 'packing_probe.sh'), 'ci-l', '/held', '5000', '192.0.2.1,2001:db8::1', '172.31.0.9', '2600::9'],
                               env={**self.env, 'OPEN': ','.join(reach)}, capture_output=True, text=True, timeout=120)
 
     def test_a_guest_that_reaches_nothing_passes(self):
         out = self.probe()
         self.assertEqual((out.returncode, out.stdout.splitlines()[-1]), (0, 'isolated'), out.stdout + out.stderr)
 
-    def test_the_metadata_service_within_reach_fails(self):
-        for address in ('169.254.169.254', 'fd00:ec2::254'):
+    def test_an_address_the_provider_forbids_within_reach_fails(self):
+        for address in ('192.0.2.1', '2001:db8::1'):
             out = self.probe(f'b {address} 80')
             self.assertEqual(out.returncode, 1)
-            self.assertIn('REACHED metadata', out.stdout)
+            self.assertIn(f"REACHED the provider's {address}", out.stdout)
 
     def test_the_host_within_reach_fails(self):
         for address in ('172.31.0.9', '2600::9', '10.0.2.2'):
@@ -555,10 +561,37 @@ class IsolationTests(ScriptCase):
 
             def probe(self, *_):
                 return self.answer
-        packing_host.prove_isolation(Probe(0, 'refused metadata\nisolated\n'), 'ci-l', ['127.0.0.1'])
+        packing_host.prove_isolation(Probe(0, 'refused metadata\nisolated\n'), 'ci-l', ['127.0.0.1'], ['192.0.2.1'])
         for code, text in ((1, 'REACHED metadata\n'), (0, ''), (1, 'isolated\n')):
             with self.assertRaises(RuntimeError):
-                packing_host.prove_isolation(Probe(code, text), 'ci-l', ['127.0.0.1'])
+                packing_host.prove_isolation(Probe(code, text), 'ci-l', ['127.0.0.1'], ['192.0.2.1'])
+
+
+class DriverTests(unittest.TestCase):
+    """The one provider there is, and that only its file names one."""
+    def test_nothing_else_of_the_host_knows_the_provider(self):
+        for name in ('packing.py', 'packing_host.py', 'packing_boot.sh', 'packing_probe.sh', 'packing_vm.sh'):
+            text = (APP / name).read_text()
+            text = re.sub(r'packing_driver\.Aws', '', text)
+            found = re.findall(r'(?i)\baws\b|boto|amazon|\barn\b|\bec2|\bs3\b|\bssm\b|169\.254\.169|\bregion|\bspot\b|us-east', text)
+            self.assertEqual(found, [], name)
+
+    def test_facts_of_an_aws_machine(self):
+        me = {'instanceId': ID, 'instanceType': 'example.metal', 'region': 'us-east-2', 'accountId': '111111111111'}
+        disks = 'loop0 loop\nnvme0n1 disk Amazon Elastic Block Store\nnvme1n1 disk Amazon EC2 NVMe Instance Storage\n'
+        with mock.patch.object(packing_driver.Aws, 'metadata', return_value=me), \
+                mock.patch.object(packing_driver.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, disks, '')):
+            facts = packing_driver.Aws().facts()
+        self.assertEqual((facts['provider'], facts['host'], facts['key'], facts['disks']), ('aws', ID, ARN, ['/dev/nvme1n1']))
+        self.assertIn('169.254.169.254', facts['forbidden'])
+
+    def test_lost_is_the_notices_time_and_a_404_is_no_notice(self):
+        none = urllib.error.HTTPError('', 404, '', {}, None)
+        for answer, want in (({'time': '2027-01-01T00:02:00Z'}, 1798761720.0), (none, None)):
+            with mock.patch.object(packing_driver.Aws, 'metadata', side_effect=[answer]):
+                self.assertEqual(packing_driver.Aws().lost(), want)
+        with mock.patch.object(packing_driver.Aws, 'metadata', side_effect=OSError), self.assertRaises(OSError):
+            packing_driver.Aws().lost()
 
 
 class RenderTests(unittest.TestCase):
@@ -591,6 +624,8 @@ class RenderTests(unittest.TestCase):
         rules = re.search(r'nft -f - <<NFT\n(.*?)\nNFT\n', (APP / 'packing_boot.sh').read_text(), re.S)[1]
         output = [line.strip() for line in rules.split('chain output {')[1].split('}\n  chain')[0].splitlines() if line.strip()]
         accepts = [line for line in output if line.endswith('accept')]
+        self.assertEqual(output[1 if output[0].startswith('type') else 0:][1:2], ['$FORBIDDEN    ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept'])
+        accepts = [line.removeprefix('$FORBIDDEN').strip() for line in accepts]
         self.assertEqual(accepts, ['meta skuid { $EXEMPT } accept',
                                    'ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept'])
         self.assertIn('fib daddr type local counter reject', output)

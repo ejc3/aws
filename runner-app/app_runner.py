@@ -125,7 +125,7 @@ NESTED_IMAGE = 'dolphin-labs-nested-runner'
 # nothing launches one yet.
 PACKING_REPO = PROD_REPO
 PACKING_MAX_LIMIT = 4
-PACKING_FILES = ('packing.py', 'packing_host.py', 'packing_vm.sh', 'packing_probe.sh')
+PACKING_FILES = ('packing.py', 'packing_driver.py', 'packing_host.py', 'packing_vm.sh', 'packing_probe.sh')
 # The events a production release's run may come from (dolphin-labs cloudflare-stage.yml's triggers, and a push).
 PROD_EVENTS = ('push', 'workflow_dispatch', 'workflow_run', 'repository_dispatch')
 # The Dolphin pool's absolute backstop, above every budget group's burst ceiling (runner-app.tf). Raised from 24 hosts

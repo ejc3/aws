@@ -1,10 +1,10 @@
 #!/bin/bash
-# packing_probe.sh SNAPSHOT HELD PORT ADDRESS...: what a job's VM cannot reach, tried from inside two of them (dolphin-labs
+# packing_probe.sh SNAPSHOT HELD PORT FORBIDDEN ADDRESS...: what a job's VM cannot reach, tried from inside two of them (dolphin-labs
 # #14508). packing_host.py runs it before a host takes its first job, as the `packing` user. PORT is open on each ADDRESS
 # of this host. Prints a line a try, and `isolated` last when every one was refused and the internet answered.
 set -euo pipefail
-SNAPSHOT=$1 HELD=$2 PORT=$3
-shift 3
+SNAPSHOT=$1 HELD=$2 PORT=$3 FORBIDDEN=$4   # FORBIDDEN: the provider's own addresses, comma separated (port 80)
+shift 4
 FCVM=${FCVM_BIN:-/usr/local/bin/fcvm}
 A=probe-a-$$ B=probe-b-$$
 PIDS=()
@@ -36,8 +36,8 @@ opens "$A" 127.0.0.1 18099 || { echo 'the other VM does not listen: nothing prov
 # The way out works, so that a refusal below is not merely a VM without a network.
 opens "$B" api.github.com 443 || { echo 'no way to the internet: nothing proved'; exit 1; }
 
-refused 'metadata' 169.254.169.254 80
-refused 'metadata (IPv6)' fd00:ec2::254 80
+[ -n "$FORBIDDEN" ] || { echo 'no forbidden address given: nothing proved'; exit 1; }
+for address in ${FORBIDDEN//,/ }; do refused "the provider's $address" "$address" 80; done
 for address in "$@"; do refused 'the host' "$address" "$PORT"; done
 GATEWAY=$(in_vm "$B" sh -c "ip -4 route show default | awk '{print \$3; exit}'")
 [ -z "$GATEWAY" ] || refused 'the host by the gateway' "$GATEWAY" "$PORT"
