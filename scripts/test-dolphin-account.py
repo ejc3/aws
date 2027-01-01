@@ -458,6 +458,16 @@ class StarterCheckoutTests(unittest.TestCase):
         self.assertIn('gh repo clone "$repo" "/home/$u/$${repo##*/}"', loop)
         self.assertIn('    starter_repos=""\n    case "$u" in', self.SETUP)  # set -u: defined for every user
 
+    def test_container_provision_treats_failed_starter_clone_as_non_fatal(self):
+        # A pending org invite or scoped gh token must not set FAILED=1 in provision and stall host setup-sync.
+        provision = (ROOT / "scripts" / "nextjs-ct" / "ct" / "provision").read_text()
+        m = re.search(r"for repo in \$\(cfg --arg u \"\$U\" '\.users\[\$u\]\.repos\[\]\?'\); do\n(.*?)\n  done", provision, re.S)
+        self.assertIsNotNone(m, "expected starter repo clone loop in provision")
+        body = m.group(1)
+        self.assertIn('gh repo clone "$repo" "$H/${repo##*/}"', body)
+        self.assertNotIn("warn ", body)
+        self.assertIn("WARNING: could not clone $repo for $U", body)
+
 
 if __name__ == "__main__":
     unittest.main(buffer=True)

@@ -180,6 +180,7 @@ locals {
   nextjs_user_repos = {
     skevh = ["dolphin-labs-hq/dolphin-labs", "dolphin-labs-hq/dolphin-aws"]
     ejc3  = ["dolphin-labs-hq/dolphin-labs", "dolphin-labs-hq/dolphin-aws"]
+    dave  = ["dolphin-labs-hq/dolphin-maps"]
   }
 
   nextjs_user_data = <<-SCRIPT
