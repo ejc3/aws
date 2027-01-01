@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -25,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_TF = ROOT / "runner-app.tf"
 REPOS_TF = ROOT / "runner-repos.tf"
 BOOTSTRAP = ROOT / "runner-app" / "bootstrap.sh"
+SNAPSHOT_URLS = ROOT / "runner-app" / "vm_snapshot_urls.py"
 
 _app_spec = importlib.util.spec_from_file_location("test_app_runner_kvm_base", ROOT / "scripts" / "test-app-runner.py")
 T = importlib.util.module_from_spec(_app_spec)
@@ -346,6 +348,7 @@ class KvmBootstrapTests(unittest.TestCase):
         arch="aarch64",
         prebaked_fcvm=False,
         nft_fails="",
+        store="{}",
     ):
         with tempfile.TemporaryDirectory(prefix="kvm-bootstrap-") as scratch:
             root = Path(scratch)
@@ -355,16 +358,34 @@ class KvmBootstrapTests(unittest.TestCase):
                 d.mkdir(parents=True)
             (runner / ".runner-version").write_text("2.338.2\n")
             (modules / "boto3.py").write_text(
-                'import os\nfrom pathlib import Path\n'
+                'import io, json, os, time\nfrom pathlib import Path\n'
                 'class SSM:\n'
                 '  def get_parameter(self, Name, WithDecryption):\n'
                 '    with Path(os.environ["JOURNAL"]).open("a") as f: f.write("read broker\\n")\n'
                 '    return {"Parameter": {"Value": "fixture-token"}}\n'
                 '  def delete_parameter(self, Name):\n'
                 '    with Path(os.environ["JOURNAL"]).open("a") as f: f.write("delete broker\\n")\n'
-                'def client(svc, region_name=None): return SSM()\n'
+                'class NoSuchKey(Exception): pass\n'
+                'class Store:\n'
+                '  exceptions = type("E", (), {"NoSuchKey": NoSuchKey})\n'
+                '  objects = json.loads(os.environ["STORE"])\n'
+                '  def list_objects_v2(self, Bucket, Prefix, Delimiter):\n'
+                '    with Path(os.environ["JOURNAL"]).open("a") as f: f.write(f"list {Bucket}/{Prefix}\\n")\n'
+                '    if "hangs" in self.objects: time.sleep(60)\n'
+                '    if "refuses" in self.objects: raise ConnectionError("https://store.example/?X-Amz-Signature=secret")\n'
+                '    return {"CommonPrefixes": [{"Prefix": p} for p in sorted({"/".join(k.split("/")[:2]) + "/" for k in self.objects})]}\n'
+                '  def get_object(self, Bucket, Key):\n'
+                '    if Key not in self.objects: raise NoSuchKey()\n'
+                '    return {"Body": io.BytesIO(self.objects[Key].encode())}\n'
+                '  def generate_presigned_url(self, call, Params, ExpiresIn):\n'
+                '    return f"https://{Params[\'Bucket\']}.example/{Params[\'Key\']}?{call}&expires={ExpiresIn}&X-Amz-Signature=secret"\n'
+                'def client(svc, region_name=None, config=None):\n'
+                '  if svc != "s3": return SSM()\n'
+                '  assert region_name == "us-east-2", region_name\n'
+                '  return Store()\n'
             )
             (modules / "botocore").mkdir()
+            (modules / "botocore" / "config.py").write_text("def Config(**settings): return settings\n")
             (modules / "botocore" / "exceptions.py").touch()
 
             kvm_dev = root / "dev" / "kvm"
@@ -518,7 +539,10 @@ else:
             }.items():
                 script = script.replace(before, str(after))
             script = (
-                script.replace("@@REPO@@", DOLPHIN)
+                script.replace("@@VM_SNAPSHOT_URLS@@", SNAPSHOT_URLS.read_text())
+                .replace("@@CI_STORE@@", "example-store")
+                .replace("timeout -k 2 20 ", "timeout -k 2 2 ")
+                .replace("@@REPO@@", DOLPHIN)
                 .replace("@@LABELS@@", labels)
                 .replace("@@REGISTRATION@@", "repository")
             )
@@ -542,8 +566,12 @@ else:
                 "FCVM_CONFIG_PATH": str(fcvm_cfg),
                 "FCVM_PREBAKED_ASSETS_DIR": str(prebaked_assets),
                 "NFT_FAILS": nft_fails,
+                "STORE": store,
+                "FCVM_SNAPSHOT_URLS_DIR": str(root / "snapshot-urls"),
+                "FCVM_SNAPSHOT_READER": pwd.getpwuid(os.getuid()).pw_name,
             }
             res = subprocess.run(["bash", "-s"], input=script, text=True, capture_output=True, timeout=15, env=env)
+            urls = {p.name: (oct(p.stat().st_mode & 0o777), json.loads(p.read_text())) for p in (root / "snapshot-urls").glob("*")}
             log = res.stdout + res.stderr + (root / "bootstrap.log").read_text()
             env_file = (runner / ".env").read_text() if (runner / ".env").exists() else ""
             slice_unit = (etc / "systemd" / "system" / "dolphin-ci.slice").read_text() if (etc / "systemd" / "system" / "dolphin-ci.slice").exists() else ""
@@ -559,6 +587,7 @@ else:
                 "setup_stamp": setup_stamp,
                 "hydrated_initrd": hydrated_initrd,
                 "uffd_mode": oct(uffd_dev.stat().st_mode & 0o777),
+                "snapshot_urls": urls,
             }
 
     def test_bootstrap_syntax_and_arm64_runner_sha_pin_match_autoscale(self):
@@ -665,6 +694,56 @@ else:
             code, journal, log, *_ = self.run_bootstrap(**kwargs)
             self.assertEqual(code, 0, log)
             self.assertFalse(any(line.startswith("nft ") for line in journal), journal)
+
+    POINTER = {"manifest": "vm/pipeline/k1/manifest", "data": "vm/pipeline/k1/data"}
+
+    def test_nested_host_leaves_its_jobs_addresses_of_each_snapshot_before_it_registers(self):
+        code, journal, log, env_file, *_, extra = self.run_bootstrap(labels="dolphin,nested", arch="x86_64", store=json.dumps({
+            "vm/pipeline/latest.json": json.dumps({**self.POINTER, "made": "2027-01-01"}),
+            "vm/unfinished/k1/data": "",                                                    # no pointer
+            "vm/broken/latest.json": "{",
+            "vm/elsewhere/latest.json": json.dumps(self.POINTER),                           # another suite's objects
+        }))
+        self.assertEqual(code, 0, log)
+        life = int(re.search(r'MAX_LIFETIME_MINUTES = "(\d+)"', APP_TF.read_text()).group(1)) * 60
+        url = "https://example-store.example/vm/pipeline/k1/{}?get_object&expires=%d&X-Amz-Signature=secret" % life
+        self.assertEqual(extra["snapshot_urls"], {
+            "pipeline.json": ("0o400", {"manifest": url.format("manifest"), "data": url.format("data")}),
+        }, "fcvm's own form, for the jobs' user alone, for as long as a host may live; and nothing else in the directory")
+        self.assertLess(journal.index("list example-store/vm/"), journal.index("read broker"))
+        self.assertRegex(env_file, r"(?m)^FCVM_SNAPSHOT_URLS_DIR=.*/snapshot-urls$")
+        self.assertIn("VM snapshots for: pipeline\n", log)
+        self.assertIn("no VM snapshot for broken (JSONDecodeError)", log)
+        self.assertIn("no VM snapshot for elsewhere (ValueError)", log)
+        self.assertNotIn("Signature", log)
+
+    def test_nested_host_registers_without_snapshots_when_the_store_has_none_or_does_not_answer(self):
+        for store, line in (("{}", "VM snapshots for: no suite"), ('{"refuses": ""}', "did not answer (ConnectionError)"),
+                            ('{"hangs": ""}', "no VM snapshots: reading the CI store failed or took over")):
+            with self.subTest(store=store):
+                code, journal, log, *_, extra = self.run_bootstrap(labels="dolphin,nested", arch="x86_64", store=store)
+                self.assertEqual(code, 0, log)
+                self.assertEqual(extra["snapshot_urls"], {})
+                self.assertEqual(sum("VM snapshots" in entry for entry in log.splitlines()), 1, log)
+                self.assertIn(line, log)
+                self.assertNotIn("Signature", log)
+                self.assertIn("run.sh", journal)
+
+    def test_no_other_host_reads_the_store(self):
+        for kwargs in ({}, {"labels": "dolphin,l", "has_kvm": False, "arch": "x86_64"}):
+            code, journal, log, env_file, *_, extra = self.run_bootstrap(store='{"refuses": ""}', **kwargs)
+            self.assertEqual(code, 0, log)
+            self.assertFalse(any(entry.startswith("list ") for entry in journal), journal)
+            self.assertNotIn("FCVM_SNAPSHOT_URLS_DIR", env_file)
+
+    def test_a_launch_carries_the_program_and_terraform_gives_it_the_stores_name(self):
+        app, _ = load_kvm_app()
+        script = app.user_data(DOLPHIN, "dolphin,nested", jit=True)
+        self.assertIn(SNAPSHOT_URLS.read_text().rstrip(), script)
+        self.assertNotIn("@@VM_SNAPSHOT_URLS@@", script)
+        archive = re.search(r'data "archive_file" "runner_app" \{.*?\n\}', APP_TF.read_text(), re.S).group()
+        self.assertIn('runner-app/bootstrap.sh"), "@@CI_STORE@@", aws_s3_bucket.dolphin_labs_ci_store.bucket)', archive)
+        self.assertIn('filename = "vm_snapshot_urls.py"', archive)
 
 
 class NestedLaneTests(KvmEnvCleanup):

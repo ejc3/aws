@@ -1561,6 +1561,13 @@ is served.
 - **Host setup:** the KVM lane's (`bootstrap.sh`): `/dev/kvm` for the `kvm` group, sysctls, btrfs on NVMe, tmpfs, cgroup
   slice. In addition an nftables rule refuses the `runner` user, and anything forwarded, the instance metadata service;
   a host that cannot set it does not register.
+- **Warm VM snapshots:** the jobs' user therefore has no AWS credentials, and a pull request's job may not have
+  `id-token: write`. So before the host registers, root reads each `vm/SUITE/latest.json` of the CI store
+  (`dolphin-labs-ci-store.tf`), `{"manifest": KEY, "data": KEY}`, and leaves `SUITE.json`, `{"manifest": URL, "data":
+  URL}`, in the directory that jobs find in `FCVM_SNAPSHOT_URLS_DIR`, for `fcvm snapshot run --from`. Only `runner` can
+  read it. The addresses last three hours, as long as a host may live. No snapshot, or no answer from the store: no
+  file, a line in the host's log, and the host registers as ever. `runner-app/vm_snapshot_urls.py` does this for any
+  host that needs it.
 - **Image:** `dolphin-labs-nested-runner` (x86_64 fcvm, agent and guest kernel). Without one the host boots Canonical's
   Ubuntu and the job builds fcvm itself. It has none of the `dolphin-labs-runner` toolchains, so a job that falls back
   to testing on the host installs them with its setup steps.

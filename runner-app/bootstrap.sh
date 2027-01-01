@@ -333,6 +333,17 @@ SLICE_EOF
   echo "github-app-runner: KVM host ready (kvm=$KVM_DEVICE scratch=$SCRATCH_DIR assets=$ASSETS_DIR tmpfs=$TMPFS_DIR cgroup=$CGROUP_SLICE_DIR fcvm=$FCVM_BIN_PATH kernel=$FCVM_KERNEL_FILE)"
 fi
 
+# The jobs of a nested host have no AWS credentials (the rule above), so root leaves them addresses of the warm VM
+# snapshots in the CI store (vm_snapshot_urls.py, embedded here). Without them a job does its work without a snapshot,
+# so nothing that goes wrong here, and no slow store, keeps the host from registering.
+if [ "$NESTED_HOST" = 1 ]; then
+  SNAPSHOT_URLS_DIR=${FCVM_SNAPSHOT_URLS_DIR:-/run/fcvm-snapshot-urls}
+  timeout -k 2 20 python3 - '@@CI_STORE@@' "${FCVM_SNAPSHOT_READER:-runner}" "$SNAPSHOT_URLS_DIR" <<'SNAPSHOT_URLS_PY' \
+    || echo "github-app-runner: no VM snapshots: reading the CI store failed or took over 20 s"
+@@VM_SNAPSHOT_URLS@@
+SNAPSHOT_URLS_PY
+fi
+
 case "$REGISTRATION" in
   jit|repository) ;;
   *) echo "github-app-runner: invalid registration mode" >&2; exit 1 ;;
@@ -390,6 +401,9 @@ printf 'AGENT_TOOLSDIRECTORY=%s\nRUNNER_TOOL_CACHE=%s\n' "$TOOL_CACHE" "$TOOL_CA
 if [ "$KVM_HOST" = 1 ]; then
   printf 'FCVM_BIN=%s\nFCVM_KERNEL_PATH=%s\nFCVM_DATA_DIR=%s\nFCVM_SCRATCH_DIR=%s\nFCVM_TMPFS_DIR=%s\nDOLPHIN_CGROUP_SLICE=%s\n' \
     "$FCVM_BIN_PATH" "$FCVM_KERNEL_FILE" "$SCRATCH_DIR" "$SCRATCH_DIR" "$TMPFS_DIR" "$CGROUP_SLICE_DIR" >> "$DIR/.env"
+fi
+if [ "$NESTED_HOST" = 1 ]; then
+  printf 'FCVM_SNAPSHOT_URLS_DIR=%s\n' "$SNAPSHOT_URLS_DIR" >> "$DIR/.env"
 fi
 
 # A prebuilt image lists the directories its toolchains live in (runner-app/images/), one per
