@@ -345,6 +345,7 @@ class KvmBootstrapTests(unittest.TestCase):
         has_cgroup2=True,
         arch="aarch64",
         prebaked_fcvm=False,
+        nft_fails="",
     ):
         with tempfile.TemporaryDirectory(prefix="kvm-bootstrap-") as scratch:
             root = Path(scratch)
@@ -446,6 +447,10 @@ elif cmd == "getent":
     sys.exit(0)
 elif cmd in ("groupadd", "sync", "chgrp", "chown", "sysctl", "apt-get", "useradd", "tar", "umount"):
     rec(f"{{cmd}} {{' '.join(args)}}")
+elif cmd == "nft":
+    if os.environ.get("NFT_FAILS"):
+        sys.exit(1)
+    rec("nft " + sys.stdin.read().replace(chr(10), " "))
 elif cmd == "usermod":
     rec(f"usermod {{' '.join(args)}}")
 elif cmd == "chmod":
@@ -497,7 +502,7 @@ else:
             for name in (
                 "uname", "curl", "dpkg-query", "id", "getent", "groupadd", "usermod", "chgrp", "chmod",
                 "chown", "sysctl", "systemctl", "findmnt", "lsblk", "mountpoint", "mkfs.btrfs", "mount",
-                "umount", "btrfs", "df", "install", "sudo", "sync", "shutdown", "apt-get", "useradd", "tar",
+                "umount", "btrfs", "df", "install", "sudo", "sync", "shutdown", "apt-get", "useradd", "tar", "nft",
             ):
                 (commands / name).symlink_to(stub)
             for name in ("config.sh", "run.sh"):
@@ -536,6 +541,7 @@ else:
                 "FCVM_KERNEL_PATH": str(opt_fcvm / "vmlinux"),
                 "FCVM_CONFIG_PATH": str(fcvm_cfg),
                 "FCVM_PREBAKED_ASSETS_DIR": str(prebaked_assets),
+                "NFT_FAILS": nft_fails,
             }
             res = subprocess.run(["bash", "-s"], input=script, text=True, capture_output=True, timeout=15, env=env)
             log = res.stdout + res.stderr + (root / "bootstrap.log").read_text()
@@ -639,6 +645,125 @@ else:
         self.assertNotIn("FCVM_BIN=", env_file)
         self.assertNotIn("FCVM_DATA_DIR=", env_file)
         self.assertFalse(any("mkfs.btrfs" in line or "usermod" in line for line in journal), journal)
+
+
+    def test_nested_host_refuses_the_runner_user_the_metadata_service_before_it_registers(self):
+        code, journal, log, env_file, *_ = self.run_bootstrap(labels="dolphin,nested", arch="x86_64")
+        self.assertEqual(code, 0, log)
+        rule = next(i for i, line in enumerate(journal) if line.startswith("nft "))
+        self.assertIn("meta skuid != 0 ip daddr 169.254.169.254 reject", journal[rule])
+        self.assertIn("meta skuid != 0 ip6 daddr fd00:ec2::254 reject", journal[rule])
+        self.assertLess(rule, journal.index("read broker"))
+        self.assertIn("usermod -aG kvm runner", journal)
+        self.assertIn("FCVM_DATA_DIR=", env_file)
+        code, journal, log, *_ = self.run_bootstrap(labels="dolphin,nested", arch="x86_64", nft_fails="1")
+        self.assertNotEqual(code, 0, log)
+        self.assertNotIn("read broker", journal)
+
+    def test_the_bare_metal_and_ordinary_hosts_set_no_metadata_rule(self):
+        for kwargs in ({}, {"labels": "dolphin,l", "has_kvm": False, "arch": "x86_64"}):
+            code, journal, log, *_ = self.run_bootstrap(**kwargs)
+            self.assertEqual(code, 0, log)
+            self.assertFalse(any(line.startswith("nft ") for line in journal), journal)
+
+
+class NestedLaneTests(KvmEnvCleanup):
+    LABELS = ["self-hosted", "dolphin", "nested"]
+
+    def tearDown(self):
+        os.environ.pop("DOLPHIN_NESTED_MAX", None)
+        super().tearDown()
+
+    def load(self, cap, **kw):
+        loaded = load_kvm_app(kvm_max="0", **kw)
+        os.environ["DOLPHIN_NESTED_MAX"] = cap
+        return loaded
+
+    def test_off_by_default_and_never_another_repos(self):
+        app = self.load("0")[0]
+        repos, _ = app.config()
+        self.assertIsNone(app.job_size(repos[DOLPHIN], self.LABELS))
+        os.environ["DOLPHIN_NESTED_MAX"] = "1"
+        repos, _ = app.config()
+        self.assertEqual(app.job_size(repos[DOLPHIN], self.LABELS), "nested")
+        for other in (FILMS, IMAGINE, COLTON):
+            self.assertNotIn("nested", repos[other]["sizes"], other)
+        os.environ["DOLPHIN_NESTED_MAX"] = "5"
+        with self.assertRaises(RuntimeError):
+            app.config()
+
+    def test_only_a_nested_launch_sets_the_cpu_option_and_stays_in_ohio_under_its_cap(self):
+        app, ec2s, *_ = self.load("1", regions=True)
+        repos, networks = app.config()
+        cfg = repos[DOLPHIN]
+        with mock.patch.object(app, "org_pool_token", return_value="ORG"), \
+                mock.patch.object(app, "org_jit_config", return_value=("JIT", app.now() + app.BOOT_GRACE)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            first, _ = app.ensure_runner(DOLPHIN, cfg, networks, "PAT", "1", "nested", [])
+            second, _ = app.ensure_runner(DOLPHIN, cfg, networks, "PAT", "2", "nested", [])
+            plain, _ = app.ensure_runner(DOLPHIN, cfg, networks, "PAT", "3", "l", [])
+        self.assertEqual((first, second, plain), ("launched", "nested cap", "launched"), out.getvalue())
+        nested, ordinary = ec2s[R.OHIO].launched
+        self.assertEqual(nested["CpuOptions"], {"NestedVirtualization": "enabled"})
+        self.assertEqual(nested["InstanceType"], "c8id.8xlarge")
+        self.assertNotIn("CpuOptions", ordinary)
+        R.refuse_all(ec2s[R.OHIO])
+        os.environ["DOLPHIN_NESTED_MAX"] = "4"
+        repos, networks = app.config()
+        with mock.patch.object(app, "org_pool_token", return_value="ORG"), contextlib.redirect_stdout(io.StringIO()):
+            app.ensure_runner(DOLPHIN, repos[DOLPHIN], networks, "PAT", "4", "nested", [])
+        self.assertEqual(ec2s[R.WEST].launched, [], "a region outside NESTED_REGIONS is never asked")
+
+    def test_nested_image_only_in_west_still_launches_in_ohio_from_canonical(self):
+        app, ec2s, *_ = self.load("1", regions=True)
+        repos, networks = app.config()
+        ec2s[R.WEST].images = [T.ami("ami-west-nested", "2027-01-01T00:00:00Z", name=app.NESTED_IMAGE, repo=DOLPHIN)]
+        ec2s[R.OHIO].images = []
+        with mock.patch.object(app, "org_pool_token", return_value="ORG"),                 mock.patch.object(app, "org_jit_config", return_value=("JIT", app.now() + app.KVM_BOOT_GRACE)),                 contextlib.redirect_stdout(io.StringIO()) as out:
+            outcome, _ = app.ensure_runner(DOLPHIN, repos[DOLPHIN], networks, "PAT", "9", "nested", [])
+        self.assertEqual(outcome, "launched", out.getvalue())
+        self.assertEqual(len(ec2s[R.OHIO].launched), 1)
+        self.assertEqual(ec2s[R.WEST].launched, [])
+
+    def test_nested_jit_expiry_uses_fifteen_minute_boot_grace_and_nested_cap_holds_cursor_and_tick(self):
+        app, *_ = self.load("1", regions=True)
+        repos, _ = app.config()
+        cfg = repos[DOLPHIN]
+        t0 = app.now()
+        with mock.patch.object(app, "now", return_value=t0),                 mock.patch.object(app, "github", return_value={"encoded_jit_config": "QUJDRA==", "runner": {"name": "i-1"}}):
+            _, exp_nested = app.org_jit_config(cfg, "ORG", "i-1", "nested")
+            _, exp_plain = app.org_jit_config(cfg, "ORG", "i-1", "l")
+        self.assertEqual(exp_nested - t0, app.KVM_BOOT_GRACE)
+        self.assertEqual(exp_plain - t0, app.BOOT_GRACE)
+        self.assertIn("nested cap", app.TICK_AT_LIMIT)
+        k1, k2 = ("2027-01-01T00:01:00Z", 10), ("2027-01-01T00:02:00Z", 11)
+        scanned = {"read": {}, "done": {"queued": [k1, k2]}, "ended": {"queued": False},
+                   "runs": {"99": ("queued", k2)}, "ages": {"99": 30.0}}
+        saved = []
+        with mock.patch.object(app, "save_scan_cursor", side_effect=lambda _r, c: saved.append(c)),                 mock.patch.object(app, "save_waiting"):
+            app.record_scan(DOLPHIN, cfg, scanned, [("99", "nested")], {"99": "nested cap"}, [], set(), {})
+        self.assertEqual(saved, [{"queued": k1}])
+
+    def test_reap_keeps_offline_nested_jit_record_within_boot_grace_and_reaps_after(self):
+        app, ec2s, *_ = self.load("1", regions=True)
+        repos, _ = app.config()
+        cfg = repos[DOLPHIN]
+        t0 = app.now()
+        def inst(iid, mins):
+            return {"InstanceId": iid, "LaunchTime": t0 - app.timedelta(minutes=mins),
+                    "State": {"Name": "running"},
+                    "Tags": [{"Key": "Repo", "Value": DOLPHIN}, {"Key": "Size", "Value": "nested"}]}
+        live = [inst("i-booting", 12), inst("i-online-idle", 12), inst("i-expired", 16)]
+        ec2s[R.OHIO].instances = list(live)
+        runners = {
+            "i-booting": {"id": 1, "name": "i-booting", "status": "offline", "busy": False},
+            "i-online-idle": {"id": 2, "name": "i-online-idle", "status": "online", "busy": False},
+            "i-expired": {"id": 3, "name": "i-expired", "status": "offline", "busy": False},
+        }
+        with mock.patch.object(app, "now", return_value=t0),                 mock.patch.object(app, "github", return_value={}),                 contextlib.redirect_stdout(io.StringIO()):
+            kept = app.reap(DOLPHIN, cfg, "PAT", live, runners, complete=True)
+        self.assertEqual([i["InstanceId"] for i in kept], ["i-booting"])
+        self.assertEqual(set(ec2s[R.OHIO].terminated + ec2s[R.WEST].terminated), {"i-online-idle", "i-expired"})
 
 
 class KvmTerraformTests(unittest.TestCase):

@@ -167,6 +167,26 @@ locals {
         KERNEL_SHA256       = "9241c6ddd43785e3c6a3933c3134d513354daf79dc9487b4443e1604712b52c0"
       }
     }
+
+    # The x86 nested-virtualization lane ([self-hosted, dolphin, nested], dolphin-labs#13147): the same script.
+    # This fcvm is newer than the arm64 image's: it has `snapshot pack`, `snapshot run --from` and the refusal of
+    # the host's metadata service. Keep it in step with dolphin-labs' build/fcvm pins, or a job rebuilds fcvm.
+    "dolphin-labs-nested-runner" = {
+      repo   = "dolphin-labs-hq/dolphin-labs"
+      script = "dolphin-labs-fcvm-runner.sh"
+      versions = {
+        EXPECTED_ARCH       = "x86_64"
+        FCVM_VERSION        = "0.1.0"
+        FCVM_REPO           = "ejc3/fcvm"
+        FCVM_COMMIT         = "0391486644d69194dc2b42e1d87acd41184b3734"
+        FCVM_RUST_TOOLCHAIN = "1.100.1"
+        RUSTUP_INIT_VERSION = "1.29.4"
+        RUSTUP_INIT_SHA256  = "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13"
+        KERNEL_RELEASE      = "kernel-default-7.3.8-x86_64-38d4c185f907"
+        KERNEL_ASSET        = "vmlinux-default-7.3.8-x86_64-38d4c185f907.bin"
+        KERNEL_SHA256       = "e6360e20d609a996458ec0267bd4559c39cd79bae45732887f31e8457b00be79"
+      }
+    }
   }
 }
 
@@ -242,6 +262,10 @@ data "archive_file" "runner_app_image" {
   source {
     content  = file("${path.module}/runner-app/bootstrap.sh")
     filename = "bootstrap.sh"
+  }
+  source {
+    content  = local.runner_app_image_manifest
+    filename = "images.json"
   }
   dynamic "source" {
     # Each script once: several images share one.
@@ -458,6 +482,25 @@ resource "aws_cloudwatch_log_group" "runner_app_image" {
   retention_in_days = 90
 }
 
+locals {
+  # Bundled into the Lambda zip as images.json so adding image pins never hits Lambda's 4 KB env limit.
+  runner_app_image_manifest = jsonencode({
+    for name, image in local.runner_app_images : name => merge(image, {
+      arch          = try(image.arch, "amd64")
+      builder_types = try(image.arch, "amd64") == "arm64" ? local.runner_app_image_arm64_types : local.runner_app_image_amd64_types
+    })
+  })
+  runner_app_image_env = var.enable_github_runner ? {
+    LAUNCH_SUBNETS    = jsonencode([for subnet in local.runner_launch_subnets : { subnet_id = subnet.id, availability_zone = subnet.availability_zone }])
+    SECURITY_GROUP_ID = aws_security_group.runner_app[0].id
+    INSTANCE_PROFILE  = aws_iam_instance_profile.runner_app_image_builder[0].name
+    ACCOUNT_ID        = data.aws_caller_identity.current.account_id
+    KEEP_IMAGES       = "3"
+    COPY_REGIONS      = jsonencode(local.runner_app_image_copy_regions)
+    BUILDER_VOLUME_GB = tostring(local.runner_app_image_builder_volume_gb)
+  } : {}
+}
+
 resource "aws_lambda_function" "runner_app_image" {
   count            = var.enable_github_runner ? 1 : 0
   filename         = data.archive_file.runner_app_image.output_path
@@ -473,24 +516,17 @@ resource "aws_lambda_function" "runner_app_image" {
   reserved_concurrent_executions = 1
 
   environment {
-    variables = {
-      IMAGES = jsonencode({
-        for name, image in local.runner_app_images : name => merge(image, {
-          arch          = try(image.arch, "amd64")
-          builder_types = try(image.arch, "amd64") == "arm64" ? local.runner_app_image_arm64_types : local.runner_app_image_amd64_types
-        })
-      })
-      LAUNCH_SUBNETS    = jsonencode([for subnet in local.runner_launch_subnets : { subnet_id = subnet.id, availability_zone = subnet.availability_zone }])
-      SECURITY_GROUP_ID = aws_security_group.runner_app[0].id
-      INSTANCE_PROFILE  = aws_iam_instance_profile.runner_app_image_builder[0].name
-      ACCOUNT_ID        = data.aws_caller_identity.current.account_id
-      KEEP_IMAGES       = "3"
-      COPY_REGIONS      = jsonencode(local.runner_app_image_copy_regions)
-      BUILDER_VOLUME_GB = tostring(local.runner_app_image_builder_volume_gb)
-    }
+    variables = local.runner_app_image_env
   }
 
   tags = { Name = "github-app-runner-image" }
+
+  lifecycle {
+    precondition {
+      condition     = length(jsonencode(local.runner_app_image_env)) <= 4096
+      error_message = "github-app-runner-image's environment is over Lambda's 4 KB limit."
+    }
+  }
 
   depends_on = [aws_iam_role_policy.runner_app_image_lambda, aws_cloudwatch_log_group.runner_app_image]
 }

@@ -1546,6 +1546,26 @@ It is served exactly as Imagine is, and is separated from `ejc3/fcvm` and `ejc3/
 - **Must stay private** while these runners serve it, like every Pattern C repo (Threat model, below).
 - **macOS.** The `swift` job runs on GitHub's `macos-15`; these pools are x86 Linux only.
 
+### Nested-virtualization lane (dolphin-labs, off by default)
+
+`[self-hosted, dolphin, nested]` is a virtual machine with `/dev/kvm`, for jobs that start inside a warm fcvm VM
+(dolphin-labs#13147). `var.dolphin_nested_kvm_max_runners` (default 0, at most 4) turns it on; at 0 no job with that label
+is served.
+
+- **Hosts:** `c8id`, `m8id` or `r8id.8xlarge` (32 vCPU, local NVMe for fcvm's btrfs store), spot, Ohio only, one
+  processor generation because a snapshot restores only where it was made. The launch sets
+  `CpuOptions.NestedVirtualization=enabled`; no other launch passes `CpuOptions`. AWS's user guide lists these types
+  (also 7th-generation Intel without NVMe); its EC2 API reference still says 8th generation `c8i`, `m8i`, `r8i` and flex
+  only. The first launch settles it: a refusal is raised and alarmed like any other.
+- **Registration:** the organization pool's single-use JIT configuration, as other dolphin hosts.
+- **Host setup:** the KVM lane's (`bootstrap.sh`): `/dev/kvm` for the `kvm` group, sysctls, btrfs on NVMe, tmpfs, cgroup
+  slice. In addition an nftables rule refuses the `runner` user, and anything forwarded, the instance metadata service;
+  a host that cannot set it does not register.
+- **Image:** `dolphin-labs-nested-runner` (x86_64 fcvm, agent and guest kernel). Without one the host boots Canonical's
+  Ubuntu and the job builds fcvm itself. It has none of the `dolphin-labs-runner` toolchains, so a job that falls back
+  to testing on the host installs them with its setup steps.
+- **Turn off:** set the variable to 0.
+
 ### Unprivileged user namespaces
 
 Every app runner host (`runner-app/bootstrap.sh`, on each boot) and every autoscaled runner (`runner-autoscale.tf`)

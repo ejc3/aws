@@ -83,7 +83,8 @@ def tag(resource, key):
 
 
 def images_config():
-    images = json.loads(os.environ['IMAGES'])
+    raw = os.environ.get('IMAGES')
+    images = json.loads(raw) if raw is not None else json.loads(read('images.json'))
     for name, cfg in images.items():
         if not NAME.match(name) or not re.match(r'^[A-Za-z0-9._-]+\.sh$', cfg['script']):
             raise ValueError(f'bad image name or script: {name!r} {cfg.get("script")!r}')
