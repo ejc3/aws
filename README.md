@@ -4839,6 +4839,10 @@ tries only those with at least that much memory (`kvm-96`: `c8gd.metal-24xl` has
 `kvm-192`: 384, 384 and 768). `pbox up N kvm-96 --local-nvme --min-memory 384` tries `m8gd.metal-24xl` alone. A floor no
 type meets launches nothing, and an occupied slot with a smaller type is left alone, as above.
 
+`kvm-nvme-64` tries `c6gd.metal` (128 GiB), `m6gd.metal` (256 GiB) and `m7gd.metal` (256 GiB): older-generation
+64-vCPU Graviton bare metal with 3.8 TB of local NVMe, for ARM generation comparisons. All three are offered in
+us-east-2a/b/c (checked 2027-01-01).
+
 `kvm-net-96` is a `c8gn.metal-24xl`: 96 vCPU, 192 GiB and 300 Gbit/s of network, where the `kvm-96` types have 40. Use it
 only for work bound by the network, such as starting VMs whose snapshots are in S3.
 
