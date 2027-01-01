@@ -317,6 +317,15 @@ locals {
   # release built from ejc3/fcvm 3cf74b665, and 2 came from a commit without them. Never lower it; null means no Starts class, whatever the pointer names.
   fcvm_fleet_starts_first_generation = 3
 
+  # How staging's coordinator keeps the lease in its state object (ejc3/fcvm#3279, docs/fleet/ARCHITECTURE.md, "Two
+  # coordinators and the lease"). "hold" takes an object that has no lease yet: the first start with one, alone, so ECS
+  # still stops the old task first. "standby" refuses such an object and waits beside the holder, so ECS starts the new
+  # task first and a release no longer leaves staging without a coordinator for a minute (ejc3/fcvm#3170).
+  # Go "" -> "hold" -> "standby", each its own apply with the new task running before the next. An image from before
+  # ejc3/fcvm#3279 refuses to start with the argument, so never set this while such an image can be rolled back to.
+  # Going back: "standby" -> "hold" -> "".
+  fcvm_fleet_coordinator_lease = "hold"
+
   # The coordinator's arguments (fcvm fleet/PROTOCOL.md, "Coordinator", "Running it"); its state bucket and key and its
   # host templates come from the task's environment. The fleet sleeps after 10 minutes with no viewer (every GPU host
   # terminated) and wakes for the next one (one host per region with a template, spot first, on demand at once when spot
@@ -332,6 +341,7 @@ locals {
   # without the agents' service token. No Turnstile here: every staging viewer passes Access and so counts as verified.
   fcvm_fleet_coordinator_command = concat(
     ["--listen", "0.0.0.0:${local.fcvm_fleet_coordinator_port}", "--trust-cf-connecting-ip", "--access-viewer-address", "--allowed-origin", "https://${local.fcvm_dev_site_stage_host}"],
+    local.fcvm_fleet_coordinator_lease != "" ? ["--lease", local.fcvm_fleet_coordinator_lease] : [],
     ["--access-team-domain", trimprefix(local.browser_manager_issuer, "https://"),
       "--access-aud", cloudflare_zero_trust_access_application.fcvm_dev_api_stage.aud,
       "--access-aud", cloudflare_zero_trust_access_application.fcvm_dev_site_stage.aud,
@@ -1753,8 +1763,20 @@ resource "aws_security_group" "fcvm_fleet_coordinator" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
+  # A standby passes the connections its tunnel brings it on to the holder's port. Coordinator tasks only.
+  dynamic "ingress" {
+    for_each = local.fcvm_fleet_coordinator_lease == "standby" ? [1] : []
+    content {
+      description = "A standby coordinator, to the one that holds the lease"
+      from_port   = local.fcvm_fleet_coordinator_port
+      to_port     = local.fcvm_fleet_coordinator_port
+      protocol    = "tcp"
+      self        = true
+    }
+  }
+
   # With aggregated streaming, browsers read the EC2 half's aggregator on 443 of the task's own addresses, not through the
-  # tunnel (which Access gates and which would put Cloudflare in the media path). The coordinator's own port stays closed.
+  # tunnel (which Access gates and which would put Cloudflare in the media path). The coordinator's own port stays closed to them.
   dynamic "ingress" {
     for_each = local.fcvm_fleet_aggregated ? [1] : []
     content {
@@ -1933,10 +1955,11 @@ resource "aws_ecs_service" "fcvm_fleet_coordinator" {
   cluster         = aws_ecs_cluster.fcvm_fleet.id
   task_definition = aws_ecs_task_definition.fcvm_fleet_coordinator.arn
   launch_type     = "FARGATE"
-  # One task: the coordinator is the single authority for fleet state (fcvm#1136, "Coordinator").
+  # One task: the coordinator is the single authority for fleet state (fcvm#1136, "Coordinator"). Only with a standby
+  # may a second one run beside it, for the length of a release: the lease lets one of them act.
   desired_count                      = local.fcvm_fleet_coordinator_running ? 1 : 0
-  deployment_minimum_healthy_percent = 0
-  deployment_maximum_percent         = 100
+  deployment_minimum_healthy_percent = local.fcvm_fleet_coordinator_lease == "standby" ? 100 : 0
+  deployment_maximum_percent         = local.fcvm_fleet_coordinator_lease == "standby" ? 200 : 100
 
   network_configuration {
     # Only the DNS load balancer's two AZs (fcvm-fleet-dns.tf): a target in an AZ the load balancer does not enable is
