@@ -155,6 +155,7 @@ test("one shown address is drawn once beside the rest, our agents get it, and no
   const typed = run({ ...keys, REVIEW_ADDRESS: "somebody@example.com" });
   assert.throws(typed.go, (e) => /wasn't made here; nothing was stored/.test(e.message) && !e.message.includes("somebody"));
   assert.equal(typed.calls.length, 1);
+  assert.throws(run({ ...keys, REVIEW_ADDRESS: [REVIEW_ADDRESS] }).go, /wasn't made here; nothing was stored/);
   assert.throws(run(keys, failed("example refusal")).go, /may not\. Run this again: example refusal/);
 });
 

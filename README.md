@@ -781,8 +781,9 @@ empty secret container `workers-stage/costume-accounts` waits for a switch. Each
 
    At any time after that, and before dolphin-labs opens the first route, one address whose code is shown. Staging lets in listed addresses alone, and without
    this one nobody is on the list. It is a made-up mailbox at Amazon's simulator; the service answers with its code and mails none. Whoever knows it can sign
-   in with it, so it stays out of files, issues and chats. This draws it once and also puts it into `workers-stage-agents/costume-accounts-review` (`address`), whose readers
-   are those of `workers-stage-agents/access`:
+   in with it, so it stays out of files, issues and chats. This draws it once and also puts it into `workers-stage-agents/costume-accounts-review` (`address`), an empty container
+   that waits for no switch either, whose readers are those of `workers-stage-agents/access`. dolphin-labs' deploy check admits the name already (`deploy-check.mjs`, `costume`, `mayHold`). Load it while no deploy of
+   the service runs:
 
    ```bash
    node scripts/costume-accounts-stage-key.mjs review &&

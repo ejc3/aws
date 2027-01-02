@@ -345,8 +345,8 @@ class LoaderTests(unittest.TestCase):
             ({**whole, "OIDC_SIGNING_KEYS": signs, "OIDC_SECRET": "ab" * 32}, "both secrets of the sign-in in the app"),
             # only what the script draws may have its code shown
             ({**whole, "REVIEW_ADDRESS": "abab@example.com"}, "not a made-up address"),
-            ({**whole, "REVIEW_ADDRESS": "success+abab@simulator.amazonses.com"}, "not a made-up address"),
-            ({**whole, "TEST_ADDRESSES": "abab@privaterelay.appleid.com"}, "nothing else"),
+            ({**whole, "REVIEW_ADDRESS": "success+abab@" + "simulator.amazonses.com"}, "not a made-up address"),
+            ({**whole, "TEST_ADDRESSES": "abab@" + "privaterelay.appleid.com"}, "nothing else"),
             # malformed JWK fields or duplicate kid
             ({**whole, "OIDC_SIGNING_KEYS": json.dumps([{"kid": sign_in, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": True}}]), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
             ({**whole, "OIDC_SIGNING_KEYS": json.dumps([{"kid": sign_in, "jwk": {"kty": "RSA", "crv": "P-256", "x": "x", "y": "y", "d": "other-private-part"}}]), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),

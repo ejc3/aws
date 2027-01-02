@@ -121,7 +121,7 @@ export function google(given, run = aws) {
 export function review(run = aws) {
   const { version, value } = heldKeys(run);
   const there = value.REVIEW_ADDRESS;
-  if (there !== undefined && !/^success\+[a-z0-9]{32}@simulator\.amazonses\.com$/.test(there))
+  if (there !== undefined && (typeof there !== "string" || !/^success\+[a-z0-9]{32}@simulator\.amazonses\.com$/.test(there)))
     throw new Error(`${CONTAINER} has a REVIEW_ADDRESS that wasn't made here; nothing was stored`);
   const letters = "abcdefghijklmnopqrstuvwxyz0123456789";
   const address = there ?? `success+${Array.from({ length: 32 }, () => letters[randomInt(letters.length)]).join("")}@simulator.amazonses.com`;

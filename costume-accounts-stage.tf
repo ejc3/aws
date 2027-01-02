@@ -17,6 +17,7 @@
 #                                           documents answer: IAM reads them when it creates the federation provider.
 #   costume_accounts_stage_mail_enabled     the sending domain and the mail role (costume-accounts-stage-mail.tf).
 # With all of them off this makes one thing, the empty secret container workers-stage/costume-accounts (workers-stage-secrets.tf).
+# Beside it, and behind no switch either, is the empty container of the shown address (below).
 
 variable "costume_accounts_stage_address_enabled" {
   type        = bool
@@ -57,7 +58,7 @@ locals {
 
 # One made-up mailbox at Amazon's simulator, whose sign-in code the service answers with and doesn't mail (`REVIEW_ADDRESS`): staging lets in
 # listed addresses alone, and this one makes the list. For whoever may already pass the staging Workers' sign-in with the agents' token
-# (workers-stage.tf), and nobody else. Behind no switch, as the container that the head of this file names. scripts/costume-accounts-stage-key.mjs draws it (`review`) and writes it here: no value
+# (workers-stage.tf), and nobody else. Behind no switch. scripts/costume-accounts-stage-key.mjs draws it (`review`) and writes it here: no value
 # is in Terraform's state.
 resource "aws_secretsmanager_secret" "costume_accounts_stage_review" {
   name        = "workers-stage-agents/costume-accounts-review"
