@@ -100,8 +100,16 @@ def watch():
 
 
 def handler(event, context):
+    if not isinstance(event, dict):
+        raise ValueError('event must be a mapping')
+    invoked = getattr(context, 'invoked_function_arn', '') or ''
+    is_watch = invoked.endswith(':watch')
     if 'register' in event:
+        if is_watch:
+            raise ValueError('registration is refused on the watch alias')
         return register(event['register'])
     if event.get('watch') is True:
+        if not is_watch:
+            raise ValueError('watch requires the watch alias')
         return watch()
     raise ValueError('neither a registration nor the watch')

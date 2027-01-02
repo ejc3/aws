@@ -84,7 +84,8 @@ class DeskTests(unittest.TestCase):
 
     def round(self, table):
         self.desk.table = table
-        return self.desk.handler({'watch': True}, None)
+        ctx = types.SimpleNamespace(invoked_function_arn='arn:aws:lambda:us-west-1:000000000000:function:runner-keeper-desk:watch')
+        return self.desk.handler({'watch': True}, ctx)
 
     def figures(self):
         return {one['MetricName']: one['Value'] for call in self.sent for one in call['MetricData']}
@@ -110,9 +111,17 @@ class DeskTests(unittest.TestCase):
         for name in ('', 'i-0123456789abcdef0', NAME + '\n', NAME.upper(), NAME + '0', None, ['x'], {'name': NAME}):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.desk.handler({'register': name}, None)
-        for event in ({}, {'watch': 'yes'}):
+        for event in ({}, {'watch': 'yes'}, None, ['x'], 'register'):
             with self.subTest(event=event), self.assertRaises(ValueError):
                 self.desk.handler(event, None)
+        watch_ctx = types.SimpleNamespace(invoked_function_arn='arn:aws:lambda:us-west-1:000000000000:function:runner-keeper-desk:watch')
+        plain_ctx = types.SimpleNamespace(invoked_function_arn='arn:aws:lambda:us-west-1:000000000000:function:runner-keeper-desk')
+        with self.assertRaises(ValueError):
+            self.desk.handler({'register': NAME}, watch_ctx)
+        with self.assertRaises(ValueError):
+            self.desk.handler({'watch': True}, plain_ctx)
+        with self.assertRaises(ValueError):
+            self.desk.handler({'watch': True}, None)
         self.assertEqual(self.github, [])
 
     def test_an_answer_for_another_runner_or_without_a_registration_is_refused(self):
