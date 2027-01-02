@@ -32,8 +32,26 @@ variable "keeper" {
     runner_version = string # of GitHub's runner in the VMs' image
     # The machines that take jobs: the instance's id, its address in this network, its own ssh key (ssh-ed25519 AAAA..., read on the
     # machine when it is made, never over the network), and `leaving = true` for one that gets no new job.
-    machines = list(object({ id = string, address = string, host_key = string, leaving = optional(bool, false) }))
+    # For a move (`moves` below): `cpu`, the kind of its processor, `on_demand = true` for one that AWS never takes back, and `move_key`,
+    # the public half of the key that the machine made for itself. The private half stays on it, and is in no state and no parameter.
+    machines = list(object({
+      id  = string, address = string, host_key = string, leaving = optional(bool, false)
+      cpu = optional(string), on_demand = optional(bool, false), move_key = optional(string)
+    }))
   })
+
+  # Each becomes a line of a file that sshd or ssh trusts, so a second line or a word too many is refused here.
+  validation {
+    condition = alltrue([for one in var.keeper.machines : one.move_key == null ? true : (
+      can(regex("^ssh-ed25519 [A-Za-z0-9+/]{68}$", one.move_key)) && can(regex("^ssh-ed25519 [A-Za-z0-9+/]{68}$", one.host_key)) &&
+    can(regex("^[A-Za-z0-9-]+$", one.id)) && can(cidrnetmask("${one.address}/32")) && one.cpu != null)])
+    error_message = "A machine with a move_key has two whole ssh-ed25519 keys without a comment, a plain id, an IPv4 address and its cpu."
+  }
+  validation {
+    condition = length(distinct(concat([for one in var.keeper.machines : one.host_key], compact(var.keeper.machines[*].move_key)))) == (
+    length(var.keeper.machines) + length(compact(var.keeper.machines[*].move_key)))
+    error_message = "Each machine has a host key and a move_key of its own: no key stands twice in the list."
+  }
 }
 
 variable "account_id" { type = string }
@@ -87,7 +105,7 @@ locals {
     jit      = ["node", "register.cjs", local.desk, aws_lambda_function.desk.function_name, "{name}"]
     version  = var.keeper.runner_version
     arch     = "ARM64"
-    machines = var.keeper.machines
+    machines = [for one in var.keeper.machines : { for word, value in one : word => value if word != "move_key" }]
     ssh      = { dir = local.ssh_dir, user = local.machine_user }
     end      = ["node", "end.cjs", local.home, aws_security_group.machine.id, "{id}", "{silence}"]
   }
@@ -183,6 +201,57 @@ resource "aws_vpc_security_group_ingress_rule" "machine" {
   from_port                    = 22
   to_port                      = 22
   description                  = "The keepers"
+}
+
+# ============================================ from machine to machine
+# A VM goes on elsewhere when its machine is taken back (dolphin-labs#14888, dolphin-ci/runner/README.md, "When a machine is taken
+# back"): the old machine sends the sealed snapshot by ssh to a neighbour, one with the same kind of processor. Nothing uses it yet.
+resource "aws_vpc_security_group_ingress_rule" "move" {
+  provider                     = aws.home
+  security_group_id            = aws_security_group.machine.id
+  referenced_security_group_id = aws_security_group.machine.id
+  ip_protocol                  = "tcp"
+  from_port                    = 22
+  to_port                      = 22
+  description                  = "A VM that moves"
+}
+
+resource "aws_vpc_security_group_egress_rule" "move" {
+  provider                     = aws.home
+  security_group_id            = aws_security_group.machine.id
+  referenced_security_group_id = aws_security_group.machine.id
+  ip_protocol                  = "tcp"
+  from_port                    = 22
+  to_port                      = 22
+  description                  = "A VM that moves"
+}
+
+locals {
+  # Owns nothing on a machine but the folder that `receive` writes to: it adds sealed parts there, and can read and start nothing.
+  move_user    = "mover"
+  move_command = "/opt/node/bin/node /opt/runner/move.cjs receive /mnt/fcvm-btrfs/move-in"
+
+  neighbours = { for one in var.keeper.machines : one.id => [
+    for other in var.keeper.machines : other if other.id != one.id && other.move_key != null && other.cpu == one.cpu
+  ] if one.move_key != null }
+
+  # A security group cannot tell a machine from its VMs, whose packets leave with the machine's address. They leave from a process of
+  # an account that is not root, and the supervisor, which opens the way to a neighbour, is root. So each machine loads this, and a
+  # job in a VM has no ssh to anywhere, over IPv4 or IPv6.
+  move_nftables = <<-EOT
+    table inet runner-moves
+    delete table inet runner-moves
+    table inet runner-moves {
+      chain out {
+        type filter hook output priority filter; policy accept;
+        tcp dport 22 meta skuid != 0 reject with tcp reset
+      }
+      chain through {
+        type filter hook forward priority filter; policy accept;
+        tcp dport 22 reject with tcp reset
+      }
+    }
+  EOT
 }
 
 # ============================================ the image
@@ -480,6 +549,17 @@ resource "aws_ecs_service" "keeper" {
 
   tags       = { Name = local.name, Project = "dolphin-labs" }
   depends_on = [aws_ecs_cluster_capacity_providers.keeper, aws_iam_role_policy.keeper, aws_iam_role_policy.start]
+}
+
+output "moves" {
+  description = "By machine: the lines for its account `user` that let its neighbours' keys run one command, its neighbours' host keys, its neighbours for the supervisor's settings, and the firewall that keeps VMs from ssh"
+  value = { for id, others in local.neighbours : id => {
+    user            = local.move_user
+    authorized_keys = [for other in others : "restrict,command=\"${local.move_command}\" ${other.move_key}"]
+    known_hosts     = [for other in others : "${other.id} ${other.host_key}"]
+    neighbours      = { for other in others : other.id => { address = other.address, on_demand = other.on_demand } if !other.leaving }
+    nftables        = local.move_nftables
+  } }
 }
 
 output "machine" {

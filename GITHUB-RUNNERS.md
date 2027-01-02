@@ -1433,6 +1433,14 @@ moment. The program and its image are dolphin-labs' (`dolphin-ci/runner`, dolphi
   (dolphin-labs, `dolphin-ci/runner/README.md`, "A machine"). Its id, address and own ssh host key go into `runner_keeper.machines`,
   and a new list is a new start of the two keepers, one after the other. Mark one `leaving = true` first, and take it out of the
   list when no job names it.
+- **From machine to machine** (dolphin-labs#14888, off there): a VM goes on elsewhere when its machine is taken back. Each machine
+  makes an ssh key for itself when it is set up; the private half stays on it. The public half goes into its entry in
+  `runner_keeper.machines` as `move_key`, with `cpu` (moves stay within one kind of processor) and `on_demand`. The output
+  `runner_keeper_moves` then says for each machine what it writes down: `authorized_keys` of an account `mover` that owns one folder
+  (each neighbour's key, for `move.cjs receive` alone), its neighbours' host keys, and the firewall. Port 22 is open between
+  machines in the group `runner-keeper-machine`. A security group cannot tell a machine from its VMs, so the firewall on the machine
+  refuses ssh to every account but root, and a job in a VM has no ssh to anywhere. When a machine is gone, take it out of the list
+  and write the new lines on the others: until then they still accept its key.
 - **Ending a machine:** a keeper looks at it in EC2 first. It ends one that EC2 itself finds unwell, or the one that is silent while
   the others answer, and at most one in each round. Else its jobs wait, and the alarm on what is owed rings after 15 minutes. With a
   single machine in the list nothing else can answer, so only EC2's own finding ends it.
