@@ -696,6 +696,16 @@ resource "aws_lambda_function_url" "fcvm_moves_power" {
   }
 }
 
+# The site's deploy (ejc3/fcvm fleet-web-deploy.yml) gives the address to the page.
+resource "github_actions_environment_variable" "fcvm_moves_wake" {
+  for_each      = { for name, url in aws_lambda_function_url.fcvm_moves_power : name => url.function_url if name == "stage" }
+  provider      = github.agents_md
+  repository    = "fcvm"
+  environment   = github_repository_environment.workers_deploy_ejc3["fcvm"].environment
+  variable_name = "MOVES_WAKE_URL"
+  value         = each.value
+}
+
 resource "aws_lambda_permission" "fcvm_moves_power_url" {
   for_each               = local.fcvm_moves_up
   provider               = aws.fcvm_fleet

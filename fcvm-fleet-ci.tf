@@ -298,7 +298,6 @@ resource "github_actions_environment_variable" "fcvm_stage" {
   provider = github.agents_md
   for_each = {
     COORDINATOR_RELEASE = aws_lambda_function.fcvm_coordinator_release.function_name
-    MOVES_WAKE_URL      = one([for name, url in aws_lambda_function_url.fcvm_moves_power : url.function_url if name == "stage"])
     RELEASE_GATE        = aws_lambda_function.fcvm_ami_release_gate.function_name
     STAGING_API_URL     = "https://${local.fcvm_dev_api_stage_hostname}"
     STAGING_ORIGIN      = "https://${local.fcvm_dev_site_stage_host}"
