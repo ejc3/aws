@@ -240,7 +240,7 @@ class PrebuiltBinaryUpdaterTests(unittest.TestCase):
         if live_session or live_home_session:
             # A server is up: the client answers `list-sessions`, which is the updater's probe.
             target_socks = home_socks if live_home_session else socks
-            (target_socks / "tmux-1000").mkdir()
+            (target_socks / f"tmux-{os.getuid()}").mkdir()
             for name in ("tmux-scroll", "tmux"):
                 (bindir / name).write_bytes(
                     f'#!/bin/sh\nif [ "$1" = list-sessions ]; then [ "$TMUX_TMPDIR" = "{target_socks}" ] && exit 0 || exit 1; fi\n'
