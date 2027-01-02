@@ -376,6 +376,15 @@ resource "aws_vpc_security_group_egress_rule" "fcvm_moves_echo_s3" {
   description       = "S3, for its first boot"
 }
 
+# fcvm-fleet us-east-2 already uses 4 of its 5 default Elastic IPs for staging and production DNS;
+# each fcvm-moves stack allocates 3 (events, vm, echo), so raise the region's quota to 10 (stage + future prod).
+resource "aws_servicequotas_service_quota" "fcvm_moves_eips" {
+  provider     = aws.fcvm_fleet
+  service_code = "ec2"
+  quota_code   = "L-0263D0A3"
+  value        = 10
+}
+
 resource "aws_eip" "fcvm_moves" {
   for_each = local.fcvm_moves_addresses
   provider = aws.fcvm_fleet
