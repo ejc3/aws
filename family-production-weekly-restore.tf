@@ -5,7 +5,7 @@ locals {
   family_weekly_restore_disk_gib = 80 # twice the production database's cap (max_allocated_storage in dolphin-labs' family-prod): the copy is compressed, and leaves room for the images
   # Until family_prod_dump_image_enabled: the image that production makes its copies with, as `dump.image_digest` in dolphin-labs' production
   # stack has it. Both change together, or a copy with a new table is one that the older program refuses.
-  family_weekly_restore_image_digest = "sha256:e6c1f2fc5490c6403277222ff3aa292fa56ee33ba069fec621b887fdd1622cdc"
+  family_weekly_restore_image_digest = "sha256:d0bc1f4f39d4bb72ef1595b4fca5307a2691abe6887dd2546832ad3a180084ba"
 }
 
 module "family_weekly_restore" {
