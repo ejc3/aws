@@ -14,6 +14,9 @@ terraform {
     random = {
       source = "hashicorp/random"
     }
+    tls = {
+      source = "hashicorp/tls"
+    }
   }
 }
 
@@ -25,11 +28,11 @@ variable "enabled" {
 variable "keeper" {
   description = "What the keepers are started with; read only when enabled"
   type = object({
-    image          = string       # sha256:..., in this module's repository
-    runner_version = string       # of GitHub's runner in the VMs' image
-    machines       = list(string) # the ids of the machines that take jobs
-    ask            = list(string) # the command that reaches a machine's supervisor; {id} is the machine's
-    end            = list(string) # the command that ends a machine and leaves with 0 once its cloud has confirmed it
+    image          = string # sha256:..., in this module's repository
+    runner_version = string # of GitHub's runner in the VMs' image
+    # The machines that take jobs: the instance's id, its address in this network, its own ssh key (ssh-ed25519 AAAA..., read on the
+    # machine when it is made, never over the network), and `leaving = true` for one that gets no new job.
+    machines = list(object({ id = string, address = string, host_key = string, leaving = optional(bool, false) }))
   })
 }
 
@@ -70,6 +73,13 @@ locals {
   home   = data.aws_region.home.region
   desk   = data.aws_region.desk.region
 
+  # On a machine: the account that may do one thing (`machine` below).
+  machine_user = "keeper"
+  # A volume of the task: ssh reads its key from a file, and the rest of the file system is read-only. The image makes the folder.
+  ssh_dir = "/run/keeper"
+  # A machine that may be ended carries it.
+  machine_tag = { key = "runner-keeper-machine", value = "true" }
+
   # CONFIG of keeper.cjs, "serve". The registration is asked of the desk by the program in the image.
   config = {
     table    = aws_dynamodb_table.record.name
@@ -78,20 +88,21 @@ locals {
     version  = var.keeper.runner_version
     arch     = "ARM64"
     machines = var.keeper.machines
-    ask      = var.keeper.ask
-    end      = var.keeper.end
+    ssh      = { dir = local.ssh_dir, user = local.machine_user }
+    end      = ["node", "end.cjs", local.home, aws_security_group.machine.id, "{id}", "{silence}"]
   }
 
-  # The config on descriptor 3 and the record's key as the only line of the input, so that no file holds either and no program that
-  # the keeper starts inherits the key.
+  # The config on descriptor 3, and as the input's two lines the record's key and the key to the machines: no program that the keeper
+  # starts inherits either. The keeper writes the second into `ssh_dir`, for ssh.
   start = <<-EOT
-    key=$RECORD_KEY config=$KEEPER_CONFIG
-    unset RECORD_KEY KEEPER_CONFIG
-    exec node keeper.cjs serve /dev/fd/3 3<<CONFIG <<KEY
+    key=$RECORD_KEY machines=$MACHINE_KEY config=$KEEPER_CONFIG
+    unset RECORD_KEY MACHINE_KEY KEEPER_CONFIG
+    exec node keeper.cjs serve /dev/fd/3 3<<CONFIG <<KEYS
     $config
     CONFIG
     $key
-    KEY
+    $machines
+    KEYS
   EOT
 }
 
@@ -136,6 +147,42 @@ resource "aws_ssm_parameter" "record_key" {
   type        = "SecureString"
   value       = random_bytes.record_key.base64
   tags        = { Name = "${local.name}-record-key", Project = "dolphin-labs" }
+}
+
+# ============================================ the way to a machine
+# ssh from a keeper to the machine's address in this network. There the key opens one command, `supervisor.cjs ask SOCKET`, for an
+# account that is neither root nor the one that jobs run under (dolphin-labs, dolphin-ci/runner/README.md, "A machine"): a thief of
+# the key can start and stop VMs there, and has no shell.
+resource "tls_private_key" "machine" {
+  algorithm = "ED25519"
+}
+
+resource "aws_ssm_parameter" "machine_key" {
+  provider    = aws.home
+  name        = "/${local.name}/machine-key"
+  description = "Opens one command on each machine that runs virtual runners. Read by the keepers' start alone"
+  type        = "SecureString"
+  value       = base64encode(tls_private_key.machine.private_key_openssh)
+  tags        = { Name = "${local.name}-machine-key", Project = "dolphin-labs" }
+}
+
+# A machine wears this beside its own group. It lets the keepers in and nobody else, and end.cjs ends no machine without it.
+resource "aws_security_group" "machine" {
+  provider    = aws.home
+  name        = "${local.name}-machine"
+  description = "Machines of dolphin-labs virtual runners: ssh from the keepers"
+  vpc_id      = var.vpc_id
+  tags        = { Name = "${local.name}-machine", Project = "dolphin-labs" }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "machine" {
+  provider                     = aws.home
+  security_group_id            = aws_security_group.machine.id
+  referenced_security_group_id = aws_security_group.keeper.id
+  ip_protocol                  = "tcp"
+  from_port                    = 22
+  to_port                      = 22
+  description                  = "The keepers"
 }
 
 # ============================================ the image
@@ -227,17 +274,18 @@ locals {
   })
 }
 
-# What the program itself may do: its table, and one registration at a time. Not the App's key, and no machine yet: the right to end one
-# comes with the first machine, for that machine's tag alone.
+# What the program itself may do: its table, one registration at a time, and the end of a machine that carries the tag. Not the App's
+# key. EC2 cannot bind the right to end to a security group, so that half of the rule is end.cjs's: it looks at the machine first, and
+# leaves one alone that is not in the group `machine`.
 resource "aws_iam_role" "keeper" {
   name               = local.name
-  description        = "The keeper of dolphin-labs' virtual runners: its table, and asking the desk for a registration"
+  description        = "The keeper of dolphin-labs' virtual runners: its table, asking the desk for a registration, ending its machines"
   assume_role_policy = local.task_trust
   tags               = { Name = local.name, Project = "dolphin-labs" }
 }
 
 resource "aws_iam_role_policy" "keeper" {
-  name = "own-table-and-registrations"
+  name = "own-table-registrations-and-machines"
   role = aws_iam_role.keeper.id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -254,6 +302,21 @@ resource "aws_iam_role_policy" "keeper" {
         Action   = "lambda:InvokeFunction"
         Resource = aws_lambda_function.desk.arn
       },
+      # EC2 gives these two for all of a region or not at all.
+      {
+        Sid       = "LookAtMachines"
+        Effect    = "Allow"
+        Action    = ["ec2:DescribeInstances", "ec2:DescribeInstanceStatus"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = local.home } }
+      },
+      {
+        Sid       = "EndAMachine"
+        Effect    = "Allow"
+        Action    = "ec2:TerminateInstances"
+        Resource  = "arn:aws:ec2:${local.home}:${var.account_id}:instance/*"
+        Condition = { StringEquals = { "aws:ResourceTag/${local.machine_tag.key}" = local.machine_tag.value } }
+      },
     ]
   })
 }
@@ -261,13 +324,13 @@ resource "aws_iam_role_policy" "keeper" {
 # What ECS does before the program runs. The program cannot take this role.
 resource "aws_iam_role" "start" {
   name               = "${local.name}-start"
-  description        = "ECS starting a keeper: its image, the record's key, its log"
+  description        = "ECS starting a keeper: its image, its two keys, its log"
   assume_role_policy = local.task_trust
   tags               = { Name = "${local.name}-start", Project = "dolphin-labs" }
 }
 
 resource "aws_iam_role_policy" "start" {
-  name = "image-key-and-log"
+  name = "image-keys-and-log"
   role = aws_iam_role.start.id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -279,7 +342,12 @@ resource "aws_iam_role_policy" "start" {
         Action   = ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"]
         Resource = aws_ecr_repository.keeper.arn
       },
-      { Sid = "RecordKey", Effect = "Allow", Action = "ssm:GetParameters", Resource = aws_ssm_parameter.record_key.arn },
+      {
+        Sid      = "Keys"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameters"
+        Resource = [aws_ssm_parameter.record_key.arn, aws_ssm_parameter.machine_key.arn]
+      },
       {
         Sid      = "OwnLog"
         Effect   = "Allow"
@@ -313,11 +381,11 @@ resource "aws_ecs_cluster_capacity_providers" "keeper" {
   capacity_providers = ["FARGATE_SPOT"]
 }
 
-# Nothing comes in. Out: GitHub and AWS. The way to a machine is opened with the first machine.
+# Nothing comes in. Out: GitHub and AWS, and ssh to the machines.
 resource "aws_security_group" "keeper" {
   provider    = aws.home
   name        = local.name
-  description = "Keepers of dolphin-labs virtual runners: no inbound, outbound HTTPS"
+  description = "Keepers of dolphin-labs virtual runners: no inbound, outbound HTTPS and ssh to the machines"
   vpc_id      = var.vpc_id
   egress {
     from_port   = 443
@@ -325,6 +393,13 @@ resource "aws_security_group" "keeper" {
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
     description = "GitHub and AWS"
+  }
+  egress {
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    security_groups = [aws_security_group.machine.id]
+    description     = "The machines"
   }
   tags = { Name = local.name, Project = "dolphin-labs" }
 }
@@ -353,7 +428,11 @@ resource "aws_ecs_task_definition" "keeper" {
     command                = ["sh", "-c", local.start]
     linuxParameters        = { initProcessEnabled = true }
     environment            = [{ name = "KEEPER_CONFIG", value = jsonencode(local.config) }]
-    secrets                = [{ name = "RECORD_KEY", valueFrom = aws_ssm_parameter.record_key.arn }]
+    secrets = [
+      { name = "RECORD_KEY", valueFrom = aws_ssm_parameter.record_key.arn },
+      { name = "MACHINE_KEY", valueFrom = aws_ssm_parameter.machine_key.arn },
+    ]
+    mountPoints = [{ sourceVolume = "ssh", containerPath = local.ssh_dir, readOnly = false }]
     logConfiguration = {
       logDriver = "awslogs"
       options = {
@@ -364,14 +443,19 @@ resource "aws_ecs_task_definition" "keeper" {
     }
   }])
 
+  # The task's own, gone with it.
+  volume {
+    name = "ssh"
+  }
+
   lifecycle {
     precondition {
       condition     = can(regex("^sha256:[0-9a-f]{64}$", var.keeper.image))
       error_message = "The keeper's image is named by its digest, sha256:...: push one first (runner-keeper.tf)."
     }
     precondition {
-      condition     = length(var.keeper.machines) > 0 && length(var.keeper.ask) > 0 && length(var.keeper.end) > 0 && var.keeper.runner_version != ""
-      error_message = "A keeper without a machine takes jobs that nothing runs: name a machine, the commands that reach and end it, and the runner's version."
+      condition     = anytrue([for one in var.keeper.machines : !one.leaving]) && var.keeper.runner_version != ""
+      error_message = "A keeper without a machine takes jobs that nothing runs: name one that is not leaving, and the runner's version."
     }
   }
 
@@ -404,4 +488,14 @@ resource "aws_ecs_service" "keeper" {
 
   tags       = { Name = local.name, Project = "dolphin-labs" }
   depends_on = [aws_ecs_cluster_capacity_providers.keeper, aws_iam_role_policy.keeper, aws_iam_role_policy.start]
+}
+
+output "machine" {
+  description = "What a machine needs that takes jobs: its second security group, the tag by which a keeper may end it, and the key that its account `user` lets in, for one command"
+  value = {
+    security_group_id = aws_security_group.machine.id
+    tag               = local.machine_tag
+    user              = local.machine_user
+    public_key        = trimspace(tls_private_key.machine.public_key_openssh)
+  }
 }

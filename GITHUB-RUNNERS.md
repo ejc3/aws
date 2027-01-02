@@ -1425,8 +1425,17 @@ moment. The program and its image are dolphin-labs' (`dolphin-ci/runner`, dolphi
 - **The controller** launches nothing for the label. It counts how long such a job waits (`MacQueuedSeconds`, label set
   `dolphin-virtual`).
 - **On:** push an image (dolphin-labs' `runner-keeper-image.yml`, to the repository that the output `runner_keeper_image` names),
-  set `runner_keeper` to its digest, the runner's version, the machines and the two commands, then `runner_keeper_enabled = true`.
+  set `runner_keeper` to its digest, the runner's version and the machines, then `runner_keeper_enabled = true`.
   **Off:** the same line, `false`. The jobs on hand are lost after GitHub's 10 minutes; the next go elsewhere by their label.
+- **A machine** is made elsewhere; none exists yet. The output `runner_keeper_machine` says what it needs: the security group
+  `runner-keeper-machine` beside its own (ssh from the keepers and from nobody else), the tag `runner-keeper-machine` by which a
+  keeper may end it, and the public key that its account `keeper` lets in for one command, `supervisor.cjs ask SOCKET`, with no shell
+  (dolphin-labs, `dolphin-ci/runner/README.md`, "A machine"). Its id, address and own ssh host key go into `runner_keeper.machines`,
+  and a new list is a new start of the two keepers, one after the other. Mark one `leaving = true` first, and take it out of the
+  list when no job names it.
+- **Ending a machine:** a keeper looks at it in EC2 first. It ends one that EC2 itself finds unwell, or the one that is silent while
+  the others answer, and at most one in each round. Else its jobs wait, and the alarm on what is owed rings after 15 minutes. With a
+  single machine in the list nothing else can answer, so only EC2's own finding ends it.
 - **Cost:** about $14 a month on, and what the jobs write; the sum is in the head of `runner-keeper.tf`. Off: cents.
 
 ### Mac pool metrics (#1270)
@@ -1925,10 +1934,11 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
   per-repo token secrets' resource policies admit only the administrators and the two
   controllers, so this role cannot read them even if an Allow were attached.
 - **`runner-keeper`** (the virtual runners' keepers, `modules/runner-keeper`): `GetItem`, `PutItem`, `DeleteItem`,
-  `ConditionCheckItem` and `Scan` on the table `runner-keeper`, and `lambda:InvokeFunction` on `runner-keeper-desk`. No secret, no
-  App, no key, no machine.
-- **`runner-keeper-start`** (ECS starting a keeper; the program cannot take it): its image, its log stream and the one parameter
-  that seals the table's secrets.
+  `ConditionCheckItem` and `Scan` on the table `runner-keeper`, `lambda:InvokeFunction` on `runner-keeper-desk`, a look at the
+  instances of us-east-2, and `ec2:TerminateInstances` on those with the tag `runner-keeper-machine = true`. Whoever may set that tag
+  decides what a keeper may end. No secret, no App, no key.
+- **`runner-keeper-start`** (ECS starting a keeper; the program cannot take it): its image, its log stream and two parameters: the
+  key that seals the table's secrets, and the one that opens the one command on the machines.
 - **`runner-keeper-desk`**: the runners App's secret (named in that secret's own policy), the table's attributes `job`, `epoch`,
   `beat`, `at`, `state` and `plain` and never `sealed`, figures in the namespace `RunnerKeeper`, its own log. It writes no item.
 - **`runner-keeper-image-writer`**: taken by OIDC from one workflow file on dolphin-labs' `main`; pushes to the one repository.
