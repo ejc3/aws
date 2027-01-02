@@ -324,7 +324,7 @@ locals {
   # Go "" -> "hold" -> "standby", each its own apply with the new task running before the next. An image from before
   # ejc3/fcvm#3279 refuses to start with the argument, so never set this while such an image can be rolled back to.
   # Going back: "standby" -> "hold" -> "".
-  fcvm_fleet_coordinator_lease = "hold"
+  fcvm_fleet_coordinator_lease = "standby"
 
   # The coordinator's arguments (fcvm fleet/PROTOCOL.md, "Coordinator", "Running it"); its state bucket and key and its
   # host templates come from the task's environment. The fleet sleeps after 10 minutes with no viewer (every GPU host
