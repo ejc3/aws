@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A Worker's four APNS_ settings from its site's Apple key, for both loaders: Lights' (lights-apple-key.tf) and
-dolphin-maps' (dolphin-maps-apple-key.tf), named by the one argument. For lights-accounts (lights-accounts-stage.tf), Lights' private key
-alone, as APPLE_SIGN_IN_KEY.
+dolphin-maps' (dolphin-maps-apple-key.tf), named by the one argument. For lights-accounts (lights-accounts-stage.tf) and costume-accounts
+(costume-accounts-stage.tf), the private key alone, as APPLE_SIGN_IN_KEY: Lights', and Costume Party's own (costume-apple-key.tf).
 
 Reads the container's JSON from the environment (APPLE_KEY_JSON) and, for Lights' bundle id, Terraform's container from
 MANAGED, and writes {"APNS_KEY": ..., ...} to stdout. Refuses anything that is not the key, naming no value.
@@ -12,7 +12,7 @@ import re
 import sys
 
 SITE = sys.argv[1]
-WHERE = {"lights-accounts": "lights"}.get(SITE, SITE) + "/apple-key"
+WHERE = {"lights-accounts": "lights", "costume-accounts": "costume"}.get(SITE, SITE) + "/apple-key"
 TOPICS = {"dolphin-maps": "dev.dolphinlabs.maps"}  # Lights' is in Terraform's container
 NAMES = {"APPLE_KEY_ID", "APPLE_TEAM_ID", "APPLE_PRIVATE_KEY"}
 
@@ -30,7 +30,7 @@ def main():
     pem = r"-----BEGIN PRIVATE KEY-----\s+[A-Za-z0-9+/=\s]+-----END PRIVATE KEY-----\s*"
     if not re.fullmatch(pem, d["APPLE_PRIVATE_KEY"]):
         sys.exit("%s: APPLE_PRIVATE_KEY is not the PEM text of the .p8" % WHERE)
-    if SITE == "lights-accounts":  # the two ids are no secrets, and settings of that service
+    if SITE in ("lights-accounts", "costume-accounts"):  # the two ids are no secrets, and settings of that service
         json.dump({"APPLE_SIGN_IN_KEY": d["APPLE_PRIVATE_KEY"]}, sys.stdout)
         return
     try:

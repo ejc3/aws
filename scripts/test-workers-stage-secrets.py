@@ -129,7 +129,7 @@ elif "--secret-id browserbase/credentials " in a:
     if p is None:
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
     print(p)
-elif "dolphin-maps/musickit" in a or "dolphin-maps/apple-key" in a or "lights/apple-key" in a:
+elif "dolphin-maps/musickit" in a or "dolphin-maps/apple-key" in a or "lights/apple-key" in a or "costume/apple-key" in a:
     p = os.environ.get("FAKE_MUSICKIT" if "musickit" in a else "FAKE_APPLE")
     if p is None:
         sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
@@ -367,6 +367,33 @@ class LoaderTests(unittest.TestCase):
             self.assertIn("secret bulk --name costume-accounts-stage", self.log.read_text())
             for shown in ("abab", "private-part"):
                 self.assertNotIn(shown, out)
+
+    def test_costume_accounts_gets_its_own_apple_key_alone_and_loads_without_one(self):
+        ours = "costume-stage-2026-01-02"
+        whole = {"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{"kid": ours, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-0123456789"}}]),
+                 "APP_TOKEN_KEY": ours + ":" + "ab" * 32}
+        r, out = self.run_loader("costume-accounts", stage_json=json.dumps(whole), FAKE_APPLE=json.dumps(self.APPLE))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), {**whole, "APPLE_SIGN_IN_KEY": self.APPLE["APPLE_PRIVATE_KEY"]})
+        self.assertNotIn("ZmFrZS1hcHBsZS1rZXk", out + self.log.read_text())
+        # Costume's, read as the caller, and never Lights'
+        calls = [c for c in self.aws_calls() if "apple-key" in c]
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--secret-id costume/apple-key ", calls[0])
+        self.assertIn("KEY=- PROFILE=example-profile", calls[0])
+        r, out = self.run_loader("costume-accounts", stage_json=json.dumps(whole))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), whole)
+        self.assertIn("costume/apple-key has no value yet", out)
+        self.log.unlink()
+        # one that can't be read or isn't a key, and one in the other container, refuse the load
+        for stage, apple in ((whole, "DENIED"), (whole, json.dumps({**self.APPLE, "APPLE_PRIVATE_KEY": "secretish"})),
+                             ({**whole, "APPLE_SIGN_IN_KEY": self.APPLE["APPLE_PRIVATE_KEY"]}, json.dumps(self.APPLE))):
+            r, out = self.run_loader("costume-accounts", stage_json=json.dumps(stage), FAKE_APPLE=apple)
+            self.assertNotEqual(r.returncode, 0, out)
+            self.assertNotIn("secretish", out)
+            self.assertNotIn("ZmFrZS1hcHBsZS1rZXk", out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
 
     def test_the_site_argument_is_validated(self):
         for bad in ("../x", "Imagine", "a b", "x;rm", ""):

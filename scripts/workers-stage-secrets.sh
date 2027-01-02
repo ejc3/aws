@@ -20,6 +20,7 @@
 # lights gets the key with which the site signs its own questions to its accounts service, DOLPHIN_ACCOUNTS_KEY, from Terraform's container
 # (lights-accounts-stage.tf).
 # lights and dolphin-maps also get SITE/apple-key as the four APNS_ names (lights-apple-key.tf, dolphin-maps-apple-key.tf).
+# costume-accounts also gets the private key of costume/apple-key (costume-apple-key.tf) as APPLE_SIGN_IN_KEY, read the same way.
 # lights also gets lights/tracking-api-key (the 17TRACK key, a plain string the owner stored; Terraform never holds it) as
 # LIGHTS_TRACKING_API_KEY, read the same way, but only while scripts/lights-tracking-site.txt says staging; while it has no
 # value the load goes on without it and tracking stays off.
@@ -164,10 +165,13 @@ fi
 # caller's own credentials, and made into the Worker's four APNS_ names by scripts/lights-apple-key.py. With no value yet the
 # site is loaded without it (messages stay off); any other failure refuses the whole load. lights-accounts gets Lights' too, as the one name
 # APPLE_SIGN_IN_KEY: it revokes Sign in with Apple when an account is deleted, once dolphin-labs' settings name the key's id and the team's.
+# costume-accounts gets Costume Party's own (costume-apple-key.tf) under that name too.
 APPLE_KEY=""
 APPLE_KEY_OF=$SITE WITHOUT_APPLE="messages to phones stay off"
-[[ "$SITE" != lights-accounts ]] || APPLE_KEY_OF=lights WITHOUT_APPLE="Sign in with Apple is not revoked when an account is deleted"
-if [[ "$SITE" == lights || "$SITE" == lights-accounts || "$SITE" == dolphin-maps ]]; then
+if [[ "$SITE" == lights-accounts || "$SITE" == costume-accounts ]]; then
+  APPLE_KEY_OF=${SITE%-accounts} WITHOUT_APPLE="Sign in with Apple is not revoked when an account is deleted"
+fi
+if [[ "$SITE" == lights || "$SITE" == lights-accounts || "$SITE" == costume-accounts || "$SITE" == dolphin-maps ]]; then
   AKERR=$(mktemp)
   if ! APPLE_KEY=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id "$APPLE_KEY_OF/apple-key" --query SecretString --output text 2>"$AKERR"); then
     APPLE_KEY=""

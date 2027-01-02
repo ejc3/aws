@@ -1782,6 +1782,9 @@ Available if a task needs them; neither needs a key on disk.
   with Apple). The owner's nextjs-ct container session `ct-ejc3` may put it, never read it; only administration reads it
   (`lights-apple-key.tf`). `scripts/workers-stage-secrets.sh lights` and `scripts/workers-prod-secrets.sh lights` load it as
   the Worker's four `APNS_` names, and load without it while it has no value.
+- **Costume Party's Apple key** (dolphin-labs `docs/IDENTITY-SERVICE.md`). `costume/apple-key` in us-west-1, in the same shape and with the same readers
+  and writer as Lights' (`costume-apple-key.tf`), for Sign in with Apple alone. `scripts/workers-stage-secrets.sh costume-accounts` loads its private key
+  as `APPLE_SIGN_IN_KEY`, which ends a person's link at Apple when they delete their account, and loads without it while it has no value.
 - **Lights package tracking** (constellation `docs/LIGHTS.md`, a bought box's delivery date). `lights/tracking-api-key` in
   us-west-1, a plain string: the 17TRACK Tracking API key, which also verifies 17TRACK's webhooks (their `sign` header is
   the SHA-256 of the body, `/` and this key). The secret's own policy, in `family/telegram-bot`'s shape, admits
