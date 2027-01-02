@@ -584,11 +584,12 @@ resource "aws_instance" "fcvm_moves" {
   user_data_replace_on_change = true
   user_data = join("\n", [
     templatefile("${path.module}/scripts/fcvm-moves-boot.sh.tftpl", {
-      ROLE   = each.value.role
-      REGION = local.fcvm_moves_region
-      BUCKET = aws_s3_bucket.fcvm_moves.id
-      FILES  = aws_s3_object.fcvm_moves_files[each.key].key
-      BUNDLE = local.fcvm_moves_up[each.value.stack].bundle
+      ROLE       = each.value.role
+      REGION     = local.fcvm_moves_region
+      BUCKET     = aws_s3_bucket.fcvm_moves.id
+      FILES      = aws_s3_object.fcvm_moves_files[each.key].key
+      BUNDLE     = local.fcvm_moves_up[each.value.stack].bundle
+      IP_OPTIONS = each.value.role == "router" ? local.linux_ip_options_bootstrap : ""
     }),
     "# files ${nonsensitive(sha256(jsonencode(local.fcvm_moves_files[each.key])))}",
   ])

@@ -6,6 +6,7 @@ set -euo pipefail
 set +x
 umask 077
 exec > >(tee -a /var/log/moves-boot.log > /dev/console) 2>&1
+${IP_OPTIONS}
 
 imds=http://169.254.169.254/latest
 token=$(curl -fsS -m 5 --retry 10 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 600' $imds/api/token)

@@ -73,6 +73,9 @@ class Sleep(unittest.TestCase):
     def test_machines_started_within_two_days_stay(self):
         self.assertEqual(self.quiet(Ec2(("running", ago(days=9)), ("running", ago(hours=47)))), ["running"] * 2)
 
+    def test_pending_machine_started_recently_keeps_running_machines(self):
+        self.assertEqual(self.quiet(Ec2(("running", ago(days=9)), ("pending", ago(minutes=1)))), ["running", "pending"])
+
     def test_a_router_that_reports_nothing_does_not_keep_them(self):
         self.assertEqual(self.quiet(self.old()), ["stopping"] * 2)
 

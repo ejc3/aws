@@ -41,9 +41,11 @@ def wake(ec2, demo, now):
 
 
 def sleep(ec2, cloudwatch, demo, now):
-    running = [machine for machine in machines(ec2, demo) if machine["State"]["Name"] == "running"]
-    # Started, or deployed, within the two days.
-    if not running or any(now - machine["LaunchTime"] < QUIET for machine in running) or seen(cloudwatch, demo, now):
+    found = machines(ec2, demo)
+    running = [machine for machine in found if machine["State"]["Name"] == "running"]
+    active = [machine for machine in found if machine["State"]["Name"] in ("pending", "running")]
+    # Started, or deployed, within the two days (include pending machines so a wake in flight isn't undercut).
+    if not running or any(now - machine["LaunchTime"] < QUIET for machine in active) or seen(cloudwatch, demo, now):
         return []
     ids = [machine["InstanceId"] for machine in running]
     ec2.stop_instances(InstanceIds=ids)
