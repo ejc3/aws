@@ -1073,8 +1073,10 @@ node scripts/lights-accounts-stage-key.mjs review &&
   scripts/workers-stage-secrets.sh lights-accounts
 ```
 
-The first switch stays on (`prevent_destroy`). To shut the app's addresses again, set `lights_accounts_stage_routes_enabled = false` and apply. The site keeps
-the two names of its token, which then opens nothing, until `wrangler secret delete` takes them from `lights-stage`.
+The first switch stays on (`prevent_destroy`). To shut the open addresses again, reverse the switches in order: first complete step 11's MCP rollback
+if `lights_mcp_stage_accounts` is on (its precondition requires the page), then set `lights_accounts_stage_page_enabled = false` (its validation requires
+the routes), and then set `lights_accounts_stage_routes_enabled = false` and apply. The site keeps the two names of its token, which then opens nothing,
+until `wrangler secret delete` takes them from `lights-stage`.
 
 ### Lights' made-up test people
 
