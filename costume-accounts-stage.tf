@@ -19,6 +19,7 @@
 #   costume_accounts_stage_routes_enabled   the addresses that the app, its server and a mail's link call, with no Access sign-in. Only once
 #                                           dolphin-labs has opened its routes and its check after that deploy has passed.
 # With all of them off this makes one thing, the empty secret container workers-stage/costume-accounts (workers-stage-secrets.tf).
+# Beside it, and behind no switch either, is the empty container of the shown address (below).
 
 variable "costume_accounts_stage_address_enabled" {
   type        = bool
@@ -85,6 +86,23 @@ locals {
   costume_accounts_stage_routes = toset(var.costume_accounts_stage_routes_enabled ? ["stage"] : [])
 
   costume_accounts_stage_address = toset(var.costume_accounts_stage_address_enabled ? ["stage"] : [])
+}
+
+# One made-up mailbox at Amazon's simulator, whose sign-in code the service answers with and doesn't mail (`REVIEW_ADDRESS`): staging lets in
+# listed addresses alone, and this one makes the list. For whoever may already pass the staging Workers' sign-in with the agents' token
+# (workers-stage.tf), and nobody else. Behind no switch. scripts/costume-accounts-stage-key.mjs draws it (`review`) and writes it here: no value
+# is in Terraform's state.
+resource "aws_secretsmanager_secret" "costume_accounts_stage_review" {
+  name        = "workers-stage-agents/costume-accounts-review"
+  description = "The made-up address that our agents sign in with at Costume Party's accounts on staging (address)"
+  tags        = { Name = "workers-stage-agents/costume-accounts-review", Managed = "terraform" }
+}
+
+resource "aws_secretsmanager_secret_policy" "costume_accounts_stage_review" {
+  secret_arn = aws_secretsmanager_secret.costume_accounts_stage_review.arn
+  # the same readers as the token's, word for word
+  policy = replace(aws_secretsmanager_secret_policy.stage_workers_agent_access.policy,
+  aws_secretsmanager_secret.stage_workers_agent_access.arn, aws_secretsmanager_secret.costume_accounts_stage_review.arn)
 }
 
 # The deploy's check token, admitted to this hostname alone. Rotate between deploys with

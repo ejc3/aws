@@ -17,6 +17,8 @@ STAGE = code((ROOT / "workers-stage.tf").read_text())
 EVERYTHING = "\n".join(code(path.read_text()) for path in sorted(ROOT.glob("*.tf")))
 ACCESS = "cloudflare_zero_trust_access_application"
 POLICY = "cloudflare_zero_trust_access_policy"
+# the shown address's empty container, whose value comes from the key script
+UNSWITCHED = ['resource "aws_secretsmanager_secret" "costume_accounts_stage_review"', 'resource "aws_secretsmanager_secret_policy" "costume_accounts_stage_review"']
 TOKEN = 'cloudflare_zero_trust_access_service_token.costume_accounts_stage_check[each.key]'
 
 
@@ -65,8 +67,20 @@ class SwitchTests(unittest.TestCase):
             made = re.findall(r'^((?:resource|module|import|data)\b[^\n]*) \{\n([^\n]*)', text, re.M)
             self.assertTrue(made)
             for header, first in made:
+                if header in UNSWITCHED:
+                    continue
                 self.assertIn(re.sub(r"\s+", " ", first).strip(), on, header)
         self.assertIn('table/costume-stage-key-locks" if var.costume_accounts_stage_keys_enabled', KEYS)
+
+
+class ShownAddressTests(unittest.TestCase):
+    def test_our_agents_read_the_shown_address_with_exactly_the_readers_of_their_token(self):
+        self.assertIn('name        = "workers-stage-agents/costume-accounts-review"', resource(HOST, "aws_secretsmanager_secret", "costume_accounts_stage_review"))
+        policy = " ".join(resource(HOST, "aws_secretsmanager_secret_policy", "costume_accounts_stage_review").split())
+        token, here = "aws_secretsmanager_secret.stage_workers_agent_access.arn", "aws_secretsmanager_secret.costume_accounts_stage_review.arn"
+        self.assertTrue(policy.endswith(f"policy = replace(aws_secretsmanager_secret_policy.stage_workers_agent_access.policy, {token}, {here})"))
+        # its value is the script's alone: none in Terraform's state
+        self.assertNotIn("aws_secretsmanager_secret_version", HOST)
 
 
 class AddressTests(unittest.TestCase):

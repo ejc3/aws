@@ -2876,9 +2876,11 @@ hold here as well. Beside them:
 - **The switches go in order, and the keys' is for good.** `costume_accounts_stage_keys_enabled` can't be turned off: the plan would fail.
 - **The keys are in the Dolphin account,** which dolphin-aws administers as `dolphin-terraform`. The modules' account rules let only the role
   that this repository applies with change the two roles and their federation provider, and let nobody delete or disable a key.
-- **`workers-stage/costume-accounts` holds `AWS_FEDERATION_SIGNING_KEYS` and `APP_TOKEN_KEY`, may hold `GOOGLE_CLIENT_SECRET`, `OIDC_SIGNING_KEYS` and `OIDC_SECRET`, and nothing
-  else.** The loader refuses any other name, and a key that wasn't made for Costume. Google's secret is of Costume's own staging client. The last two are
-  for signing in inside the app: both or neither, never replaced, and never the key for AWS.
+- **`workers-stage/costume-accounts` holds `AWS_FEDERATION_SIGNING_KEYS` and `APP_TOKEN_KEY`, may hold `GOOGLE_CLIENT_SECRET`, `OIDC_SIGNING_KEYS`, `OIDC_SECRET` and
+  `REVIEW_ADDRESS`, and nothing else.** The loader refuses any other name, and a key that wasn't made for Costume. Google's secret is of Costume's own staging client. The
+  two `OIDC_` ones are for signing in inside the app: both or neither, never replaced, and never the key for AWS.
+- **The one shown address** (`REVIEW_ADDRESS`) is drawn by the key script (`review`), never typed or picked. Our agents read it from
+  `workers-stage-agents/costume-accounts-review`, with the same readers as `workers-stage-agents/access`.
 - **It mails nobody:** only Amazon's mailbox simulator, and that once its set's sending is turned on. A test inbox comes in a change of its own.
 - **The addresses that the app, Costume's server and a mail's link call answer without the Access sign-in once `costume_accounts_stage_routes_enabled` is on,** each named
   by itself (`costume_accounts_stage_open_paths`). dolphin-labs has to open each too (`services/identity/scripts/deploy-check.mjs`, `costume`, `opens`), and both places
