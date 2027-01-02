@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import test from "node:test";
-import { AGENTS, CONTAINER, google, make, newValue, review, signIn } from "./costume-accounts-stage-key.mjs";
+import { AGENTS, CONTAINER, google, make, newValue, review, signIn, testers } from "./costume-accounts-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const failed = (stderr) => ({ status: 254, stdout: "", stderr });
@@ -157,6 +157,26 @@ test("one shown address is drawn once beside the rest, our agents get it, and no
   assert.equal(typed.calls.length, 1);
   assert.throws(run({ ...keys, REVIEW_ADDRESS: [REVIEW_ADDRESS] }).go, /wasn't made here; nothing was stored/);
   assert.throws(run(keys, failed("example refusal")).go, /may not\. Run this again: example refusal/);
+});
+
+const relay = (who) => `${who}@${"privaterelay.appleid.com"}`;
+
+test("the test people's addresses go in on stdin beside the rest, in place of the list before, and are never shown", async () => {
+  const made = { ...JSON.parse(await newValue()), OIDC_SECRET: "cc".repeat(32) };
+  for (const before of [made, { ...made, TEST_ADDRESSES: relay("before") }]) {
+    const calls = [];
+    const said = testers(` ${relay("tester1")}\n${relay("tester2")}\n`, (args, input) => {
+      calls.push([args, input]);
+      return args[0] === "get-secret-value" ? versioned(before, "v1") : ok("v2\n");
+    });
+    assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value", "update-secret-version-stage"]);
+    assert.deepEqual(JSON.parse(calls[1][1]), { ...made, TEST_ADDRESSES: `${relay("tester1")} ${relay("tester2")}` });
+    assert.match(calls[2][0].join(" "), /--version-stage AWSCURRENT --move-to-version-id v2 --remove-from-version-id v1$/);
+    assert.equal(JSON.stringify([calls.map(([args]) => args), said]).includes("tester1"), false);
+  }
+  const many = Array.from({ length: 13 }, (_, i) => relay(`tester${i}`)).join(" ");
+  for (const bad of ["", "tester@example.com", `${relay("a")},${relay("b")}`, `${relay("a")} ${relay("a")}`, many])
+    assert.throws(() => testers(bad, () => assert.fail("nothing is asked")), /not one to twelve different relay addresses/);
 });
 
 test("overlapping sign-in and google writes refuse the stale writer instead of clobbering, and retry cleanly", async () => {
