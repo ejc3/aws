@@ -175,5 +175,16 @@ resource "cloudflare_ruleset" "gww_waf" {
       action      = "managed_challenge"
       enabled     = true
     },
+    # Second managed challenge (issue #1879, dolphin-labs-hq/dolphin-labs#13143): measured 2027-01-01/02, ~197k/202k
+    # requests (97%) from mainland China came from desktop Windows Chrome hitting league pages, /privacy and /settings
+    # at similar rates (~19% of production Worker CPU). Scoped to page GETs only (never /api, /_next, /data, /feeds,
+    # /cdn-cgi, dotted asset paths, or known bots), and a managed challenge rather than a block so a person passes once.
+    {
+      ref         = "cn_windows_chrome_pages"
+      description = "Page GETs from mainland China on Windows Chrome from no known bot get a managed challenge (#1879)"
+      expression  = "(ip.src.country eq \"CN\" and http.user_agent contains \"Windows NT\" and http.user_agent contains \"Chrome/\" and http.request.method eq \"GET\" and not starts_with(http.request.uri.path, \"/api/\") and not starts_with(http.request.uri.path, \"/_next/\") and not starts_with(http.request.uri.path, \"/data/\") and not starts_with(http.request.uri.path, \"/feeds/\") and not starts_with(http.request.uri.path, \"/cdn-cgi/\") and not (http.request.uri.path contains \".\") and not cf.client.bot)"
+      action      = "managed_challenge"
+      enabled     = true
+    },
   ]
 }
