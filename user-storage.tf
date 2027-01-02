@@ -14,7 +14,9 @@
 #     ejc3's bucket only) uses 0 inline bytes and 0 managed policy slots on every role.
 #   - Explicit Deny statements enforce TLS-only access, deny all object actions to every non-owner/
 #     non-admin principal, and deny bucket-level actions to everyone except owner/admin and the
-#     account's read-only AWS Config recorder (security-config-*) so Security Hub S3 checks work.
+#     account's read-only AWS Config recorder (security-config-*) and IAM Access Analyzer
+#     service-linked role (AWSServiceRoleForAccessAnalyzer) so Security Hub and Access Analyzer
+#     bucket posture checks work without ACCESS_DENIED error findings.
 #
 # LIFECYCLE (supported S3 waterfall, non-overlapping rules, versioning intentionally off so deleted
 # multi-GB renders do not linger):
@@ -39,7 +41,8 @@ locals {
     "s3:ListMultipartUploadParts",
   ]
 
-  user_storage_config_role_arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/security-config-*"
+  user_storage_config_role_arn          = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/security-config-*"
+  user_storage_access_analyzer_role_arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/access-analyzer.amazonaws.com/AWSServiceRoleForAccessAnalyzer"
 }
 
 resource "aws_s3_bucket" "user_storage" {
@@ -191,14 +194,18 @@ resource "aws_s3_bucket_policy" "user_storage" {
           Principal = "*"
           Action    = "s3:*"
           Resource  = each.value.arn
-          # Exempt read-only AWS Config recorder (security-config-*) on bucket metadata alone so
-          # Security Hub S3 posture checks continue working; object access stays strictly denied above.
+          # Exempt read-only AWS Config recorder (security-config-*) and IAM Access Analyzer
+          # (AWSServiceRoleForAccessAnalyzer) on bucket metadata alone so Security Hub and Access
+          # Analyzer posture checks continue working; object access stays strictly denied above.
           Condition = merge(
             {
               ArnNotLike = {
                 "aws:PrincipalArn" = concat(
                   local.games_mp_admin_principals,
-                  [local.user_storage_config_role_arn],
+                  [
+                    local.user_storage_config_role_arn,
+                    local.user_storage_access_analyzer_role_arn,
+                  ],
                   each.key == "ejc3" ? [aws_iam_role.dev_server.arn] : [],
                 )
               }

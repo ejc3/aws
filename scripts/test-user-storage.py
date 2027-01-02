@@ -45,11 +45,17 @@ class UserStorageTests(unittest.TestCase):
         self.assertIn('Sid       = "OnlyOwnerAndAdminBucket"', TF)
         self.assertIn('"aws:userid" = "${aws_iam_role.nextjs_dev.unique_id}:ct-${each.key}"', TF)
         self.assertIn('each.key == "ejc3" ? [aws_iam_role.dev_server.arn] : []', TF)
-        # AWS Config recorder is exempted ONLY on bucket metadata, never on objects.
+        # AWS Config recorder and IAM Access Analyzer are exempted ONLY on bucket metadata, never on objects.
         objects_stmt = TF.split('Sid       = "OnlyOwnerAndAdminObjects"', 1)[1].split('Sid       = "OnlyOwnerAndAdminBucket"', 1)[0]
         bucket_stmt = TF.split('Sid       = "OnlyOwnerAndAdminBucket"', 1)[1]
         self.assertNotIn("user_storage_config_role_arn", objects_stmt)
+        self.assertNotIn("user_storage_access_analyzer_role_arn", objects_stmt)
         self.assertIn("user_storage_config_role_arn", bucket_stmt)
+        self.assertIn("user_storage_access_analyzer_role_arn", bucket_stmt)
+        self.assertIn(
+            'role/aws-service-role/access-analyzer.amazonaws.com/AWSServiceRoleForAccessAnalyzer"',
+            TF,
+        )
         self.assertIn("depends_on = [aws_s3_bucket_public_access_block.user_storage]", TF)
         # Member session policies must not deny access to user storage buckets.
         self.assertNotIn("ejc3-user-storage", NEXTJS_CT)
