@@ -28,8 +28,8 @@
 # tokens and the copies of Family's keys are signed with, the checks' accounts and the two shown addresses; the load refuses any
 # other name.
 # costume-accounts (Worker costume-accounts-stage) holds two: its own federation signing key and its own app-token key. It may hold
-# the secret of its own Google web client, the two of signing in inside its app, the one shown address (REVIEW_ADDRESS) and its test people's
-# (TEST_ADDRESSES).
+# the secret of its own Google web client, the two of signing in inside its app, the one shown address (REVIEW_ADDRESS), its test people's
+# (TEST_ADDRESSES) and the owner's (PERSON_ADDRESS).
 # family (Worker family-stage) gets its Access token for the directory from Terraform's container (family-directory-site.tf). The one key that
 # scripts/family-visitor-key.sh makes is loaded only when that script calls this (FAMILY_VISITOR_KEY_TOO), since the API has to know it first.
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
