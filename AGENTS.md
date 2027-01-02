@@ -2360,6 +2360,12 @@ trusts anything in `fcvm-fleet`, and no peering, shared subnet or resource polic
   the budget (`fcvm_fleet_budget_purposes`) and the guard associations (`linux-ip-options.tf`, whose five values per target
   are now all used). `scripts/test-fcvm-fleet-starts.py` renders the coordinator's policies and decides launches, and
   `terraform -chdir=modules/fcvm-fleet-region test` checks when each class exists (`drift.yml`'s `validate` job runs both).
+- **Moves** (`fcvm-moves.tf`; design: ejc3/fcvm `docs/fleet/moves.md`): a demo apart from the fleet's hosts and coordinator,
+  in us-east-2, each stack in a VPC of its own with six small x86_64 machines. Hosts and proxies have no public address and
+  reach only the demo's bucket; the router serves HTTPS under the stack's two names. Nobody can log in to one: change the
+  bundle, and the machines are replaced. fcvm-arm uploads `bundles/<sha256>.tar.zst` as `fcvm-fleet-terraform`; a stack has
+  no machines until `local.fcvm_moves_stacks` names its bundle. `scripts/fcvm-moves-power.py` stops a stack after two days
+  without a visitor and starts it when a visitor's page asks, through a public function URL that does nothing else.
 - **Production's renders and Starts hosts** (`fcvm-fleet-prod-renders.tf`): the same two classes, types and opening
   generations, with prod's own VPC, groups, role (`fcvm-fleet-prod-renders`), templates and pointer,
   `/fcvm-fleet/prod/ami-release-renders`. The pointer is created empty, never at staging's release: the publisher moves
