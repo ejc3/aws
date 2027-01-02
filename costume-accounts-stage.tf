@@ -9,7 +9,7 @@
 #   - Two documents with no sign-in: the federation issuer's OpenID configuration and its public signing keys, which AWS reads and
 #     which hold public keys and URLs only. No other path is open before the last switch, and adding one is another reviewed change.
 #
-# FOUR SWITCHES. The first three are on, each needing the one before it; the last needs the first, and is off. Turning one on is a change of
+# FOUR SWITCHES, all on. The first three each need the one before it, and the last needs the first. Turning one on was a change of
 # its default here, in review. README, "Costume Party's accounts on staging", has the order and the checks.
 #   costume_accounts_stage_address_enabled  the hostname. Only once dolphin-labs' first deploy has made the Worker, which a custom
 #                                           domain and the import below name.
@@ -49,7 +49,7 @@ variable "costume_accounts_stage_mail_enabled" {
 
 variable "costume_accounts_stage_routes_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Let the Costume app, its server and the links in its mails reach their addresses without the Access sign-in. Needs costume_accounts_stage_address_enabled, and the routes open in dolphin-labs."
   validation {
     condition     = !var.costume_accounts_stage_routes_enabled || var.costume_accounts_stage_address_enabled
