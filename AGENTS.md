@@ -390,8 +390,8 @@ only copy (`prevent_destroy`). `scripts/parallel-box.sh` reads the region from `
 `local.parallel_box_region`. `pbox up N FLAVOR` needs a flavor (`pbox-flavors.tf`: compute, general, memory or storage at 32,
 48, 96 or 192 vCPU, kvm-64/kvm-96/kvm-192, kvm-gpu-64, a g5g.metal with its two T4G GPUs on vfio-pci for passthrough, which
 only the fallback sites offer (a GPU flavor implies `--fallback`: every region that offers the type), kvm-amd-96, a c8a.metal-24xl or m8a.metal-24xl (AMD,
-x86_64, no GPU step and no reboot, Standard spot quota), kvm-nested-2 and kvm-nested-32 (c8i, m8i and their flex types at
-2 or 32 vCPU: x86_64 VMs, not bare metal, launched with `--cpu-options NestedVirtualization=enabled` for `/dev/kvm`, which
+x86_64, no GPU step and no reboot, Standard spot quota), kvm-nested-2 (c8i.large, m8i.large or their flex types,
+2 vCPU: an x86_64 VM, not bare metal, launched with `--cpu-options NestedVirtualization=enabled` for `/dev/kvm`, which
 needs AWS CLI 2.33.21 or later), or kvm-gpu-96, an x86 g4dn.metal with eight T4, at home. An x86
 type is launched with `--image-id` set to the site's x86_64 build of the same Ubuntu image (published in `/infra/parallel-box`,
 pinned by exact ARN in both launch grants); the GPU one's first boot adds `intel_iommu=on iommu=pt` and reboots once

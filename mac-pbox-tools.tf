@@ -15,7 +15,7 @@ locals {
     lease_hours         = 24
   }
 
-  # Merged into an EXISTING shared policy, avoiding both the managed-attachment limit and
+  # Merged into an EXISTING shared policy (dev-pricing-read, dev-ai-services.tf), avoiding both the managed-attachment limit and
   # dev-server-role's nearly full inline-policy budget. Nothing here can allocate or launch.
   macpbox_readonly_statements = [
     {

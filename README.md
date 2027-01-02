@@ -4821,7 +4821,7 @@ the next run would remove.
 a size: `compute` (2 GiB per vCPU, CPU-bound work), `general` (4 GiB), `memory` (8 GiB, memory-bound work), `storage`
 (8 GiB plus local NVMe at `/mnt/nvme`, gone with the box: local-disk-bound work), each in 32, 48, 96 and 192 vCPU, and
 `kvm-64`, `kvm-96` and `kvm-192` (bare metal with `/dev/kvm` and IPv6 forwarding on, slow to boot, the owner's slots
-only). `kvm-nested-2` and `kvm-nested-32` are VMs with `/dev/kvm` (below). Pick the smallest that fits the work: a smaller box costs less and finds Spot capacity more often.
+only). `kvm-nested-2` is a VM with `/dev/kvm` (below). Pick the smallest that fits the work: a smaller box costs less and finds Spot capacity more often.
 
 For a single VM or a test lane, `kvm-64` tries `c7g.metal` (128 GiB), `m7g.metal` (256 GiB), then
 `r7g.metal` (512 GiB). All three use Graviton3 and EBS scratch. The fifth candidate for `kvm-96`, `r8g.metal-24xl`, also uses EBS
@@ -4849,13 +4849,12 @@ or measure KVM on AMD, or on x86 without a GPU. us-east-2, us-east-1 and us-west
 neither. Its spot placement score in the home AZ was 1 of 10 when added, so expect to need `--fallback`. Like
 `kvm-gpu-96` below, it launches with the x86_64 build of the image; it has no GPU step and does not reboot.
 
-`kvm-nested-2` (2 vCPU) and `kvm-nested-32` (32 vCPU) give `/dev/kvm` in an ordinary x86_64 VM, for work that needs KVM
-but not bare metal. Each tries `c8i`, `m8i`, `c8i-flex`, then `m8i-flex`, at `large` (4 or 8 GiB) or `8xlarge` (64 or
-128 GiB), EBS only, with the x86_64 image and `--cpu-options NestedVirtualization=enabled`. No reboot, and the owner's
-slots only. The launching machine needs AWS CLI 2.33.21 or later; an older one launches nothing and says so. Spot in
-us-east-2c was about $0.04 to $0.05/hr for the small types and $0.49 to $0.57 for the large ones; us-east-2, us-east-1,
-us-west-2 and us-west-1 offer all eight (checked 2027-01-02). Do not compare timings with bare metal: every guest here
-is a nested one.
+`kvm-nested-2` gives `/dev/kvm` in an ordinary 2 vCPU x86_64 VM, for work that needs KVM but not bare metal. It tries
+`c8i.large`, `m8i.large`, `c8i-flex.large`, then `m8i-flex.large` (4 or 8 GiB), EBS only, with the x86_64 image and
+`--cpu-options NestedVirtualization=enabled`. No reboot, and the owner's slots only. The launching machine needs AWS CLI
+2.33.21 or later; an older one launches nothing and says so. Spot in us-east-2c was about $0.04 to $0.05/hr; us-east-2,
+us-east-1, us-west-2 and us-west-1 offer all four (checked 2027-01-02). Do not compare timings with bare metal: every
+guest here is a nested one.
 
 `kvm-gpu-64` is a `g5g.metal` (Graviton2, 64 vCPU, 128 GiB, two NVIDIA T4G) for GPU passthrough into fcvm microVMs:
 `/dev/kvm`, the SMMU on, `vfio-pci` loaded at boot, and every NVIDIA function bound to `vfio-pci` by a persistent

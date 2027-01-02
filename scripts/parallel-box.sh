@@ -17,7 +17,7 @@
 #                     kvm-64 uses diskless Graviton3 hosts. Pass --fallback or --regions to try
 #                     other AZs with fresh work volumes after the home AZ runs out of capacity.
 #                     kvm-amd-96 is bare metal AMD (x86_64, c8a or m8a), launched with the site's x86_64 image.
-#                     kvm-nested-2 / kvm-nested-32 are ordinary x86_64 VMs (c8i, m8i and their flex types) with
+#                     kvm-nested-2 is an ordinary x86_64 VM (c8i.large, m8i.large and their flex types) with
 #                     nested virtualization, so /dev/kvm; launched with that image. Needs AWS CLI 2.33.21 or later.
 #                     kvm-gpu-64 is the same plus two NVIDIA T4G bound to vfio-pci, for GPU
 #                     passthrough; the home AZ does not offer it.
@@ -169,7 +169,6 @@ kvm-192      192  384+ -    1.20 c8g.metal-48xl c8gd.metal-48xl c9g.metal-48xl c
 kvm-net-96   96   192  -    0.90 c8gn.metal-24xl
 kvm-amd-96   96   192+ -    1.77 c8a.metal-24xl m8a.metal-24xl
 kvm-nested-2   2  4+   -    0.04 c8i.large m8i.large c8i-flex.large m8i-flex.large
-kvm-nested-32 32  64+  -    0.50 c8i.8xlarge m8i.8xlarge c8i-flex.8xlarge m8i-flex.8xlarge
 kvm-gpu-64   64   128  -    0.60 g5g.metal
 kvm-gpu-96   96   384  -    4.12 g4dn.metal
 '
@@ -1243,9 +1242,10 @@ try_launch() { # try_launch TYPE AZ RUN-INSTANCES-ARGS...
       say "      ($od_q = $(quota_value "$od_q") vCPU) -- trying the next one" ;;
     *InstanceLimitExceeded*)
       say "    InstanceLimitExceeded: $REGION's on-demand instance-count limit for $t (an older per-type limit, not a vCPU quota) -- trying the next one" ;;
+    # The CLI refused the request itself, so every type of the flavor would be refused the same way: stop here.
     *'Unknown parameter in CpuOptions'*)
-      REAL_ERROR=1
-      say "    this AWS CLI cannot ask for nested virtualization: $t needs AWS CLI 2.33.21 or later" ;;
+      say "FAILED: this AWS CLI cannot ask for nested virtualization: $t needs AWS CLI 2.33.21 or later. Nothing was launched."
+      exit 1 ;;
     *)
       REAL_ERROR=1
       say "    launch failed for $t in $az:"

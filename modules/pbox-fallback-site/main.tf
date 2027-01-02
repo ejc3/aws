@@ -115,7 +115,7 @@ data "aws_ami" "ubuntu" {
   }
 }
 
-# The x86_64 build, for the x86 flavors (kvm-amd-96, kvm-nested-*, kvm-gpu-96). Not in the template: the caller passes it with --image-id, and the
+# The x86_64 build, for the x86 flavors (kvm-amd-96, kvm-nested-2, kvm-gpu-96). Not in the template: the caller passes it with --image-id, and the
 # fallback IAM policy allows it by exact ARN.
 data "aws_ami" "ubuntu_x86" {
   owners = ["099720109477"] # Canonical

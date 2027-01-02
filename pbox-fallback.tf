@@ -31,7 +31,7 @@ locals {
   # runs the kernel its image ships: the boot-time security update installs newer ones and does not reboot.
   pbox_fallback_ami_name = "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-20261120"
   # Its x86_64 build (var.parallel_box_ami_ohio_x86 at home), which `pbox up` passes with --image-id for an x86 flavor
-  # (kvm-amd-96, kvm-nested-*, kvm-gpu-96, pbox-flavors.tf). Present in all four regions (checked 2026-11-24 with describe-images).
+  # (kvm-amd-96, kvm-nested-2, kvm-gpu-96, pbox-flavors.tf). Present in all four regions (checked 2026-11-24 with describe-images).
   pbox_fallback_ami_name_x86 = "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-20261120"
 
   # Every box launches from the site's one template, named by the caller. The fresh work disk is as big as the largest
