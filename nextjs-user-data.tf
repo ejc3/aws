@@ -482,7 +482,13 @@ cat > /usr/local/bin/claude-rc-ensure <<'RCENSURE'
 set -uo pipefail
 WHO="$${1:?usage: claude-rc-ensure <user>}"
 H="/home/$WHO"
-tm() { sudo -u "$WHO" -H env HOME="$H" tmux "$@" 2>/dev/null; }
+U_UID=$(id -u "$WHO" 2>/dev/null || echo "")
+TMUX_DIR="$H/.local/state/tmux"
+if [ -n "$U_UID" ] && [ ! -S "$TMUX_DIR/tmux-$U_UID/default" ] && [ -S "/tmp/tmux-$U_UID/default" ] \
+   && sudo -u "$WHO" -H env HOME="$H" TMUX_TMPDIR=/tmp tmux list-sessions >/dev/null 2>&1; then
+  TMUX_DIR=/tmp
+fi
+tm() { sudo -u "$WHO" -H env HOME="$H" TMUX_TMPDIR="$TMUX_DIR" tmux "$@" 2>/dev/null; }
 # EVERY window, not just the first (fixed 2026-09-25 by Claude): agents-start can launch more
 # than one managed claude per user (~/.config/agent-extra-dirs), and the first-window-only
 # version never looked at the others. Each window is judged on its own screen and rate-limited
@@ -1384,7 +1390,9 @@ echo "wrote $OUT ($(wc -c < "$OUT") bytes, $(printf '%s' "$REPOS" | grep -c '^- 
 KIDAGENTS
 chmod 755 /usr/local/bin/kid-agents-refresh
 
-# Runs t-claude itself, on the user's DEFAULT tmux socket -- deliberately not a separate
+# Runs t-claude itself, on the user's own tmux server -- deliberately the same one an
+# interactive `t-claude` resolves to (both use the per-user socket directory under the
+# account's home, set by ~/.zshrc and the claude-rc@ unit), and NOT a separate
 # "-L agents" socket. Earlier this ran bare `claude --remote-control` isolated on its own
 # socket specifically to avoid colliding with an interactive t-claude session; the isolation
 # is no longer wanted -- the remote-control session from the phone and a session opened by
@@ -1407,6 +1415,26 @@ cat > /usr/local/bin/agents-start <<'AGENTS'
 set -uo pipefail
 WHO="$1"
 export HOME="/home/$WHO"
+# This user's tmux server: private socket directory under their own home (falling back to /tmp
+# only while a pre-migration server is still live in /tmp/tmux-<uid>/default).
+if [ -f "$HOME/.config/tmux-tmpdir.sh" ]; then
+  . "$HOME/.config/tmux-tmpdir.sh"
+elif [ -z "$${TMUX_TMPDIR:-}" ]; then
+  _tmux_uid=$(id -u)
+  _tmux_bin=""
+  for _tmux_cand in "$HOME/.local/bin/tmux-scroll" /usr/local/bin/tmux-scroll "$HOME/.local/bin/tmux" /usr/local/bin/tmux; do
+    if [ -x "$_tmux_cand" ]; then _tmux_bin="$_tmux_cand"; break; fi
+  done
+  [ -n "$_tmux_bin" ] || _tmux_bin="$(command -v tmux-scroll 2>/dev/null || command -v tmux 2>/dev/null || true)"
+  if [ ! -S "$HOME/.local/state/tmux/tmux-$_tmux_uid/default" ] && [ -S "/tmp/tmux-$_tmux_uid/default" ] \
+     && [ -n "$_tmux_bin" ] && TMUX_TMPDIR=/tmp "$_tmux_bin" list-sessions >/dev/null 2>&1; then
+    export TMUX_TMPDIR=/tmp
+  else
+    mkdir -p "$HOME/.local/state/tmux" && chmod 700 "$HOME/.local/state/tmux"
+    export TMUX_TMPDIR="$HOME/.local/state/tmux"
+  fi
+  unset _tmux_uid _tmux_bin _tmux_cand
+fi
 WORKDIR="$(/usr/local/bin/agent-dir "$WHO")"
 # Every selected folder, even if Claude is retired there, for codex-seed@<user>.
 DIRS_STATE="$HOME/.local/state/agents-start"

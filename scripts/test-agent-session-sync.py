@@ -1562,5 +1562,52 @@ class ReplacementCloneTests(Base):
         self.assertIsNotNone(self.state.known[str(self.repo)]["id"])
 
 
+class TmuxTmpdirTests(unittest.TestCase):
+    def test_resolve_prefers_private_dir_and_falls_back_only_to_live_legacy_socket(self):
+        import socket as sockmod
+        with tempfile.TemporaryDirectory(prefix="test-ass-tmux.") as td:
+            home = Path(td) / "home"
+            legacy_tmp = Path(td) / "tmp"
+            home.mkdir()
+            legacy_tmp.mkdir()
+            uid = os.getuid()
+            fake_tmux = Path(td) / "fake-tmux"
+            fake_tmux.write_text('#!/bin/sh\n[ "$1" = list-sessions ] && [ "$TMUX_TMPDIR" = "' + str(legacy_tmp) + '" ] && exit 0\nexit 1\n')
+            fake_tmux.chmod(0o755)
+
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("TMUX_TMPDIR", None)
+                # No legacy socket: uses private dir with 0700.
+                priv = ass.resolve_tmux_tmpdir(str(home), tmux_bin=str(fake_tmux), fallback_tmp=str(legacy_tmp))
+                self.assertEqual(priv, str(home / ".local/state/tmux"))
+                self.assertEqual(os.stat(priv).st_mode & 0o777, 0o700)
+
+                # Live legacy socket and no private socket: falls back to legacy_tmp.
+                leg_dir = legacy_tmp / f"tmux-{uid}"
+                leg_dir.mkdir(mode=0o700)
+                s = sockmod.socket(sockmod.AF_UNIX, sockmod.SOCK_STREAM)
+                try:
+                    s.bind(str(leg_dir / "default"))
+                    got = ass.resolve_tmux_tmpdir(str(home), tmux_bin=str(fake_tmux), fallback_tmp=str(legacy_tmp))
+                    self.assertEqual(got, str(legacy_tmp))
+
+                    # Once a private socket exists, prefers private dir even if legacy socket remains.
+                    priv_dir = Path(priv) / f"tmux-{uid}"
+                    priv_dir.mkdir(mode=0o700)
+                    s2 = sockmod.socket(sockmod.AF_UNIX, sockmod.SOCK_STREAM)
+                    try:
+                        s2.bind(str(priv_dir / "default"))
+                        got2 = ass.resolve_tmux_tmpdir(str(home), tmux_bin=str(fake_tmux), fallback_tmp=str(legacy_tmp))
+                        self.assertEqual(got2, str(home / ".local/state/tmux"))
+                    finally:
+                        s2.close()
+                finally:
+                    s.close()
+
+            # Explicit TMUX_TMPDIR in env always wins.
+            with mock.patch.dict(os.environ, {"TMUX_TMPDIR": "/custom/tmux"}):
+                self.assertEqual(ass.resolve_tmux_tmpdir(str(home)), "/custom/tmux")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)
