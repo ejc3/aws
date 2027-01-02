@@ -56,7 +56,7 @@ class RateLimitTests(unittest.TestCase):
         rules = block("cloudflare_ruleset", "gww_waf")
         self.assertIn("zone_id     = var.gww_zone_id", rules)
         self.assertIn('phase       = "http_request_firewall_custom"', rules)
-        self.assertEqual(rules.count("ref "), 1)
+        self.assertEqual(rules.count("ref "), 2)
         # Every condition narrows it: the game pages, HTTP/1.x, no cookie, and no known bot (search engines, AI
         # crawlers and link previews pass). A challenge a person can pass, never a block.
         self.assertIn('starts_with(http.request.uri.path, \\"/game/\\")', rules)
@@ -66,6 +66,26 @@ class RateLimitTests(unittest.TestCase):
         self.assertIn('action      = "managed_challenge"', rules)
         self.assertNotIn('"block"', rules)
         self.assertEqual(TF.count('phase       = "http_request_firewall_custom"'), 1)
+
+    def test_the_cn_windows_chrome_challenge_is_page_gets_only_and_never_blocks(self):
+        rules = block("cloudflare_ruleset", "gww_waf")
+        self.assertIn('ref         = "cn_windows_chrome_pages"', rules)
+        for clause in (
+            'ip.src.country eq \\"CN\\"',
+            'http.user_agent contains \\"Windows NT\\"',
+            'http.user_agent contains \\"Chrome/\\"',
+            'http.request.method eq \\"GET\\"',
+            'not starts_with(http.request.uri.path, \\"/api/\\")',
+            'not starts_with(http.request.uri.path, \\"/_next/\\")',
+            'not starts_with(http.request.uri.path, \\"/data/\\")',
+            'not starts_with(http.request.uri.path, \\"/feeds/\\")',
+            'not starts_with(http.request.uri.path, \\"/cdn-cgi/\\")',
+            'not (http.request.uri.path contains \\".\\")',
+            'not cf.client.bot',
+        ):
+            self.assertIn(clause, rules)
+        self.assertEqual(rules.count('action      = "managed_challenge"'), 2)
+        self.assertNotIn('"block"', rules)
 
 
 class ServingTests(unittest.TestCase):
