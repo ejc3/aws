@@ -28,7 +28,10 @@ variable "runner_keeper" {
   type = object({
     image          = string
     runner_version = string
-    machines       = list(object({ id = string, address = string, host_key = string, leaving = optional(bool, false) }))
+    machines = list(object({
+      id  = string, address = string, host_key = string, leaving = optional(bool, false)
+      cpu = optional(string), on_demand = optional(bool, false), move_key = optional(string)
+    }))
   })
   default = { image = "", runner_version = "", machines = [] }
 }
@@ -70,6 +73,11 @@ module "runner_keeper" {
 output "runner_keeper_image" {
   description = "For dolphin-labs' runner-keeper-image.yml: where the image goes, and the role that may push it"
   value       = one(module.runner_keeper[*].image)
+}
+
+output "runner_keeper_moves" {
+  description = "By machine: what it sets up so that a VM may go on from its neighbours (GITHUB-RUNNERS.md, \"Virtual runners' keepers\")"
+  value       = one(module.runner_keeper[*].moves)
 }
 
 output "runner_keeper_machine" {

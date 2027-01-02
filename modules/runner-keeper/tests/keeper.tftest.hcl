@@ -219,6 +219,67 @@ run "on" {
   }
 }
 
+# A move: each machine's own key opens one command on a neighbour of its kind, and nothing anywhere else.
+run "a_key_opens_one_command_on_its_neighbours" {
+  command = apply
+  variables {
+    keeper = {
+      image = "sha256:0000000000000000000000000000000000000000000000000000000000000000", runner_version = "2.999.0"
+      machines = [
+        { id = "one", address = "192.0.2.1", cpu = "a", on_demand = true, host_key = "ssh-ed25519 ${join("", [for i in range(68) : "A"])}", move_key = "ssh-ed25519 ${join("", [for i in range(68) : "B"])}" },
+        { id = "two", address = "192.0.2.2", cpu = "a", host_key = "ssh-ed25519 ${join("", [for i in range(68) : "C"])}", move_key = "ssh-ed25519 ${join("", [for i in range(68) : "D"])}" },
+        { id = "other-kind", address = "192.0.2.3", cpu = "b", host_key = "ssh-ed25519 ${join("", [for i in range(68) : "E"])}", move_key = "ssh-ed25519 ${join("", [for i in range(68) : "F"])}" },
+        { id = "no-key", address = "192.0.2.4", cpu = "a", host_key = "ssh-ed25519 ${join("", [for i in range(68) : "G"])}" },
+      ]
+    }
+  }
+  assert {
+    condition = { for id, one in output.moves : id => [one.user, one.authorized_keys, one.known_hosts, keys(one.neighbours)] } == {
+      one = ["mover", ["restrict,command=\"/opt/node/bin/node /opt/runner/move.cjs receive /mnt/fcvm-btrfs/move-in\" ssh-ed25519 ${join("", [for i in range(68) : "D"])}"],
+      ["two ssh-ed25519 ${join("", [for i in range(68) : "C"])}"], ["two"]]
+      two = ["mover", ["restrict,command=\"/opt/node/bin/node /opt/runner/move.cjs receive /mnt/fcvm-btrfs/move-in\" ssh-ed25519 ${join("", [for i in range(68) : "B"])}"],
+      ["one ssh-ed25519 ${join("", [for i in range(68) : "A"])}"], ["one"]]
+      other-kind = ["mover", [], [], []]
+    }
+    error_message = "A machine lets in the keys of its neighbours of the same kind, for one command, and knows their host keys: not its own, not another kind's."
+  }
+  assert {
+    condition = alltrue([for rule in [aws_vpc_security_group_ingress_rule.move, aws_vpc_security_group_egress_rule.move] :
+      rule.security_group_id == "sg-example-machine" && rule.referenced_security_group_id == "sg-example-machine" &&
+    rule.from_port == 22 && rule.to_port == 22 && rule.ip_protocol == "tcp"])
+    error_message = "Between machines there is ssh and nothing else."
+  }
+  assert {
+    condition     = !strcontains(aws_ecs_task_definition.keeper[0].container_definitions, "move_key")
+    error_message = "A keeper has no use for the machines' keys to each other."
+  }
+}
+
+run "a_move_key_with_a_second_line_is_refused" {
+  command = plan
+  variables {
+    keeper = {
+      image    = "sha256:0000000000000000000000000000000000000000000000000000000000000000", runner_version = "2.999.0"
+      machines = [{ id = "one", address = "192.0.2.1", cpu = "a", host_key = "ssh-ed25519 ${join("", [for i in range(68) : "A"])}", move_key = "ssh-ed25519 ${join("", [for i in range(68) : "B"])}\nssh-ed25519 AAAA" }]
+    }
+  }
+  expect_failures = [var.keeper]
+}
+
+run "one_key_for_two_machines_is_refused" {
+  command = plan
+  variables {
+    keeper = {
+      image = "sha256:0000000000000000000000000000000000000000000000000000000000000000", runner_version = "2.999.0"
+      machines = [
+        { id = "one", address = "192.0.2.1", cpu = "a", host_key = "ssh-ed25519 ${join("", [for i in range(68) : "A"])}", move_key = "ssh-ed25519 ${join("", [for i in range(68) : "B"])}" },
+        { id = "two", address = "192.0.2.2", cpu = "a", host_key = "ssh-ed25519 ${join("", [for i in range(68) : "C"])}", move_key = "ssh-ed25519 ${join("", [for i in range(68) : "B"])}" },
+      ]
+    }
+  }
+  expect_failures = [var.keeper]
+}
+
 run "an_image_by_tag_is_refused" {
   command = plan
   variables {
