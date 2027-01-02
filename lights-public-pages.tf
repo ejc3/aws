@@ -13,6 +13,11 @@
 #
 # A more specific path application wins over the hostname's (constellation-stage-smoke.tf), as
 # lights-signin.tf's /api/v1/* does. When a production Lights host exists, its pages move with it.
+#
+# And, by an application of its own at the end, the app's association file, which Apple's servers fetch and which can't sign in at Access
+# (dolphin-labs apps/lights/web/worker/exchange.ts, `appSite`). It says that one address of the site, where a claim of an old sign-in ends, is
+# our app's, and holds the app's public identifier and nothing else. Access matches a path and what is under it; the Worker answers this one
+# exactly, and only once Dolphin Accounts are on there.
 locals {
   lights_public_pages = [
     "${local.lights_stage_hostname}/privacy",
@@ -41,4 +46,32 @@ resource "cloudflare_zero_trust_access_application" "lights_public_pages" {
       precedence = 1
     },
   ]
+}
+
+locals {
+  lights_stage_app_site = "${local.lights_stage_hostname}/.well-known/apple-app-site-association"
+}
+
+resource "cloudflare_zero_trust_access_policy" "lights_stage_app_site" {
+  account_id = var.cloudflare_account_id
+  name       = "Lights staging: the app's association file (public)"
+  decision   = "bypass"
+  include    = [{ everyone = {} }]
+}
+
+resource "cloudflare_zero_trust_access_application" "lights_stage_app_site" {
+  account_id   = var.cloudflare_account_id
+  name         = "Lights staging: the app's association file (public)"
+  type         = "self_hosted"
+  domain       = local.lights_stage_app_site
+  destinations = [{ type = "public", uri = local.lights_stage_app_site }]
+
+  policies = [
+    {
+      id         = cloudflare_zero_trust_access_policy.lights_stage_app_site.id
+      precedence = 1
+    },
+  ]
+  # The rest of the host is behind Access before this is not.
+  depends_on = [cloudflare_zero_trust_access_application.lights_stage_smoke]
 }
