@@ -2880,6 +2880,9 @@ hold here as well. Beside them:
   else.** The loader refuses any other name, and a key that wasn't made for Costume. Google's secret is of Costume's own staging client. The last two are
   for signing in inside the app: both or neither, never replaced, and never the key for AWS.
 - **It mails nobody:** only Amazon's mailbox simulator, and that once its set's sending is turned on. A test inbox comes in a change of its own.
+- **The addresses that the app, Costume's server and a mail's link call answer without the Access sign-in once `costume_accounts_stage_routes_enabled` is on,** each named
+  by itself (`costume_accounts_stage_open_paths`). dolphin-labs has to open each too (`services/identity/scripts/deploy-check.mjs`, `costume`, `opens`), and both places
+  change in one review. What is beneath one stays behind Access. The service asks every caller for its own proof, and the two that the server calls are signed.
 - **Tests:** `scripts/test-costume-accounts-stage.py` and `scripts/test-costume-accounts-stage-key.mjs` in `lambda-tests.yml`, and
   `costume-stage` cases in the three modules' mocked plans.
 

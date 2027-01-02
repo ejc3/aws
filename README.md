@@ -764,7 +764,7 @@ alone. Do not edit the value by hand, which would show the key. dolphin-labs#766
 `docs/ACCOUNTS.md` 11.2) what Family's staging identity has above, all of it Costume's own: the address
 `https://costume-accounts-stage.dolphin-labs.dev`, KMS keys and lock tables (`costume-accounts-stage-keys.tf`) and a mail role
 (`costume-accounts-stage-mail.tf`). The keys, tables and mail are in the Dolphin account, where Costume's server runs. Everything but the
-empty secret container `workers-stage/costume-accounts` waits for a switch. Each switch is a change of its default in
+empty secret container `workers-stage/costume-accounts` waits for one of four switches. Each switch is a change of its default in
 `costume-accounts-stage.tf`, in a pull request of its own. In order, on the primary jumpbox:
 
 1. Apply. It makes the container. Then make the two signing keys. They are never shown:
@@ -807,6 +807,19 @@ empty secret container `workers-stage/costume-accounts` waits for a switch. Each
    node scripts/costume-accounts-stage-key.mjs sign-in
    scripts/workers-stage-secrets.sh costume-accounts
    ```
+8. Only once dolphin-labs has opened these routes in `env.costume` and the check after that deploy has passed, with the routes still behind Access: turn on
+   `costume_accounts_stage_routes_enabled` and apply. What the app, Costume's server and a mail's link call then answers without the Access sign-in, each
+   address by itself, and what is beneath one stays behind it. Check from outside, with no credential. The first seven may not be 302, and the rest must be:
+
+   ```bash
+   H=https://costume-accounts-stage.dolphin-labs.dev
+   for p in /auth/challenge /v1/me /v1/waits /v1/waits/leave/no /v1/stop /auth/keep /v1/server/ended \
+     /health /v1/me/x /v1/waits/x /v1/waits/act /v1/waits/leave/no/x /auth/x /v1/keys /v1/identities/link /v1/recovery/complete /v1/emails/remove; do
+     curl -sS -o /dev/null -w "%{http_code} $p\n" -X POST -H 'content-type: application/json' -d '{}' "$H$p"
+   done
+   ```
+
+   To shut them again, set it to `false` and apply.
 
 ### Family's note key (staging)
 
