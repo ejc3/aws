@@ -9,7 +9,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TF = "\n".join(l for l in (ROOT / "lights-apple-key.tf").read_text().splitlines() if not l.lstrip().startswith("#"))
+def code(name):
+    return "\n".join(l for l in (ROOT / name).read_text().splitlines() if not l.lstrip().startswith("#"))
+
+
+TF = code("lights-apple-key.tf")
 
 FAKE_AWS = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -62,6 +66,14 @@ class PolicyTests(unittest.TestCase):
         self.assertRegex(s, r'Effect\s*=\s*"Deny"')
         self.assertIn('"secretsmanager:GetSecretValue"', s)
         self.assertIn('Condition = { ArnNotLike = { "aws:PrincipalArn" = local.games_mp_admin_principals } }', s)
+
+    def test_costume_partys_is_reached_by_the_same_people(self):
+        """costume-apple-key.tf: the same policies, of its own container."""
+        def policy(tf):
+            return tf[tf.index("locals {"):]
+        self.assertEqual(policy(code("costume-apple-key.tf")), policy(TF).replace("lights_apple_key", "costume_apple_key"))
+        self.assertIn('name                    = "costume/apple-key"', code("costume-apple-key.tf"))
+        self.assertNotIn("aws_secretsmanager_secret_version", code("costume-apple-key.tf"))
 
     def test_terraform_holds_no_value(self):
         self.assertNotIn("aws_secretsmanager_secret_version", TF)
