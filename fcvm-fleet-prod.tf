@@ -22,8 +22,8 @@
 #   only the prod host and tile roles. Staging's role is held to Fleet=stage by the same policy, so neither stack can
 #   act on the other's instances.
 # - The coordinator: its own ECS cluster and Fargate service in us-east-2 (staging's VPC there; its own security group),
-#   one task, deployment minimum healthy 0 and maximum 100 as staging's. Its cloudflared container runs prod's tunnel
-#   (fcvm-dev-prod.tf: fleet-api.fcvm.dev with /live and /poster.jpg public and /agent behind Access, fleet-ops.fcvm.dev
+#   one task, replaced in place until it has a standby (local.fcvm_fleet_prod_coordinator_lease). Its cloudflared
+#   container runs prod's tunnel (fcvm-dev-prod.tf: fleet-api.fcvm.dev with /live and /poster.jpg public and /agent behind Access, fleet-ops.fcvm.dev
 #   behind Access). Its image comes from /fcvm-fleet/prod/coordinator-image.
 # - The certificate covers *.tiles.fcvm.dev only (--tls-scope subzone, ejc3/fcvm#1973): the coordinator answers its
 #   DNS-01 record from its own subzone server (fcvm-fleet-prod-dns.tf), so it is given no Cloudflare token at all.
@@ -115,6 +115,14 @@ locals {
     [for s in local.fcvm_fleet_prod_regional[r].host_subnet_ids : "${r}:${s}"]
   if contains(keys(local.fcvm_fleet_prod_regional), r) && length(try(local.fcvm_fleet_prod_regional[r].host_template_names, [])) > 0])
 
+  # How prod's coordinator keeps the lease in its state object: as staging's fcvm_fleet_coordinator_lease (fcvm-fleet.tf
+  # says what each value does, the order "" -> "hold" -> "standby" and the way back), a value of its own. "standby" waits
+  # for ejc3/fcvm#3342: until then a promotion's smoke could test the coordinator that is leaving.
+  # A release or rollback (fcvm-coordinator-release/release.py) changes the image and keeps this argument, so an image
+  # from before ejc3/fcvm#3279 does not start with it: the release times out and returns to the image it left. Set this
+  # to "" before returning prod to such an image by hand; the rollback workflow returns only to the recorded previous set.
+  fcvm_fleet_prod_coordinator_lease = "hold"
+
   # The prod coordinator's arguments: staging's (fcvm-fleet.tf, fcvm_fleet_coordinator_command) for the prod stack, with
   # these differences:
   # - No --access-viewer-address: the page at fcvm.dev opens wss://fleet-api.fcvm.dev/live itself, so CF-Connecting-IP
@@ -131,6 +139,7 @@ locals {
   # No --warm-hours: the owner has not given the windows.
   fcvm_fleet_prod_coordinator_command = var.fcvm_fleet_prod_enabled ? concat(
     ["--listen", "0.0.0.0:${local.fcvm_fleet_coordinator_port}", "--trust-cf-connecting-ip", "--allowed-origin", local.fcvm_fleet_prod_site_origin],
+    local.fcvm_fleet_prod_coordinator_lease != "" ? ["--lease", local.fcvm_fleet_prod_coordinator_lease] : [],
     ["--sleep-when-idle"],
     ["--fleet-name", local.fcvm_fleet_prod_stack.fleet],
     ["--ec2", "aws", "--ec2-tiles", tostring(local.fcvm_fleet_ec2_tiles), "--ec2-regions", local.fcvm_fleet_prod_region, "--ec2-template", "${local.fcvm_fleet_prod_stack.prefix}-tile-x86_64", "--ec2-on-demand-template", "${local.fcvm_fleet_prod_stack.prefix}-tile-on-demand-x86_64"],
@@ -929,6 +938,18 @@ resource "aws_security_group" "fcvm_fleet_prod_coordinator" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
+  # A standby passes the connections its tunnel brings it on to the holder's port. Coordinator tasks only.
+  dynamic "ingress" {
+    for_each = local.fcvm_fleet_prod_coordinator_lease == "standby" ? [1] : []
+    content {
+      description = "A standby coordinator, to the one that holds the lease"
+      from_port   = local.fcvm_fleet_coordinator_port
+      to_port     = local.fcvm_fleet_coordinator_port
+      protocol    = "tcp"
+      self        = true
+    }
+  }
+
   egress {
     description      = "All outbound"
     from_port        = 0
@@ -1070,10 +1091,11 @@ resource "aws_ecs_service" "fcvm_fleet_prod_coordinator" {
   cluster         = aws_ecs_cluster.fcvm_fleet_prod[0].id
   task_definition = aws_ecs_task_definition.fcvm_fleet_prod_coordinator[0].arn
   launch_type     = "FARGATE"
-  # One task: the coordinator is the single authority for its fleet's state.
+  # One task: the coordinator is the single authority for its fleet's state. Only with a standby may a second one run
+  # beside it, for the length of a release: the lease lets one of them act.
   desired_count                      = 1
-  deployment_minimum_healthy_percent = 0
-  deployment_maximum_percent         = 100
+  deployment_minimum_healthy_percent = local.fcvm_fleet_prod_coordinator_lease == "standby" ? 100 : 0
+  deployment_maximum_percent         = local.fcvm_fleet_prod_coordinator_lease == "standby" ? 200 : 100
 
   # The coordinator owns EC2 workers outside Terraform. Drain its pool before removing the service.
   lifecycle {
