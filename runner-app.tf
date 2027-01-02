@@ -1285,10 +1285,10 @@ resource "aws_cloudwatch_metric_alarm" "too_many_app_kvm_runners" {
 # deregistered or re-registered under another name publishes nothing, which the count of offline runners (#1362's alarm,
 # which this replaces) could not see. Maximum below 1 in every five minutes of half an hour, so a runner restarting or a
 # VM rebooting does not fire it. A round that cannot read the list publishes nothing either, so a long read failure fires
-# every runner's alarm (reconcile-silent covers a reconcile that stopped). local.mac_runners is the runners
-# scripts/simulator-listeners.sh manages labels for (scripts/test-app-runner.py keeps them equal).
+# every runner's alarm (reconcile-silent covers a reconcile that stopped). Watch the queue's own runners.
+# Simulator-only capacity lent by another project still reports metrics but does not page this queue.
 locals {
-  mac_runners = ["mini-4", "mini-3", "macbook-kidsports-1", "macrun-unit-06", "macrun-unit-17", "air-1"]
+  mac_runners = ["mini-4", "mini-3", "macrun-unit-06", "macrun-unit-17", "air-1"]
 }
 
 resource "aws_cloudwatch_metric_alarm" "mac_runner_down" {

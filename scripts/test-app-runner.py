@@ -2312,14 +2312,12 @@ class Issue991Tests(unittest.TestCase):
             self.assertIn(f"[for a in aws_cloudwatch_metric_alarm.{res_name} : a.arn],", APP_TF)
             self.assertIn(f"'MetricName': '{metric}'", APP.read_text())
 
-    def test_the_expected_mac_runners_are_the_ones_simulator_listeners_manages(self):
+    def test_the_mac_alarms_watch_the_queues_runners(self):
         expected = re.search(r'mac_runners = \[([^\]]*)\]', APP_TF)[1]
-        expected = set(re.findall(r'"([^"]+)"', expected))
+        watched = set(re.findall(r'"([^"]+)"', expected))
         listeners = (ROOT / "scripts/simulator-listeners.sh").read_text()
-        managed = set()
-        for _, holders in re.findall(r'^  "([a-z-]+):([^"]+)"$', listeners, re.M):
-            managed |= set(holders.split())
-        self.assertEqual(expected, managed)
+        queued = re.search(r'^  "ios-queue:([^"]+)"$', listeners, re.M)[1]
+        self.assertEqual(watched, set(queued.split()))
 
     def test_the_queue_unread_and_backstop_alarms(self):
         unread = re.search(r'resource "aws_cloudwatch_metric_alarm" "app_runner_queue_unread" \{.*?\n\}', APP_TF, re.S).group()
