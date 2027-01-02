@@ -9,12 +9,13 @@
 #     (workers-stage.tf), and a service token of its own for the deploy's check.
 #   - Two documents with no sign-in: the federation issuer's OpenID configuration and its public signing keys. AWS reads
 #     them to verify the broker's tokens (family-key-broker.tf, "The Family key broker" in AGENTS.md) and cannot sign in.
-#     They hold public keys and URLs only. No other path is open, and opening one is another reviewed change: the rest of
-#     the host waits for K2, once the service itself refuses every caller with no credential (decided 2026-12-21,
-#     dolphin-labs#3859).
+#     They hold public keys and URLs only.
+#   - The addresses that Family's iPhone app signs in with, each named by itself in `family_identity_stage_people_paths`. The
+#     service itself refuses there whoever has no sign-in or code. No other path is open, and opening one is another reviewed
+#     change (dolphin-labs#3859).
 #
-# The service is closed as well: it has no account, sign-in or key route until its own setting turns them on, so staging
-# holds nobody's data.
+# Which routes the service answers at all is a setting of its own in dolphin-labs. On staging it lets in only made-up accounts,
+# so it holds nobody's data.
 #
 # ORDER. The Worker exists first (dolphin-labs' first deploy), because a custom domain names it:
 #   1. terraform apply                                       the hostname, protected before it is routed, then the two paths
@@ -36,11 +37,19 @@ locals {
   ]
   # The service's own addresses that answer without the Access sign-in, since a phone can't sign in there:
   # people sign in at the service itself. Each is named here by itself, in a reviewed change, once dolphin-labs has it open and tested
-  # behind the sign-in and its refusals are seen there. None yet. The owner agreed to it for staging only, one address at a time, on 2026-12-23
+  # behind the sign-in and its refusals are seen there. The owner agreed to it for staging only, each once it is tested, on 2026-12-23
   # and 2026-12-24. Production and any other address are a new question to the owner. An address that is not on the second list is refused.
   # Access matches a path and what is under it, so each is one of the app's own, with nothing beneath it.
-  family_identity_stage_people_paths = []
-  # What the owner's yes covers. Those who look after Family read this list before the first is named above. A longer one needs the owner's
+  # These six are what Family's iPhone app calls to sign in (#1600). Making a household and asking for its keys come later, once they are tried there too.
+  family_identity_stage_people_paths = [
+    "v1/app/signin-code-ask",
+    "v1/app/signin-code-use",
+    "v1/app/signup",
+    "v1/app/refresh",
+    "v1/app/tokens",
+    "v1/app/signout",
+  ]
+  # What the owner's yes covers. Those who look after Family read this list before one is named above. A longer one needs the owner's
   # word first. What each does, who may call it and what it refuses: dolphin-labs-hq/dolphin-labs#7664, issuecomment-7999809552.
   family_identity_stage_agreed_paths = [for name in concat(
     # 2026-12-23: signing in, and one's own account
