@@ -18,3 +18,26 @@ agent sessions. Swap and throttling are not substitutes for RAM.
   a pbox, report the blocker; don't run the heavy job here instead.
 - A pbox's `/mnt/work` is cleaned hourly: caches unused for 2 days and task directories unused for 7
   go, sooner when it is over 85% full. Put a `.pbox-keep` file in any directory you need for longer.
+
+## Personal S3 bucket for large files, media, and archives
+
+Every account on `nextjs-dev` has its own private S3 bucket in `us-west-1` (same region: `$0`
+transfer, isolated by bucket policy so only your own container and administration can access it):
+
+```bash
+USER_BUCKET="s3://ejc3-user-storage-$(whoami)-$(aws sts get-caller-identity --query Account --output text)"
+```
+
+Keep active git repos, code, and worktrees on local EBS. Offload large media, video/image renders,
+screenshots, Playwright dumps, datasets, and old archives to `$USER_BUCKET`, verify the upload
+(`aws s3 ls`), and delete the local copy so the shared 2.9 TB EBS does not fill up.
+
+Lifecycle rules on `$USER_BUCKET`:
+- **`scratch/`**: auto-deleted after **14 days** (stays in S3 Standard — use for temporary renders,
+  frame sequences, captures, and benchmark outputs).
+- **All other prefixes** (e.g. `videos/`, `renders/`, `archives/`): S3 Standard -> **Standard-IA**
+  at **30 days** (`$14.40/TB-mo`, ~6.7× cheaper than EBS) -> **Glacier Instant Retrieval** at **90
+  days** (`$5/TB-mo`, ~19× cheaper than EBS, instant reads) for files > 128 KiB. Pass
+  `--storage-class GLACIER_IR` at upload for immediate `$5/TB-mo` archiving of finished files kept
+  90+ days (or `--storage-class ONEZONE_IA` for `$11.50/TB-mo`, 30-day min, single-AZ).
+- **Incomplete multipart uploads**: aborted automatically after **7 days**.
