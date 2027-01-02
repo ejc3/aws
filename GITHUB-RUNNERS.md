@@ -1573,6 +1573,32 @@ is served.
   to testing on the host installs them with its setup steps.
 - **Turn off:** set the variable to 0.
 
+### Packing hosts (dolphin-labs, nothing starts one yet)
+
+One large machine runs many of dolphin-labs' jobs, each in a VM cloned from a warm snapshot of `main`, used once and destroyed
+(dolphin-labs#14508). In December 2026 its one-job machines held 258 cores on average and used 76. Here is only the host's
+side, and it knows neither GitHub nor a runner: who gives it work (the caller) decides what runs where, and what follows.
+
+- **Start this, run this, tell me how it ended.** The caller writes one item into the host's partition of the packing table:
+  a snapshot, a command, labels, and the cores and memory to hold for it. The command's input, which may be a secret, goes
+  where only that host can read it and from there to the command's standard input. The host answers in the item: `running`,
+  then `ended` with the command's exit, `lost` (the VM or the machine is gone), `clipped` (memory ran short) or `refused`
+  (nothing ran), with what it used and the end of its output. `lost` and `clipped` are never the command's own failure. To
+  run it again is the caller's. `runner-app/packing.py` describes the item.
+- **The rule** is one function, `may_take()` in `packing.py`, asked by the caller and once more by the host. Today cores are
+  promised once, memory 1.5 times, and nothing is taken with under 24 GB free.
+- **Clip.** Under 8 GB free, the VM over its share that started last is stopped.
+- **Machine.** ARM bare metal with local disks first (`m8gd.metal-24xl`: 96 cores, 384 GB); x86 by the same code. A snapshot
+  is for one kind and generation of processor and one data directory (`/mnt/btrfs/fcvm-scratch`); a host refuses any other.
+- **Isolation.** The firewall refuses every unprivileged user of the host the metadata service, the host's own addresses
+  and all private ones but its resolvers. On every boot two VMs of the real snapshot try each of those (`packing_probe.sh`)
+  before the first command: an answer from any, or a probe that cannot run, and the host leaves.
+- **Record.** Each VM's cores and memory every second, with the host's, in S3 under `usage/v1/provider=/<labels>/<day>/`. A
+  running VM's record so far is stored every minute under `usage/live/`, for a host that vanishes.
+- **Leaving.** After 10 minutes with nothing to do, at 6 hours of age, or on the provider's notice the host takes no more, and
+  powers off when its last VM is gone.
+- **The provider** is known to one file, `packing_driver.py`, which also renders what a new host is started with.
+
 ### Unprivileged user namespaces
 
 Every app runner host (`runner-app/bootstrap.sh`, on each boot) and every autoscaled runner (`runner-autoscale.tf`)
