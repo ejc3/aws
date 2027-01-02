@@ -7,6 +7,7 @@ is `aws ec2 describe-instance-type-offerings` in us-east-2c (every type but g5g.
 in us-west-2a/b/c, checked 2026-10-22; g4dn.metal in us-east-2a/b/c, checked 2026-10-22), `aws ec2 describe-images` for the
 x86_64 Ubuntu build in each site's region, and `aws iam simulate-principal-policy` against nextjs-dev-role after the apply."""
 import datetime
+import importlib.util
 import json
 import os
 import re
@@ -27,12 +28,14 @@ OHIO = (ROOT / "ohio-pbox.tf").read_text()
 MODULE = (ROOT / "modules" / "pbox-fallback-site" / "main.tf").read_text()
 
 # vCPU of each size suffix the flavors use; a plain .metal is the whole host, so it is per type
-SIZE_VCPU = {"8xlarge": 32, "12xlarge": 48, "24xlarge": 96, "48xlarge": 192, "metal-24xl": 96, "metal-48xl": 192}
+SIZE_VCPU = {"large": 2, "8xlarge": 32, "12xlarge": 48, "24xlarge": 96, "48xlarge": 192, "metal-24xl": 96, "metal-48xl": 192}
 METAL_VCPU = {
     "c6gd.metal": 64, "m6gd.metal": 64, "m7gd.metal": 64,
     "c7g.metal": 64, "m7g.metal": 64, "r7g.metal": 64, "g5g.metal": 64, "g4dn.metal": 96,
 }
-X86_TYPES = {"c8a.metal-24xl", "m8a.metal-24xl", "g4dn.metal"}  # the x86_64 types; every other is Graviton
+NESTED_TYPES = {f"{family}.large": "kvm-nested-2" for family in ("c8i", "m8i", "c8i-flex", "m8i-flex")}
+# the x86_64 types; every other is Graviton
+X86_TYPES = {"c8a.metal-24xl", "m8a.metal-24xl", "g4dn.metal", *NESTED_TYPES}
 
 
 def type_vcpu(t):
@@ -88,12 +91,14 @@ class Menu(unittest.TestCase):
             self.assertEqual([n for n in names if n.startswith(shape + "-")],
                              [f"{shape}-{s}" for s in (32, 48, 96, 192)])
         self.assertEqual([n for n in names if n.startswith("kvm-")],
-                         ["kvm-64", "kvm-96", "kvm-192", "kvm-nvme-64", "kvm-net-96", "kvm-amd-96", "kvm-gpu-64", "kvm-gpu-96"])
+                         ["kvm-64", "kvm-96", "kvm-192", "kvm-nvme-64", "kvm-net-96", "kvm-amd-96", "kvm-nested-2",
+                          "kvm-gpu-64", "kvm-gpu-96"])
 
     def test_no_flavor_is_under_24_vcpu_and_every_type_has_the_flavors_size(self):
         for f, (vcpu, mem, _, _, types) in script_menu().items():
             with self.subTest(flavor=f):
-                self.assertGreaterEqual(int(vcpu), 24)
+                if f != "kvm-nested-2":  # the one small flavor
+                    self.assertGreaterEqual(int(vcpu), 24)
                 self.assertEqual(int(f.rsplit("-", 1)[1]), int(vcpu))  # the name is the size
                 for t in types:
                     self.assertEqual(type_vcpu(t), int(vcpu), t)
@@ -114,9 +119,10 @@ class Menu(unittest.TestCase):
                 self.assertNotIn(t, seen, "%s is in %s and %s" % (t, seen.get(t), f))
                 seen[t] = f
         self.assertNotIn("i7ie", " ".join(seen))  # x86
-        # the x86 types: the AMD flavor's two, and the x86 GPU flavor's one
+        # the x86 types: the AMD flavor's two, the nested flavor's four, and the x86 GPU flavor's one
         self.assertEqual({t: seen[t] for t in X86_TYPES},
-                         {"c8a.metal-24xl": "kvm-amd-96", "m8a.metal-24xl": "kvm-amd-96", "g4dn.metal": "kvm-gpu-96"})
+                         {"c8a.metal-24xl": "kvm-amd-96", "m8a.metal-24xl": "kvm-amd-96", "g4dn.metal": "kvm-gpu-96",
+                          **NESTED_TYPES})
 
     def test_the_scripts_type_arch_says_x86_64_only_for_the_x86_types(self):
         types = [t for v in script_menu().values() for t in v[4]]
@@ -127,10 +133,11 @@ class Menu(unittest.TestCase):
         for f, v in script_menu().items():
             self.assertEqual(len({arch[t] for t in v[4]}), 1, f)
 
-    def test_metal_only_in_kvm_and_kvm_only_metal(self):
+    def test_metal_only_in_kvm_and_kvm_only_metal_but_for_the_nested_flavor(self):
         for f, (_, _, _, _, types) in script_menu().items():
-            self.assertEqual(all(".metal" in t for t in types), f.startswith("kvm-"), f)
-            self.assertEqual(any(".metal" in t for t in types), f.startswith("kvm-"), f)
+            metal = f.startswith("kvm-") and not f.startswith("kvm-nested-")
+            self.assertEqual(all(".metal" in t for t in types), metal, f)
+            self.assertEqual(any(".metal" in t for t in types), metal, f)
 
     def test_the_shapes_memory_and_disk(self):
         per_vcpu = {"compute": 2, "general": 4, "memory": 8, "storage": 8}
@@ -200,7 +207,7 @@ class Iam(unittest.TestCase):
         menu = script_menu()
         owner = {t for v in menu.values() for t in v[4]}
         member = {t for f, v in menu.items() if not f.startswith("kvm-") for t in v[4]}
-        self.assertEqual(owner - member, {t for t in owner if ".metal" in t})
+        self.assertEqual(owner - member, {t for f, v in menu.items() if f.startswith("kvm-") for t in v[4]})
         self.assertEqual(owner, {t for ts in tf_flavors().values() for t in ts})
 
     def test_no_wildcard_type_anywhere(self):
@@ -222,24 +229,20 @@ class Iam(unittest.TestCase):
             self.assertEqual(sorted(roles), ["aws_iam_role.dev_server", "aws_iam_role.nextjs_dev"], policy)
         self.assertIn("role       = aws_iam_role.nextjs_dev.name\n  policy_arn = aws_iam_policy.member_pbox_control.arn", MEMBER)
 
+    def test_the_macpbox_statements_are_in_a_policy_both_pbox_roles_already_hold(self):
+        tf = (ROOT / "dev-ai-services.tf").read_text()
+        self.assertIn("local.macpbox_readonly_statements", block(tf, 'resource "aws_iam_policy" "dev_pricing_read"'))
+        self.assertNotIn("macpbox", block(FLAVORS_TF, 'resource "aws_iam_policy" "pbox_flavor_types"'))
+        att = block(tf, 'resource "aws_iam_role_policy_attachment" "dev_pricing_read"')
+        self.assertIn("for_each   = { dev_server = aws_iam_role.dev_server.name, nextjs_dev = aws_iam_role.nextjs_dev.name }", att)
+        self.assertIn("aws_iam_policy.dev_pricing_read.arn", att)
+
     def test_the_policy_fits_iams_managed_policy_limit(self):
-        # rendered with ARN-length placeholders: about 3,700 of the 6,144 characters
-        menu = script_menu()
-        owner = list(dict.fromkeys(t for v in menu.values() for t in v[4]))
-        member = list(dict.fromkeys(t for f, v in menu.items() if not f.startswith("kvm-") for t in v[4]))
-        arn = "arn:aws:ec2:*:123456789012:instance/*"
-        doc = {"Version": "2012-10-17", "Statement": [
-            {"Sid": "OwnerPboxFlavorTypesOnly", "Effect": "Deny", "Action": "ec2:RunInstances", "Resource": arn,
-             "Condition": {"StringEquals": {"aws:RequestTag/Name": ["parallel-box"] + ["parallel-box-%d" % n for n in range(2, 9)]},
-                           "StringNotEquals": {"ec2:InstanceType": owner}}},
-            {"Sid": "MemberPboxFlavorTypesOnly", "Effect": "Deny", "Action": "ec2:RunInstances", "Resource": arn,
-             "Condition": {"StringEquals": {"aws:RequestTag/Name": ["pbox-colton", "pbox-connor", "pbox-colin", "pbox-skevh"]},
-                           "StringNotEquals": {"ec2:InstanceType": member}}},
-            {"Sid": "CancelStaleSpotRequests", "Effect": "Allow", "Action": "ec2:CancelSpotInstanceRequests",
-             "Resource": "arn:aws:ec2:*:123456789012:spot-instances-request/*"},
-            {"Sid": "NeverThePersistentBoxesRequests", "Effect": "Deny", "Action": "ec2:CancelSpotInstanceRequests",
-             "Resource": ["arn:aws:ec2:*:123456789012:spot-instances-request/sir-%08d" % n for n in range(3)]}]}
-        self.assertLess(len(json.dumps(doc, separators=(",", ":"))), 5000)
+        # every statement, as test-pbox-on-demand.py models the policy
+        spec = importlib.util.spec_from_file_location("pbox_on_demand", ROOT / "scripts" / "test-pbox-on-demand.py")
+        on_demand = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(on_demand)
+        self.assertLess(on_demand.size(on_demand.flavor_types_statements(FLAVORS_TF, PBOX)), on_demand.PolicySizes.LIMIT)
 
     def test_the_spot_quota_is_still_sized_for_the_largest_flavor(self):
         self.assertEqual(max(int(v[0]) for v in script_menu().values()), 192)
@@ -806,6 +809,10 @@ elif "describe-instance-types" in a:
     print("96")
 elif "describe-spot-price-history" in a:
     print("0.5")
+elif "run-instances" in a and os.environ.get("FAKE_OLD_CLI") and "--cpu-options" in args:
+    print('\nParameter validation failed:\nUnknown parameter in CpuOptions: "NestedVirtualization", must be one of: '
+          'CoreCount, ThreadsPerCore, AmdSevSnp')
+    sys.exit(252)
 elif "run-instances" in a:
     print("An error occurred (InsufficientInstanceCapacity) when calling the RunInstances operation")
     sys.exit(254)
@@ -1082,6 +1089,36 @@ class ScriptRuns(unittest.TestCase):
         for c in runs:
             self.assertEqual(c[c.index("--image-id") + 1], "ami-0x86home")
             self.assertIn("LaunchTemplateName=parallel-box-2,Version=$Latest", c)
+
+    def test_the_nested_flavor_launches_with_the_x86_image_and_the_cpu_option_and_another_kvm_flavor_without_it(self):
+        rc, _, err = self.pbox("up", "2", "kvm-nested-2")
+        self.assertEqual(rc, 3, err)
+        runs = [c for c in self.calls() if "run-instances" in c]
+        self.assertEqual([c[c.index("--instance-type") + 1] for c in runs],
+                         ["c8i.large", "m8i.large", "c8i-flex.large", "m8i-flex.large"])
+        for c in runs:
+            self.assertEqual(c[c.index("--image-id") + 1], "ami-0x86home")
+            self.assertEqual(c.count("--cpu-options"), 1)
+            self.assertEqual(c[c.index("--cpu-options") + 1], "NestedVirtualization=enabled")
+        rc, _, err = self.pbox("up", "2", "kvm-amd-96")
+        self.assertEqual(rc, 3, err)
+        runs = [c for c in self.calls() if "run-instances" in c]
+        self.assertTrue(runs)
+        for c in runs:
+            self.assertNotIn("--cpu-options", c)
+
+    def test_an_aws_cli_too_old_for_nested_virtualization_ends_after_one_launch_attempt(self):
+        rc, out, err = self.pbox("up", "2", "kvm-nested-2", "--fallback", FAKE_OLD_CLI="1")
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(self.launched_types(), ["c8i.large"])
+        self.assertIn("needs AWS CLI 2.33.21 or later", err)
+        self.assertEqual(out, "")
+
+    def test_a_member_is_refused_the_nested_flavor(self):
+        rc, _, err = self.pbox("up", "kvm-nested-2", user="colin")
+        self.assertEqual(rc, 2, err)
+        self.assertIn("the kvm-nested-2 flavor is not available for pbox-colin", err)
+        self.assertEqual(self.launched_types(), [])
 
     def test_the_flavor_option_and_the_positional_flavor_are_the_same(self):
         self.pbox("up", "2", "--flavor", "storage-48")

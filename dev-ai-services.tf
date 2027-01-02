@@ -247,7 +247,12 @@ data "aws_iam_policy_document" "dev_pricing_read" {
 resource "aws_iam_policy" "dev_pricing_read" {
   name        = "dev-pricing-read"
   description = "Dev boxes: read AWS public list prices (Price List API); no account spend"
-  policy      = data.aws_iam_policy_document.dev_pricing_read.json
+  # Also the macpbox read-only statements (mac-pbox-tools.tf), for the same two roles: pbox-flavor-types has no room for
+  # them. The description stays as it is, since changing it would replace the policy.
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = concat(jsondecode(data.aws_iam_policy_document.dev_pricing_read.json).Statement, local.macpbox_readonly_statements)
+  })
 }
 
 resource "aws_iam_role_policy_attachment" "dev_pricing_read" {

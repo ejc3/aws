@@ -197,6 +197,14 @@ class FallbackScript(unittest.TestCase):
         self.assertEqual([c[c.index("--instance-type") + 1] for c in self.calls("run-instances")],
                          ["c8gd.metal-24xl", "m8gd.metal-24xl", "c8gd.metal-24xl"])
 
+    def test_the_nested_flavor_passes_the_cpu_option_at_a_fallback_site_too(self):
+        rc, out, err = self.pbox("up", "4", "kvm-nested-2", "--fallback", capacity="us-west-2/us-west-2b")
+        self.assertEqual(rc, 0, err)
+        runs = self.calls("run-instances")
+        self.assertTrue([c for c in runs if "--subnet-id" in c])
+        for c in runs:
+            self.assertEqual(c[c.index("--cpu-options") + 1], "NestedVirtualization=enabled")
+
     def test_kvm64_tries_its_three_home_types_then_only_the_requested_regions_offerings(self):
         rc, out, err = self.pbox("up", "4", "kvm-64", "--regions", "us-east-1",
                                  capacity="us-west-2/us-west-2b us-east-1/us-east-1a", FAKE_OFFERED_TYPES="m7g.metal")
