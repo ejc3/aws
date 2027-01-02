@@ -69,6 +69,19 @@ class TheirMailTests(unittest.TestCase):
                          {"OPEN", "DOMAIN", "LOCAL_PART", "SENDER", "READ_HOST", "ACCESS_TEAM", "ACCESS_AUD"})
         self.assertIn("invocation_logs = false", worker)
         self.assertIn('sender = join("@", ["noreply", "notify.cloudflare.com"])', TF)
+        # Access's, and the one of Lights' accounts on staging: no other, and never production's
+        self.assertIn('accounts_sender = join("@", ["sign-in", local.lights_accounts_stage_mail.domain])', TF)
+        self.assertIn('SENDER      = join(" ", [local.lights_test_mail.sender, local.lights_test_mail.accounts_sender])', worker)
+        self.assertIn('domain = "lights-mail.dolphin-labs.dev"', FILES["lights-accounts-stage-mail.tf"])
+
+    def test_the_accounts_service_gets_them_on_staging_alone(self):
+        readers = {p.name for p in (ROOT / "scripts").iterdir()
+                   if p.is_file() and "workers-stage-agents/lights-test-people" in p.read_text(errors="replace") and not p.name.startswith("test-")}
+        self.assertEqual(readers, {"workers-stage-secrets.sh"})
+        loader = (ROOT / "scripts/workers-stage-secrets.sh").read_text()
+        self.assertEqual(loader.count("workers-stage-agents/lights-test-people --query"), 1)
+        before = loader[: loader.index("workers-stage-agents/lights-test-people --query")]
+        self.assertIn('if [[ "$SITE" == lights-accounts ]]; then', before[before.rindex("\nif [["):])
 
     def test_one_literal_address_is_routed_and_nothing_of_email_routing_itself_is_touched(self):
         rule = block(TF, "cloudflare_email_routing_rule", "lights_test_inbox")

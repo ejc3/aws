@@ -195,8 +195,9 @@ export default {
     if (!ours(to, env)) return drop('address')
     if (message.rawSize > MOST_BYTES) return drop('size')
     const raw = await new Response(message.raw).text()
-    const why = whyNot(raw, env.SENDER)
-    if (why) return drop(why)
+    // One sender, or more with a space between (lights-test-people.tf): each judged whole, by its own domain's verdict.
+    const whys = env.SENDER.split(' ').map((sender) => whyNot(raw, sender))
+    if (whys.every(Boolean)) return drop(whys[0])
     // Zero-padded milliseconds: keys sort by when they came.
     const key = `${to}/${String(Date.now()).padStart(15, '0')}-${crypto.randomUUID()}`
     if (env.READER !== 'access') return void (await env.MAIL.put(key, raw, { expirationTtl: DAY }))

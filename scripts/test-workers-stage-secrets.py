@@ -119,6 +119,11 @@ if a.startswith("sts assume-role"):
     if os.environ.get("FAKE_ASSUME_MALFORMED"):
         print("None\tNone\tNone"); sys.exit(0)
     print("ASIAFAKEDOLPHIN\tfake-secret-key-0123\tfake-session-token-4567")
+elif "--secret-id workers-stage-agents/lights-test-people " in a:
+    p = os.environ.get("FAKE_PEOPLE")
+    if p is None or p == "DENIED":
+        sys.stderr.write("An error occurred (%s)\n" % ("ResourceNotFoundException" if p is None else "AccessDeniedException")); sys.exit(254)
+    print(p)
 elif "workers-stage/" in a:
     p = os.environ.get("FAKE_MANAGED_JSON" if "/terraform " in a + " " else "FAKE_STAGE_JSON")
     if p is None:
@@ -197,7 +202,7 @@ class LoaderTests(unittest.TestCase):
             flags_stop_json = json.dumps(self.FLAGS_STOP) if args[:1] == ("dolphin-labs",) else None
         env = dict(os.environ, PATH="%s:%s" % (self.tmp, os.environ["PATH"]), NPX_LOG=str(self.log),
                    NPX_STDIN=str(self.stdin), NPX_ENV=str(self.env), AWS_LOG=str(self.aws_log), AWS_PROFILE="example-profile")
-        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "FAKE_ASSUME_FAILS", "FAKE_ASSUME_MALFORMED", "AWS_DEFAULT_PROFILE", "FAKE_BROWSERBASE", "FAKE_TRACKING", "FAKE_FLAGS_STOP", "FAKE_APPLE"):
+        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "FAKE_ASSUME_FAILS", "FAKE_ASSUME_MALFORMED", "AWS_DEFAULT_PROFILE", "FAKE_BROWSERBASE", "FAKE_TRACKING", "FAKE_FLAGS_STOP", "FAKE_APPLE", "FAKE_PEOPLE"):
             env.pop(k, None)
         env.update(extra_env)
         for name, value in (("FAKE_STAGE_JSON", stage_json), ("FAKE_MANAGED_JSON", managed_json), ("FAKE_FLAGS_STOP", flags_stop_json)):
@@ -674,6 +679,45 @@ class LoaderTests(unittest.TestCase):
             r, out = self.run_loader("lights-accounts", stage_json=json.dumps(whole), **env)
             self.assertNotEqual(r.returncode, 0, out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
+
+    def test_lights_accounts_gets_the_made_up_people_of_the_test_site_from_where_terraform_drew_them(self):
+        kid = "lights-stage-2026-01-02"
+        whole = {"AWS_FEDERATION_SIGNING_KEYS": json.dumps([{"kid": kid, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-0123456789"}}]),
+                 "APP_TOKEN_KEY": kid + ":" + "ab" * 32}
+        drawn = ["lights-test+" + c * 32 + "@" + "dolphin-labs.dev" for c in "cdefghij"]
+        relays = [c + "1" + "@" + "privaterelay.appleid.com" for c in "klmno"]
+        for theirs in ([], relays[:4]):
+            held = {**whole, **({"TEST_ADDRESSES": " ".join(theirs)} if theirs else {})}
+            r, out = self.run_loader("lights-accounts", stage_json=json.dumps(held), FAKE_PEOPLE=json.dumps({"addresses": drawn}))
+            self.assertEqual(r.returncode, 0, out)
+            self.assertEqual(json.loads(self.stdin.read_text()), {**whole, "TEST_ADDRESSES": " ".join(theirs + drawn)})
+            for word in ("lights-test+", "privaterelay"):
+                self.assertNotIn(word, out + self.log.read_text())
+        self.assertIn("KEY=- PROFILE=example-profile", [c for c in self.aws_calls() if "lights-test-people" in c][0])
+        # switched off, they are not there
+        r, out = self.run_loader("lights-accounts", stage_json=json.dumps(whole))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), whole)
+        self.log.unlink()
+        # one of them has no place in the container, where somebody would have typed it
+        for held, people, why in (
+            ({**whole, "TEST_ADDRESSES": drawn[0]}, {"addresses": drawn}, "TEST_ADDRESSES is not one to twelve relay addresses"),
+            ({**whole, "TEST_ADDRESSES": " ".join(relays)}, {"addresses": drawn}, "would hold 13"),
+            (whole, {"addresses": []}, "does not hold the drawn addresses"),
+            (whole, {"addresses": [*drawn[:7], drawn[0]]}, "does not hold the drawn addresses"),
+            (whole, {"addresses": [*drawn[:7], "somebody" + "@" + "dolphin-labs.dev"]}, "does not hold the drawn addresses"),
+            (whole, {"other": drawn}, "does not hold the drawn addresses"),
+            (whole, "DENIED", "could not read workers-stage-agents/lights-test-people"),
+        ):
+            r, out = self.run_loader("lights-accounts", stage_json=json.dumps(held), FAKE_PEOPLE=people if people == "DENIED" else json.dumps(people))
+            self.assertNotEqual(r.returncode, 0, out)
+            self.assertIn(why, out)
+            for word in ("lights-test+", "privaterelay", "somebody"):
+                self.assertNotIn(word, out)
+        self.assertFalse(self.log.exists(), "wrangler must not run")
+        # and no other site hears of them
+        r, out = self.run_loader("imagine", stage_json=json.dumps({"A": "b"}), FAKE_PEOPLE=json.dumps({"addresses": drawn}))
+        self.assertEqual((r.returncode, json.loads(self.stdin.read_text())), (0, {"A": "b"}), out)
 
     def test_other_sites_never_assume_a_role(self):
         r, out = self.run_loader("imagine", stage_json=json.dumps({"A": "b"}))

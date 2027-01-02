@@ -1050,6 +1050,11 @@ There is no step by hand and no order: one apply. Its plan adds eighteen resourc
 `lights_mcp_stage_oidc`), each by one more policy. It shows no change to `cloudflare_email_routing_dns.dolphin` and none to Family's inboxes: stop
 if it does. **Before it,** see that the account has eight Zero Trust seats to spare: each of them who signs in takes one.
 
+**At Lights' accounts service** (so that an agent can be connected by their Lights account): apply, then
+`scripts/workers-stage-secrets.sh lights-accounts`, which puts the eight on that Worker's list. Its role at Amazon has to be allowed to mail
+`lights-test+*` at this domain, in dolphin-labs-hq/dolphin-aws, and its set's sending on; before that Amazon refuses, and nothing else changes. Load it
+again after one of them was replaced.
+
 **After the apply,** from a machine whose role may read the two containers:
 
 1. Signed out, the inbox leads to Access's sign-in (302), and with the agents' token a `GET` answers an empty 404:

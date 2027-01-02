@@ -1915,7 +1915,8 @@ Available if a task needs them; neither needs a key on disk.
   Rotate with `terraform apply -replace=cloudflare_zero_trust_access_service_token.workers_stage_agents`.
 - **Lights' made-up test people** (`lights-test-people.tf`), the same readers. `workers-stage-agents/lights-test-people` holds eight addresses
   (`addresses`) that may sign in to Lights' staging site and its agent server by the code Access mails them, and nowhere else. The codes
-  are read with the token above at `lights-test-inbox.dolphin-labs.dev` (README, "Lights' made-up test people"). Never attach their policy to
+  are read with the token above at `lights-test-inbox.dolphin-labs.dev` (README, "Lights' made-up test people"), as are those of Lights'
+  accounts service on staging, whose list they are put on by its loader alone. Never attach their policy to
   another application, put one of the addresses in `people/addresses`, or write one into a file, a pull request or a log.
 - **Turso API token**, metal boxes and the owner's nextjs-ct container. `turso/api-token` (us-west-1) holds the Turso platform API token (it can create
   and delete databases) (`dev-ai-services.tf`). Readable by dev-server-role, nextjs-dev-role (the owner's

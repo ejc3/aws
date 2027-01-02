@@ -47,6 +47,24 @@ describe('what is kept', () => {
     assert.deepEqual([...e.kept.values()][0].o, { expirationTtl: 86400 })
   })
 
+  it('keeps the mail of each of two senders, by that one’s own verdict, and of nobody else', async () => {
+    const two = () => ({ ...env(), SENDER: 'noreply@notify.example.net sign-in@family-mail.example.com' })
+    const other = (of) => `mx.cloudflare.net; dmarc=pass header.from=${of} policy.dmarc=none`
+    for (const [raw, kept] of [
+      [mail(), 1],
+      [mail({ from: 'noreply@notify.example.net', verdict: other('notify.example.net') }), 1],
+      // one's name with the other's verdict, both at once, and neither
+      [mail({ from: 'noreply@notify.example.net' }), 0],
+      [mail({ verdict: other('notify.example.net') }), 0],
+      [mail({ from: 'noreply@notify.example.net sign-in@family-mail.example.com' }), 0],
+      [mail({ from: 'somebody@example.org', verdict: other('example.org') }), 0],
+    ]) {
+      const e = two()
+      await arrive(e, raw)
+      assert.equal(e.kept.size, kept, raw)
+    }
+  })
+
   it('drops everything else', async () => {
     const forged = 'Authentication-Results: mx.cloudflare.net; dmarc=pass\r\n'
     for (const raw of [
