@@ -46,15 +46,16 @@ class NetworkTests(unittest.TestCase):
         self.assertNotIn("ipv6_cidr_blocks", rules[1])
         self.assertNotIn("22", sg)
         # The coordinator admits its DNS port (DnsTests) and, with aggregated streaming on, 443 for the EC2 half's
-        # aggregator (AggregatedTests); nothing else.
+        # aggregator (AggregatedTests), and with a standby the coordinator's port to its own group (CoordinatorTests); nothing
+        # else.
         coord = block('resource "aws_security_group" "fcvm_fleet_coordinator"')
         rules = re.findall(r"  ingress \{\n(.*?)\n  \}", coord, re.S)
         self.assertEqual(len(rules), 2, rules)
         for rule in rules:
             self.assertIn("from_port   = local.fcvm_fleet_dns_port", rule)
             self.assertIn("to_port     = local.fcvm_fleet_dns_port", rule)
-        self.assertEqual(sorted(re.findall(r'protocol    = "(\w+)"', coord)), ["tcp", "udp"])
-        self.assertEqual(coord.count('dynamic "ingress"'), 1, coord)
+        self.assertEqual(sorted(re.findall(r'protocol    = "(\w+)"', coord)), ["tcp", "tcp", "udp"])
+        self.assertEqual(coord.count('dynamic "ingress"'), 2, coord)
         self.assertIn("for_each = local.fcvm_fleet_aggregated ? [1] : []", coord)
         self.assertIn("from_port        = 443", coord)
         self.assertIn("to_port          = 443", coord)
@@ -987,6 +988,25 @@ class CoordinatorTests(unittest.TestCase):
         self.assertIn('fcvm_fleet_coordinator_running = local.fcvm_fleet_coordinator_enabled && local.fcvm_fleet_coordinator_tag != ""', TF)
         self.assertIn("image     = local.fcvm_fleet_coordinator_running ? nonsensitive(data.aws_ssm_parameter.fcvm_coordinator_release.value)", TF)
         self.assertIn("desired_count                      = local.fcvm_fleet_coordinator_running ? 1 : 0", block('resource "aws_ecs_service" "fcvm_fleet_coordinator"'))
+
+    def test_two_coordinators_run_at_once_only_with_a_standby_lease(self):
+        # ejc3/fcvm#3279: "standby" alone lets ECS start the new task beside the old one and opens the coordinator's port,
+        # to coordinator tasks only. With any other value a second task would act beside the first.
+        value = re.search(r'^  fcvm_fleet_coordinator_lease = "(.*)"$', TF, re.M).group(1)
+        self.assertIn(value, ("", "hold", "standby"))
+        standby = 'local.fcvm_fleet_coordinator_lease == "standby" ?'
+        svc = block('resource "aws_ecs_service" "fcvm_fleet_coordinator"')
+        self.assertIn(f"deployment_minimum_healthy_percent = {standby} 100 : 0\n", svc)
+        self.assertIn(f"deployment_maximum_percent         = {standby} 200 : 100\n", svc)
+        sg = block('resource "aws_security_group" "fcvm_fleet_coordinator"')
+        rules = re.findall(r'dynamic "ingress" \{\n    for_each = (.*?)\n(.*?)\n  \}', sg, re.S)
+        mine = [(when, body) for when, body in rules if "fcvm_fleet_coordinator_port" in body]
+        self.assertEqual([when for when, _ in mine], [f"{standby} [1] : []"])
+        self.assertRegex(mine[0][1], r"self +\= true")
+        self.assertNotIn("cidr_blocks", mine[0][1])
+        cmd = TF.split("fcvm_fleet_coordinator_command = concat(", 1)[1].split("\n  )\n", 1)[0]
+        self.assertIn('local.fcvm_fleet_coordinator_lease != "" ? ["--lease", local.fcvm_fleet_coordinator_lease] : []', cmd)
+        self.assertIn("--trust-cf-connecting-ip", cmd)
 
     def test_the_task_role_reaches_hosts_and_tiles_only(self):
         pol = block('resource "aws_iam_role_policy" "fcvm_fleet_coordinator_task"')
