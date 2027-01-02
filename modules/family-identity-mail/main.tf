@@ -53,6 +53,16 @@ variable "only_to" {
   }
 }
 
+variable "person" {
+  type        = string
+  default     = null
+  description = "One person's own address that it may mail beside only_to: exactly that one, and nobody else there. In no output."
+  validation {
+    condition     = var.person == null || (can(regex("^[a-z0-9._+-]+@([a-z0-9-]+\\.)+[a-z0-9-]+$", var.person)) && var.only_to != null)
+    error_message = "person must be one address in lower case, without a wildcard, and needs only_to."
+  }
+}
+
 variable "recipient_identity_arns" {
   type        = list(string)
   default     = []
@@ -90,7 +100,9 @@ data "aws_caller_identity" "current" {}
 
 locals {
   people = var.confirmed_people ? ["${split("identity/", var.sender.identity_arn)[0]}identity/*@*"] : []
-  issuer = split(":oidc-provider/", var.federation.oidc_provider_arn)[1]
+  # As a list only where there is a person: a single word stays one in the policy.
+  only_to = jsondecode(var.person == null ? jsonencode("*@${coalesce(var.only_to, "nobody.invalid")}") : jsonencode(["*@${coalesce(var.only_to, "nobody.invalid")}", var.person]))
+  issuer  = split(":oidc-provider/", var.federation.oidc_provider_arn)[1]
 
   # As modules/family-key-broker's trust: the service's own federation token, for this audience and subject.
   trust_policy = jsonencode({
@@ -124,13 +136,10 @@ locals {
           var.only_to == null ? null : "${split("identity/", var.sender.identity_arn)[0]}identity/${var.only_to}",
         ]), var.recipient_identity_arns, local.people)
         # `ForAllValues` alone also holds where no recipient is stated, so `Null` stands beside it.
-        Condition = merge(
-          { StringEquals = { "ses:FromAddress" = var.sender.from } },
-          var.only_to == null ? {} : {
-            "ForAllValues:StringLike" = { "ses:Recipients" = "*@${var.only_to}" }
-            Null                      = { "ses:Recipients" = "false" }
-          },
-        )
+        Condition = merge(concat([{ StringEquals = { "ses:FromAddress" = var.sender.from } }], [for to in [local.only_to] : {
+          "ForAllValues:StringLike" = { "ses:Recipients" = to }
+          Null                      = { "ses:Recipients" = "false" }
+        } if var.only_to != null])...)
       },
       {
         Sid       = "NothingElse"
@@ -138,14 +147,14 @@ locals {
         NotAction = "ses:SendEmail"
         Resource  = "*"
       },
-      ], var.only_to == null ? [] : [{
+      ], [for to in [local.only_to] : {
         # Also if somebody widens the statement above, or gives the role another one.
         Sid       = "NobodyElse"
         Effect    = "Deny"
         Action    = "ses:SendEmail"
         Resource  = "*"
-        Condition = { "ForAnyValue:StringNotLike" = { "ses:Recipients" = "*@${var.only_to}" } }
-    }])
+        Condition = { "ForAnyValue:StringNotLike" = { "ses:Recipients" = to } }
+    } if var.only_to != null])
   })
 }
 

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import test from "node:test";
-import { AGENTS, CONTAINER, google, make, newValue, review, signIn, testers } from "./costume-accounts-stage-key.mjs";
+import { AGENTS, CONTAINER, google, make, newValue, owner, review, signIn, testers } from "./costume-accounts-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const failed = (stderr) => ({ status: 254, stdout: "", stderr });
@@ -177,6 +177,29 @@ test("the test people's addresses go in on stdin beside the rest, in place of th
   const many = Array.from({ length: 13 }, (_, i) => relay(`tester${i}`)).join(" ");
   for (const bad of ["", "tester@example.com", `${relay("a")},${relay("b")}`, `${relay("a")} ${relay("a")}`, many])
     assert.throws(() => testers(bad, () => assert.fail("nothing is asked")), /not one to twelve different relay addresses/);
+});
+
+test("the owner's address is read from people/addresses, goes in on stdin beside the rest and is never shown", async () => {
+  const made = { ...JSON.parse(await newValue()), TEST_ADDRESSES: relay("tester1") };
+  const go = (people) => {
+    const calls = [];
+    const said = () => owner((args, input) => {
+      calls.push([args, input]);
+      if (args[0] !== "get-secret-value") return ok("v2\n");
+      return args.includes("people/addresses") ? ok(people) : versioned(made, "v1");
+    });
+    return { said, calls };
+  };
+  const { said, calls } = go(JSON.stringify({ owner: "Pat.Owner@example.com", family: ["other@example.com"] }));
+  const what = said();
+  assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "get-secret-value", "put-secret-value", "update-secret-version-stage"]);
+  assert.deepEqual(JSON.parse(calls[2][1]), { ...made, PERSON_ADDRESS: "pat.owner@example.com" });
+  assert.equal(JSON.stringify([calls.map(([args]) => args), what]).toLowerCase().includes("pat.owner"), false);
+  for (const bad of ["", "{}", '{"owner": ["pat@example.com"]}', '{"owner": "pat"}', '{"owner": "*@example.com"}', '{"owner": "pat@example.com, other@example.com"}']) {
+    const refused = go(bad);
+    assert.throws(refused.said, (e) => /no address of the owner's; nothing was stored/.test(e.message) && !e.message.includes("pat"));
+    assert.equal(refused.calls.length, 1);
+  }
 });
 
 test("overlapping sign-in and google writes refuse the stale writer instead of clobbering, and retry cleanly", async () => {

@@ -800,7 +800,7 @@ empty secret container `workers-stage/costume-accounts` waits for one of four sw
 5. Turn on `costume_accounts_stage_mail_enabled` and apply (attaches `costume-stage-identity-mail-guard` to the Dolphin account before making the role and sending domain). Give `env.costume` the output `costume_accounts_stage_mail`. The set's sending is off. To
    turn it on, in a session as the Dolphin account's administering role:
    `aws sesv2 put-configuration-set-sending-options --region us-west-1 --configuration-set-name costume-stage-accounts --sending-enabled`
-   (`--no-sending-enabled` stops it again). It can mail Amazon's mailbox simulator and nobody else.
+   (`--no-sending-enabled` stops it again). It can mail Amazon's mailbox simulator and the owner (`people/addresses`), and nobody else.
 6. Only once dolphin-labs' deploy check lets the Worker hold `GOOGLE_CLIENT_SECRET` (its `env.costume` entry in `services/identity/scripts/deploy-check.mjs`;
    before that, a loaded secret stops every deploy of it): Costume's staging web client is in Google's console ("Costume accounts, staging (web)", in
    testing, so its listed test users alone get in). Google shows a client's secret once, when it is made. Add a new secret to the client, copy
@@ -840,6 +840,17 @@ empty secret container `workers-stage/costume-accounts` waits for one of four sw
    read -rs A && printf %s "$A" | node scripts/costume-accounts-stage-key.mjs testers; unset A
    scripts/workers-stage-secrets.sh costume-accounts
    ```
+
+10. **The owner, the one real person who may sign in there,** by a code mailed to them. Only once dolphin-labs' deploy check lets the Worker hold `PERSON_ADDRESS`
+   (the same `env.costume` entry, for the same reason as step 6), that version is deployed, and the mail role's change is applied. Nobody types the address: the
+   script reads it from `people/addresses`, as the role does. Then turn on the set's sending (step 5's command):
+
+   ```bash
+   node scripts/costume-accounts-stage-key.mjs owner &&
+     scripts/workers-stage-secrets.sh costume-accounts
+   ```
+
+   To take it back: `--no-sending-enabled` stops the mail at once, and taking `PERSON_ADDRESS` out of the container and the Worker signs them out at the next renewal.
 
 ### Family's note key (staging)
 

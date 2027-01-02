@@ -189,8 +189,10 @@ class OwnTests(unittest.TestCase):
             self.assertRegex(call, r"(?m)^  account_id\s+= local\.dolphin_account_id$")
         self.assertIn('{ first = "us-west-1", second = "us-west-2" }', KEYS)
 
-    def test_the_mail_is_stopped_until_somebody_starts_it_and_goes_to_no_person(self):
+    def test_the_mail_is_stopped_until_somebody_starts_it_and_goes_to_one_person_alone(self):
         self.assertIn('only_to = "simulator.amazonses.com"', MAIL)
+        self.assertRegex(MAIL, r"(?m)^  person\s+= lower\(nonsensitive\(local\.people\.owner\)\)$")
+        self.assertEqual(re.findall(r"[\w.+-]+@(?!\$)[\w-]+\.\w+", MAIL), [], "no address is written here")
         call = block(MAIL, 'module "costume_identity_mail_stage"')
         self.assertRegex(call, r"only_to\s+= local\.costume_accounts_stage_mail\.only_to")
         self.assertRegex(call, r"configuration_set_arn = aws_sesv2_configuration_set\.costume_accounts_stage\[each\.key\]\.arn")

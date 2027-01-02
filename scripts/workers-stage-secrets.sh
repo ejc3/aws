@@ -410,11 +410,11 @@ if sys.argv[1] == "family-identity":
     if not whole:
         sys.exit("AWS_FEDERATION_SIGNING_KEYS is not a list of P-256 signing keys (scripts/family-identity-stage-key.mjs makes it)")
 if sys.argv[1] == "costume-accounts":
-    # Its two keys, the secret of its Google web client, the two of the sign-in in its app, the one shown address and those of the test people if they are there, and nothing else (costume-accounts-stage.tf). One made for the accounts of Family is refused: its name says whose it is.
+    # Its two keys, the secret of its Google web client, the two of the sign-in in its app, the one shown address, those of the test people and that of the owner if they are there, and nothing else (costume-accounts-stage.tf). One made for the accounts of Family is refused: its name says whose it is.
     ours = r"costume-stage-[0-9]{4}-[0-9]{2}-[0-9]{2}"
     app = {"OIDC_SIGNING_KEYS", "OIDC_SECRET"}
-    if set(merged) - {"GOOGLE_CLIENT_SECRET", "REVIEW_ADDRESS", "TEST_ADDRESSES"} - app != {"AWS_FEDERATION_SIGNING_KEYS", "APP_TOKEN_KEY"}:
-        sys.exit("workers-stage/costume-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold GOOGLE_CLIENT_SECRET, OIDC_SIGNING_KEYS, OIDC_SECRET, REVIEW_ADDRESS and TEST_ADDRESSES, and nothing else")
+    if set(merged) - {"GOOGLE_CLIENT_SECRET", "REVIEW_ADDRESS", "TEST_ADDRESSES", "PERSON_ADDRESS"} - app != {"AWS_FEDERATION_SIGNING_KEYS", "APP_TOKEN_KEY"}:
+        sys.exit("workers-stage/costume-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold GOOGLE_CLIENT_SECRET, OIDC_SIGNING_KEYS, OIDC_SECRET, REVIEW_ADDRESS, TEST_ADDRESSES and PERSON_ADDRESS, and nothing else")
     # its code is shown to whoever asks: only a made-up mailbox of the simulator of Amazon
     if "REVIEW_ADDRESS" in merged and not re.fullmatch(r"success\+[a-z0-9]{32}@simulator\.amazonses\.com", merged["REVIEW_ADDRESS"]):
         sys.exit("REVIEW_ADDRESS is not a made-up address at the mailbox simulator of Amazon (scripts/costume-accounts-stage-key.mjs review draws it)")
@@ -424,6 +424,10 @@ if sys.argv[1] == "costume-accounts":
         each = people.split(" ")
         if len(each) > 12 or len(set(each)) != len(each) or not all(re.fullmatch(r"[a-z0-9._-]{1,64}@privaterelay\.appleid\.com", a) for a in each):
             sys.exit("TEST_ADDRESSES is not one to twelve relay addresses of Apple (scripts/costume-accounts-stage-key.mjs testers stores them)")
+    # the one real person who is let in and mailed: one address, and none that is on another list
+    person = merged.get("PERSON_ADDRESS")
+    if person is not None and (not re.fullmatch(r"[a-z0-9._+-]+@([a-z0-9-]+\.)+[a-z0-9-]+", person) or person in (people or "").split(" ") or person == merged.get("REVIEW_ADDRESS")):
+        sys.exit("PERSON_ADDRESS is not the one address of the owner (scripts/costume-accounts-stage-key.mjs owner stores it)")
     if not re.fullmatch(r"GOCSPX-[A-Za-z0-9_-]{20,64}", merged.get("GOOGLE_CLIENT_SECRET", "GOCSPX-" + "-" * 28)):
         sys.exit("GOOGLE_CLIENT_SECRET is not the secret of a Google web client (scripts/costume-accounts-stage-key.mjs google stores it)")
     try:

@@ -86,6 +86,39 @@ run "to_one_domain_alone_and_with_the_set" {
   }
 }
 
+run "and_to_one_person_by_their_whole_address" {
+  command = plan
+  variables {
+    configuration_set_arn = "arn:aws:ses:us-west-1:111122223333:configuration-set/example"
+    only_to               = "test.example.com"
+    person                = "pat@example.net"
+  }
+  assert {
+    condition = jsonencode([for s in jsondecode(aws_iam_role_policy.mail.policy).Statement : [s.Effect, try(s.Condition["ForAllValues:StringLike"], s.Condition["ForAnyValue:StringNotLike"], null)]]) == jsonencode([
+      ["Allow", { "ses:Recipients" = ["*@test.example.com", "pat@example.net"] }],
+      ["Deny", null],
+      ["Deny", { "ses:Recipients" = ["*@test.example.com", "pat@example.net"] }],
+    ])
+    error_message = "That one address beside the domain, in what is allowed and in what is refused, and nobody else at theirs."
+  }
+}
+
+run "a_person_is_no_wildcard" {
+  command = plan
+  variables {
+    configuration_set_arn = "arn:aws:ses:us-west-1:111122223333:configuration-set/example"
+    only_to               = "test.example.com"
+    person                = "*@example.net"
+  }
+  expect_failures = [var.person]
+}
+
+run "a_person_is_only_beside_a_domain" {
+  command = plan
+  variables { person = "pat@example.net" }
+  expect_failures = [var.person]
+}
+
 run "one_domain_needs_the_set" {
   command = plan
   variables { only_to = "test.example.com" }

@@ -4,8 +4,9 @@
 # modules/family-identity-mail's: one call, from one address, with one configuration set, to one domain. The domain is Costume's own,
 # apart from Family's, in the Dolphin account.
 #
-# It may mail Amazon's own mailbox simulator and nobody else: Costume has no test inbox yet, and the service never sends staging's mail
-# to a person. A test inbox for Costume changes local.costume_accounts_stage_mail.only_to.
+# It may mail Amazon's own mailbox simulator and one person, the owner, who uses the app's first builds (their word of 2 January 2027: "It's
+# okay if just me"). Theirs is the `owner` of people/addresses (people.tf), by the whole address, and it is written nowhere here. The service mails them
+# only while it holds the same address as its secret PERSON_ADDRESS (scripts/costume-accounts-stage-key.mjs owner).
 #
 # THE SWITCH. The set's sending is made OFF, and Terraform leaves that field alone afterwards, as Family's (family-identity-mail.tf).
 
@@ -211,6 +212,7 @@ module "costume_identity_mail_stage" {
   }
   configuration_set_arn = aws_sesv2_configuration_set.costume_accounts_stage[each.key].arn
   only_to               = local.costume_accounts_stage_mail.only_to
+  person                = lower(nonsensitive(local.people.owner))
   federation = {
     oidc_provider_arn = each.value.broker.oidc_provider_arn
     audience          = each.value.broker.audience
