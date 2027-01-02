@@ -173,8 +173,10 @@ jobs:
           node --test scripts/test-lights-accounts-stage-key.mjs
       - name: "Family staging MCP: both switches off by default, the family allowlist only, an administration-only container, no address or value in a file (family-mcp-stage.tf)"
         run: python3 -S -B scripts/test-family-mcp-stage.py
-      - name: "Lights staging MCP: nothing routed yet, the family allowlist only, an administration-only container, no address or value in a file (lights-mcp-stage.tf)"
+      - name: "Lights staging MCP: nothing routed yet, the family allowlist and the test people only, an administration-only container, no address or value in a file (lights-mcp-stage.tf)"
         run: python3 -S -B scripts/test-lights-mcp-stage.py
+      - name: "Lights' made-up test people: eight drawn addresses, let in to two staging applications and nowhere else, their mail for our agents' token alone, one switch takes it back (lights-test-people.tf)"
+        run: python3 -S -B scripts/test-lights-test-people.py
       - name: "Lights production MCP: nothing routed yet, a sign-in, storage and shared secret of its own, admitting whom the production page admits, and a loader for its container alone (lights-mcp-prod.tf)"
         run: python3 -S -B scripts/test-lights-mcp-prod.py
       - name: the Lights phone's sign-in skips Access only on /api/v1/*, and its key stays in the Lights container
