@@ -45,24 +45,26 @@ tmux SERVER (one per USER: the socket lives in the user's own private
 ```
 
 **Per-user servers.** Every account on a box (colton, connor, colin, ejc3, …, and ubuntu
-on the metal hosts) gets its own tmux server, and it is visible only to that account:
+on the metal hosts) keeps its tmux socket directory under its own home:
 
-- the socket directory is `~/.local/state/tmux` (created 0700 at provisioning), and tmux
-  puts its `tmux-<uid>` socket subdirectory inside it with mode 0700 — no other user can
-  list, attach to, or kill that account's sessions, even on a shared host;
-- it is set in three places so everything meets in the same server: `~/.zshrc`
-  (`export TMUX_TMPDIR="$HOME/.local/state/tmux"`), the `claude-rc@<user>.service` unit
-  (`Environment=TMUX_TMPDIR=…`, which `agents-start` also exports for its `zsh -c` launch
-  shell), and the metal `fcvm-claude-rc.service` / `fcvm-claude-active-repos` pair for
-  ubuntu — plus the `claude-rc-ensure` repair helper, which passes it through its
-  `sudo -u … tmux` calls;
-- the guarantee is mutual: nobody can see your sessions, and you cannot see anyone else's —
-  a mistake (or an agent) in one account's server cannot touch another account's windows.
+- the socket directory is `~/.local/state/tmux` (mode `0700`, owned by the account), and
+  tmux creates its `tmux-<uid>` socket subdirectory inside it with mode `0700`;
+- while tmux already creates `/tmp/tmux-<uid>` with mode `0700` and `nextjs-ct` already
+  isolates `/tmp` per container, keeping the socket directory under `$HOME` avoids shared
+  `/tmp` visibility and pre-creation issues on multi-user hosts and keeps long-lived sockets
+  out of 7-day `systemd-tmpfiles` `/tmp` cleanup;
+- one shared resolver (`~/.config/tmux-tmpdir.sh`, sourced from `~/.zshenv`, `~/.zshrc`,
+  `~/.bashrc`, and `~/.profile`) sets `TMUX_TMPDIR` across interactive shells, non-interactive
+  SSH (`cmux`), bash, and `machinectl shell`, matching `agents-start`, `fcvm-claude-active-repos`,
+  `claude-rc-ensure`, `agent-session-sync`, `agent-claude-retire`, `opencode-seed-session`,
+  `dev-box-triage.sh`, and the live-session upgrade guard in `dev-bin-update.sh`.
 
-Migrating: boxes pick this up when their user-data runs (instance recreation or a
-re-provisioning apply). A server still running from `/tmp/tmux-<uid>` keeps working until
-then; both models can coexist on one box during the rollover, but sessions always meet in
-whichever socket directory their launching environment had.
+**Zero-split-brain migration:** live boxes do not restart tmux when this deploys. While a
+pre-migration server is still answering on `/tmp/tmux-<uid>/default` (and no socket exists in
+`~/.local/state/tmux` yet), every shell and helper automatically keeps `TMUX_TMPDIR=/tmp` so
+existing sessions, `t-claude`, Remote Control repair, repo auto-launch, idle retirement, and
+OpenCode seeding stay attached to the same server. Once a box reboots (or that `/tmp` server
+exits), new sessions automatically start in `~/.local/state/tmux`.
 
 ## t-claude — launch / organize claude in tmux
 

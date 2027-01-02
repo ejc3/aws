@@ -123,18 +123,18 @@ while IFS='|' read -r repo tag prefix bins dir svc vercmd marker pins <&3; do
   # the binary under a running server bumps the client-server protocol, so a later
   # `tmux attach` fails with "protocol version mismatch" and the phone user loses access
   # to their sessions. Defer while any server is up. NOTE: this updater runs as ROOT,
-  # but the sessions belong to the ubuntu user, whose server socket lives in
-  # /tmp/tmux-1000/ -- `tmux list-sessions` as root looks in /tmp/tmux-0/ and sees
-  # nothing. Probe each real user's socket dir explicitly, as that user.
+  # so probe each real user's socket dir explicitly as that user -- scanning both the
+  # legacy /tmp/tmux-* location and the per-user ~/.local/state/tmux/tmux-* location.
   case "$prefix" in tmux|tmux-scroll)
     deferred=0
     client="$dir/$${bins%% *}"
-    for sockdir in /tmp/tmux-*; do
+    for sockdir in /tmp/tmux-* /home/*/.local/state/tmux/tmux-*; do
       [ -d "$sockdir" ] || continue
       uid=$(basename "$sockdir" | sed "s/^tmux-//")
       case "$uid" in ""|*[!0-9]*) continue ;; esac
       owner=$(stat -c %U "$sockdir" 2>/dev/null) || continue
-      if sudo -u "$owner" "$client" list-sessions >/dev/null 2>&1 </dev/null; then
+      tdir=$(dirname "$sockdir")
+      if sudo -u "$owner" env TMUX_TMPDIR="$tdir" "$client" list-sessions >/dev/null 2>&1 </dev/null; then
         echo "bin-update[$prefix]: user $owner has live sessions; deferring to avoid a"
         echo "                     protocol-mismatch lockout (retries next run)"
         deferred=1; break

@@ -482,7 +482,13 @@ cat > /usr/local/bin/claude-rc-ensure <<'RCENSURE'
 set -uo pipefail
 WHO="$${1:?usage: claude-rc-ensure <user>}"
 H="/home/$WHO"
-tm() { sudo -u "$WHO" -H env HOME="$H" TMUX_TMPDIR="$H/.local/state/tmux" tmux "$@" 2>/dev/null; }
+U_UID=$(id -u "$WHO" 2>/dev/null || echo "")
+TMUX_DIR="$H/.local/state/tmux"
+if [ -n "$U_UID" ] && [ ! -S "$TMUX_DIR/tmux-$U_UID/default" ] && [ -S "/tmp/tmux-$U_UID/default" ] \
+   && sudo -u "$WHO" -H env HOME="$H" TMUX_TMPDIR=/tmp tmux list-sessions >/dev/null 2>&1; then
+  TMUX_DIR=/tmp
+fi
+tm() { sudo -u "$WHO" -H env HOME="$H" TMUX_TMPDIR="$TMUX_DIR" tmux "$@" 2>/dev/null; }
 # EVERY window, not just the first (fixed 2026-09-25 by Claude): agents-start can launch more
 # than one managed claude per user (~/.config/agent-extra-dirs), and the first-window-only
 # version never looked at the others. Each window is judged on its own screen and rate-limited
@@ -1409,11 +1415,21 @@ cat > /usr/local/bin/agents-start <<'AGENTS'
 set -uo pipefail
 WHO="$1"
 export HOME="/home/$WHO"
-# This user's tmux server: private socket directory under their own home (same one
-# ~/.zshrc and the claude-rc@ unit use), so the sessions agents-start launches are
-# visible only to this user.
-export TMUX_TMPDIR="/home/$WHO/.local/state/tmux"
-mkdir -p -m 700 "$TMUX_TMPDIR"
+# This user's tmux server: private socket directory under their own home (falling back to /tmp
+# only while a pre-migration server is still live in /tmp/tmux-<uid>/default).
+if [ -f "$HOME/.config/tmux-tmpdir.sh" ]; then
+  . "$HOME/.config/tmux-tmpdir.sh"
+else
+  _tmux_uid=$(id -u)
+  if [ ! -S "$HOME/.local/state/tmux/tmux-$_tmux_uid/default" ] && [ -S "/tmp/tmux-$_tmux_uid/default" ] \
+     && TMUX_TMPDIR=/tmp tmux list-sessions >/dev/null 2>&1; then
+    export TMUX_TMPDIR=/tmp
+  else
+    mkdir -p "$HOME/.local/state/tmux" && chmod 700 "$HOME/.local/state/tmux"
+    export TMUX_TMPDIR="$HOME/.local/state/tmux"
+  fi
+  unset _tmux_uid
+fi
 WORKDIR="$(/usr/local/bin/agent-dir "$WHO")"
 # Every selected folder, even if Claude is retired there, for codex-seed@<user>.
 DIRS_STATE="$HOME/.local/state/agents-start"
@@ -1491,7 +1507,6 @@ Type=oneshot
 RemainAfterExit=yes
 User=%i
 Environment=HOME=/home/%i
-Environment=TMUX_TMPDIR=/home/%i/.local/state/tmux
 Environment=TERM=xterm-256color
 WorkingDirectory=/home/%i
 ExecStart=/usr/local/bin/agents-start %i

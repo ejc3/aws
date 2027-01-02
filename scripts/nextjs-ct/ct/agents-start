@@ -6,11 +6,21 @@
 set -uo pipefail
 WHO="$1"
 export HOME="/home/$WHO"
-# This user's tmux server: private socket directory under their own home (same one
-# ~/.zshrc and the claude-rc@ unit use), so the sessions agents-start launches are
-# visible only to this user.
-export TMUX_TMPDIR="/home/$WHO/.local/state/tmux"
-mkdir -p -m 700 "$TMUX_TMPDIR"
+# This user's tmux server: private socket directory under their own home (falling back to /tmp
+# only while a pre-migration server is still live in /tmp/tmux-<uid>/default).
+if [ -f "$HOME/.config/tmux-tmpdir.sh" ]; then
+  . "$HOME/.config/tmux-tmpdir.sh"
+else
+  _tmux_uid=$(id -u)
+  if [ ! -S "$HOME/.local/state/tmux/tmux-$_tmux_uid/default" ] && [ -S "/tmp/tmux-$_tmux_uid/default" ] \
+     && TMUX_TMPDIR=/tmp tmux list-sessions >/dev/null 2>&1; then
+    export TMUX_TMPDIR=/tmp
+  else
+    mkdir -p "$HOME/.local/state/tmux" && chmod 700 "$HOME/.local/state/tmux"
+    export TMUX_TMPDIR="$HOME/.local/state/tmux"
+  fi
+  unset _tmux_uid
+fi
 WORKDIR="$(/usr/local/bin/agent-dir "$WHO")"
 # Every selected folder, even if Claude is retired there, for codex-seed@<user>.
 DIRS_STATE="$HOME/.local/state/agents-start"

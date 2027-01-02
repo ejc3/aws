@@ -336,6 +336,25 @@ fi
 OPENCODE
   opencode_setup      = "sudo -u ubuntu -H bash <<'OPENCODESETUP' || echo \"WARNING: opencode setup failed\"\n${local.opencode_user_setup}OPENCODESETUP\n"
 
+  # Per-user tmux socket directory (~/.local/state/tmux, mode 0700).
+  # Written to ~/.config/tmux-tmpdir.sh and sourced from ~/.zshenv, ~/.zshrc, ~/.bashrc, and ~/.profile
+  # so interactive shells, non-interactive SSH (cmux), bash, and machinectl shell all resolve to the same
+  # server. While a pre-migration server is still live in /tmp/tmux-<uid>/default and none exists in
+  # ~/.local/state/tmux yet, it keeps /tmp so running hosts/containers never split-brain before reboot.
+  tmux_tmpdir_sh = <<-TMUXSH
+# Per-user tmux socket directory (~/.local/state/tmux, mode 0700).
+_tmux_uid=$(id -u)
+_tmux_priv="$HOME/.local/state/tmux"
+if [ ! -S "$_tmux_priv/tmux-$_tmux_uid/default" ] && [ -S "/tmp/tmux-$_tmux_uid/default" ] \
+   && TMUX_TMPDIR=/tmp PATH="$PATH:$HOME/.local/bin:/usr/local/bin" tmux list-sessions >/dev/null 2>&1; then
+  export TMUX_TMPDIR=/tmp
+else
+  mkdir -p "$_tmux_priv" 2>/dev/null && chmod 700 "$_tmux_priv" 2>/dev/null || true
+  export TMUX_TMPDIR="$_tmux_priv"
+fi
+unset _tmux_uid _tmux_priv
+TMUXSH
+
   # Per-user interactive shell environment: starship, fzf, atuin, zsh plugins, .zshrc,
   # .tmux.conf and t-claude. Deliberately user-AGNOSTIC -- every path is ~-relative, so
   # the same body sets up whichever account runs it. dev boxes run it for ubuntu; the
@@ -344,10 +363,16 @@ OPENCODE
   user_shell_env = <<-USERENV
 set -e
 mkdir -p ~/.local/bin ~/.config ~/.zsh
-# Per-user tmux server: the socket directory lives under the user's own home, so each
-# account's tmux server is visible only to that account (tmux makes its tmux-<uid>
-# socket subdirectory 0700; nothing under a 0750 home is reachable by other users).
-mkdir -p -m 700 ~/.local/state/tmux
+mkdir -p ~/.local/state/tmux && chmod 700 ~/.local/state/tmux
+cat > ~/.config/tmux-tmpdir.sh << 'TMUXSH'
+${local.tmux_tmpdir_sh}TMUXSH
+chmod 644 ~/.config/tmux-tmpdir.sh
+for _rc in ~/.zshenv ~/.bashrc ~/.profile; do
+  touch "$_rc"
+  grep -qxF '[ -f "$HOME/.config/tmux-tmpdir.sh" ] && . "$HOME/.config/tmux-tmpdir.sh"' "$_rc" \
+    || printf '%s\n' '[ -f "$HOME/.config/tmux-tmpdir.sh" ] && . "$HOME/.config/tmux-tmpdir.sh"' >> "$_rc"
+done
+unset _rc
 curl -sS https://starship.rs/install.sh | sh -s -- -y -b ~/.local/bin
 cat > ~/.config/starship.toml << 'TOML'
 format = "$directory$git_branch$git_status$character"
@@ -372,10 +397,7 @@ ATUINHOOKS
 [ -d ~/.zsh/zsh-syntax-highlighting ] || git clone https://github.com/zsh-users/zsh-syntax-highlighting ~/.zsh/zsh-syntax-highlighting
 cat > ~/.zshrc << 'ZSH'
 export PATH="$HOME/.local/bin:$HOME/.atuin/bin:$HOME/.cargo/bin:$HOME/.opencode/bin:$PATH"
-# Own tmux server, private to this account: the socket directory is under $HOME (tmux's
-# tmux-<uid> socket subdirectory is 0700), so no other user can list, attach to, or
-# kill this account's sessions. Matches the claude-rc@ unit and agents-start.
-export TMUX_TMPDIR="$HOME/.local/state/tmux"
+[ -f "$HOME/.config/tmux-tmpdir.sh" ] && . "$HOME/.config/tmux-tmpdir.sh"
 # No CARGO_TARGET_DIR here. One target directory shared by every checkout lets cargo take a
 # sibling worktree's test binary for fresh and run code from the wrong checkout (ejc3/fcvm
 # CLAUDE.md, "Never share CARGO_TARGET_DIR across worktrees"). Each repository routes its own

@@ -1855,5 +1855,66 @@ wait "$child"
         self.assertFalse(self.log.read_text())
 
 
+class PerUserTmuxServerTests(unittest.TestCase):
+    """Offline tests for per-user TMUX_TMPDIR resolution and split-brain-free migration (#1858)."""
+
+    def test_tmux_tmpdir_snippet_prefers_private_0700_and_falls_back_to_live_legacy(self):
+        import socket as sockmod
+        dev_ud = (ROOT / "dev-user-data.tf").read_text()
+        snippet = dev_ud.split("  tmux_tmpdir_sh = <<-TMUXSH\n", 1)[1].split("\nTMUXSH\n", 1)[0]
+        with tempfile.TemporaryDirectory(prefix="test-tmux-sh.") as td:
+            home = Path(td) / "home"
+            legacy_tmp = Path(td) / "tmp"
+            stubs = Path(td) / "bin"
+            home.mkdir()
+            legacy_tmp.mkdir()
+            stubs.mkdir()
+            uid = os.getuid()
+            # Pre-create loose mode to verify chmod 700 tightens it.
+            (home / ".local/state/tmux").mkdir(parents=True)
+            (home / ".local/state/tmux").chmod(0o755)
+            sh = snippet.replace("/tmp/tmux-", f"{legacy_tmp}/tmux-").replace("TMUX_TMPDIR=/tmp", f"TMUX_TMPDIR={legacy_tmp}")
+
+            # 1. No legacy socket -> private dir, tightened to 0700.
+            r = subprocess.run(["bash", "-c", f"{sh}\nprintf '%s' \"$TMUX_TMPDIR\""],
+                               env={"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin"},
+                               capture_output=True, text=True, check=True)
+            self.assertEqual(r.stdout, str(home / ".local/state/tmux"))
+            self.assertEqual(os.stat(home / ".local/state/tmux").st_mode & 0o777, 0o700)
+
+            # 2. Live legacy socket -> stays on legacy_tmp (zero split-brain).
+            (stubs / "tmux").write_text("#!/bin/sh\nexit 0\n")
+            (stubs / "tmux").chmod(0o755)
+            leg_dir = legacy_tmp / f"tmux-{uid}"
+            leg_dir.mkdir(mode=0o700)
+            s = sockmod.socket(sockmod.AF_UNIX, sockmod.SOCK_STREAM)
+            try:
+                s.bind(str(leg_dir / "default"))
+                r2 = subprocess.run(["bash", "-c", f"{sh}\nprintf '%s' \"$TMUX_TMPDIR\""],
+                                    env={"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin"},
+                                    capture_output=True, text=True, check=True)
+                self.assertEqual(r2.stdout, str(legacy_tmp))
+
+                # 3. Stale legacy socket (tmux list-sessions fails) -> switches to private dir.
+                (stubs / "tmux").write_text("#!/bin/sh\nexit 1\n")
+                r3 = subprocess.run(["bash", "-c", f"{sh}\nprintf '%s' \"$TMUX_TMPDIR\""],
+                                    env={"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin"},
+                                    capture_output=True, text=True, check=True)
+                self.assertEqual(r3.stdout, str(home / ".local/state/tmux"))
+            finally:
+                s.close()
+
+    def test_claude_rc_ensure_and_shell_rc_files_wire_tmux_tmpdir(self):
+        dev_ud = (ROOT / "dev-user-data.tf").read_text()
+        for rc in ("~/.zshenv", "~/.bashrc", "~/.profile"):
+            self.assertIn(rc, dev_ud)
+        ensure = (ROOT / "scripts/nextjs-ct/ct/claude-rc-ensure").read_text()
+        self.assertIn('TMUX_TMPDIR="$TMUX_DIR"', ensure)
+        self.assertIn("TMUX_TMPDIR=/tmp tmux list-sessions", ensure)
+        metal = (ROOT / "claude-remote-control.tf").read_text()
+        self.assertIn("sudo -u ubuntu -H bash -c", metal)
+        self.assertNotIn("install -d -m 700 -o ubuntu -g ubuntu /home/ubuntu/.local/state/tmux", metal)
+
+
 if __name__ == "__main__":
     unittest.main(buffer=True)

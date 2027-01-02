@@ -96,14 +96,21 @@ grep -qxF '[ -f ~/.config/fcvm-t-claude.zsh ] && source ~/.config/fcvm-t-claude.
   /home/ubuntu/.zshrc \
   || printf '%s\n' '[ -f ~/.config/fcvm-t-claude.zsh ] && source ~/.config/fcvm-t-claude.zsh' \
     >> /home/ubuntu/.zshrc
-# ubuntu's tmux server lives in its own private socket directory -- the same one the boot
-# unit and the launcher set -- so an interactive t-claude and the boot-launched sessions
-# meet in the same server, and no other user can list, attach to, or kill ubuntu's
-# sessions.
-install -d -m 700 -o ubuntu -g ubuntu /home/ubuntu/.local/state/tmux
-grep -qxF 'export TMUX_TMPDIR="$HOME/.local/state/tmux"' /home/ubuntu/.zshrc \
-  || printf '%s\n' 'export TMUX_TMPDIR="$HOME/.local/state/tmux"' >> /home/ubuntu/.zshrc
-chown ubuntu:ubuntu /home/ubuntu/.zshrc
+# ubuntu's tmux server lives in its own private socket directory (~/.local/state/tmux, mode 0700),
+# falling back to /tmp only while a pre-migration /tmp/tmux-<uid> server is still live. Created as
+# ubuntu so intermediate parent directories under /home/ubuntu are never root-owned.
+sudo -u ubuntu -H bash -c 'mkdir -p "$HOME/.config" "$HOME/.local/state/tmux" && chmod 700 "$HOME/.local/state/tmux"'
+cat > /home/ubuntu/.config/tmux-tmpdir.sh <<'TMUXSH'
+${local.tmux_tmpdir_sh}TMUXSH
+chown ubuntu:ubuntu /home/ubuntu/.config/tmux-tmpdir.sh
+chmod 644 /home/ubuntu/.config/tmux-tmpdir.sh
+for _rc in /home/ubuntu/.zshenv /home/ubuntu/.zshrc /home/ubuntu/.bashrc /home/ubuntu/.profile; do
+  sudo -u ubuntu -H touch "$_rc"
+  grep -qxF '[ -f "$HOME/.config/tmux-tmpdir.sh" ] && . "$HOME/.config/tmux-tmpdir.sh"' "$_rc" \
+    || printf '%s\n' '[ -f "$HOME/.config/tmux-tmpdir.sh" ] && . "$HOME/.config/tmux-tmpdir.sh"' >> "$_rc"
+  chown ubuntu:ubuntu "$_rc"
+done
+unset _rc
 
 # Launch the folders with session activity in the last 30 days (owner, 2026-10-13): a person prompted
 # a Claude conversation there, or it was marked for interactive use (claude-interactive in its git dir).
@@ -115,11 +122,15 @@ cat > /usr/local/bin/fcvm-claude-active-repos <<'LAUNCHER'
 set -uo pipefail
 
 export HOME=/home/ubuntu
-# ubuntu's own tmux server, private socket directory under its home (matches the unit's
-# Environment and the .zshrc export): visible only to ubuntu.
-export TMUX_TMPDIR=/home/ubuntu/.local/state/tmux
-mkdir -p -m 700 "$TMUX_TMPDIR"
 export PATH=/home/ubuntu/.local/bin:/home/ubuntu/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+# ubuntu's own tmux server (private ~/.local/state/tmux, falling back to /tmp only while a live
+# pre-migration server still holds /tmp/tmux-<uid>/default).
+if [ -f "$HOME/.config/tmux-tmpdir.sh" ]; then
+  . "$HOME/.config/tmux-tmpdir.sh"
+else
+  mkdir -p "$HOME/.local/state/tmux" && chmod 700 "$HOME/.local/state/tmux"
+  export TMUX_TMPDIR="$HOME/.local/state/tmux"
+fi
 STATE="$HOME/.local/state/fcvm-claude"
 REPOS=$(mktemp)
 trap 'rm -f "$REPOS"' EXIT
@@ -282,7 +293,6 @@ Type=oneshot
 RemainAfterExit=yes
 User=ubuntu
 Environment=HOME=/home/ubuntu
-Environment=TMUX_TMPDIR=/home/ubuntu/.local/state/tmux
 Environment=TERM=xterm-256color
 Environment=PATH=/home/ubuntu/.local/bin:/home/ubuntu/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/home/ubuntu

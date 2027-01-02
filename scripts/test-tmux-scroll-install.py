@@ -195,12 +195,13 @@ class TmuxScrollInstallTests(unittest.TestCase):
 class PrebuiltBinaryUpdaterTests(unittest.TestCase):
     """The weekly updater on the metal boxes, run for real against stubbed releases."""
 
-    def run_updater(self, payload=GENUINE, installed=None, live_session=False, pinned_sha=None, arch="aarch64"):
+    def run_updater(self, payload=GENUINE, installed=None, live_session=False, live_home_session=False,
+                    pinned_sha=None, arch="aarch64"):
         tmp = Path(tempfile.mkdtemp(prefix="test-bin-update."))
         self.addCleanup(subprocess.run, ["rm", "-rf", str(tmp)])
         bindir, usrbin, stubs = tmp / "usr-local-bin", tmp / "usr-bin", tmp / "stubs"
-        socks, state, assets = tmp / "socks", tmp / "state", tmp / "assets"
-        for d in (bindir, usrbin, stubs, socks, state, assets):
+        socks, home_socks, state, assets = tmp / "socks", tmp / "home-socks", tmp / "state", tmp / "assets"
+        for d in (bindir, usrbin, stubs, socks, home_socks, state, assets):
             d.mkdir()
 
         # One release tarball per asset prefix, so every row in the real table resolves.
@@ -236,12 +237,14 @@ class PrebuiltBinaryUpdaterTests(unittest.TestCase):
         if installed is not None:
             (bindir / "tmux-scroll").write_bytes(installed)
             (bindir / "tmux-scroll").chmod(0o755)
-        if live_session:
+        if live_session or live_home_session:
             # A server is up: the client answers `list-sessions`, which is the updater's probe.
-            (socks / "tmux-1000").mkdir()
+            target_socks = home_socks if live_home_session else socks
+            (target_socks / "tmux-1000").mkdir()
             for name in ("tmux-scroll", "tmux"):
                 (bindir / name).write_bytes(
-                    b'#!/bin/sh\n[ "$1" = list-sessions ] && exit 0\n[ "$1" = -V ] && echo "tmux next-3.8"\nexit 0\n')
+                    f'#!/bin/sh\nif [ "$1" = list-sessions ]; then [ "$TMUX_TMPDIR" = "{target_socks}" ] && exit 0 || exit 1; fi\n'
+                    f'[ "$1" = -V ] && echo "tmux next-3.8"\nexit 0\n'.encode())
                 (bindir / name).chmod(0o755)
 
         script = SELFUPDATE.split("  bin_update = <<-EOT\n", 1)[1].split("\nEOT\n", 1)[0]
@@ -249,7 +252,9 @@ class PrebuiltBinaryUpdaterTests(unittest.TestCase):
         for original, replacement in (("${local.tmux_scroll_tag}", RELEASE),
                                       ("${local.tmux_scroll_sha256_aarch64}", pinned_sha or tar_sha), ("$${", "${"),
                                       ("/usr/local/bin", str(bindir)), ("/usr/bin", str(usrbin)),
-                                      ("/var/lib/dev-bin-update", str(state)), ("/tmp/tmux-*", f"{socks}/tmux-*")):
+                                      ("/var/lib/dev-bin-update", str(state)),
+                                      ("/tmp/tmux-*", f"{socks}/tmux-*"),
+                                      ("/home/*/.local/state/tmux/tmux-*", f"{home_socks}/tmux-*")):
             script = script.replace(original, replacement)
         env = dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}")
         proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=120)
@@ -283,6 +288,12 @@ class PrebuiltBinaryUpdaterTests(unittest.TestCase):
         """Swapping a tmux binary under a live server locks its sessions out on the next
         attach (protocol mismatch), so both tmux rows must wait, not just the original one."""
         proc, _, _ = self.run_updater(live_session=True)
+        deferred = [l for l in proc.stdout.splitlines() if "has live sessions" in l]
+        self.assertTrue(any("[tmux-scroll]" in l for l in deferred), proc.stdout[-1500:])
+        self.assertTrue(any("[tmux]" in l for l in deferred), proc.stdout[-1500:])
+
+    def test_an_update_is_deferred_while_a_per_user_home_server_is_live(self):
+        proc, _, _ = self.run_updater(live_home_session=True)
         deferred = [l for l in proc.stdout.splitlines() if "has live sessions" in l]
         self.assertTrue(any("[tmux-scroll]" in l for l in deferred), proc.stdout[-1500:])
         self.assertTrue(any("[tmux]" in l for l in deferred), proc.stdout[-1500:])

@@ -174,7 +174,7 @@ say "  (~125 MB/s sustained with writes near zero = paging, not a runaway proces
 hdr "Claude Remote Control"
 if ssh_box true; then
   for u in "${USERS[@]}"; do
-    st=$(ssh_box "sudo -u $u -H env HOME=/home/$u tmux capture-pane -p -t \$(sudo -u $u -H env HOME=/home/$u tmux list-windows -a -F '#{window_id}' 2>/dev/null | head -1) 2>/dev/null | grep -oE '/rc [a-z]+' | tail -1")
+    st=$(ssh_box "u_uid=\$(id -u $u 2>/dev/null || echo 1000); td=/home/$u/.local/state/tmux; [ ! -S \"\$td/tmux-\$u_uid/default\" ] && [ -S \"/tmp/tmux-\$u_uid/default\" ] && td=/tmp; sudo -u $u -H env HOME=/home/$u TMUX_TMPDIR=\"\$td\" tmux capture-pane -p -t \$(sudo -u $u -H env HOME=/home/$u TMUX_TMPDIR=\"\$td\" tmux list-windows -a -F '#{window_id}' 2>/dev/null | head -1) 2>/dev/null | grep -oE '/rc [a-z]+' | tail -1")
     printf '  %-7s %s\n' "$u" "${st:-no session}"
   done
   say "  /rc failed during an Anthropic incident is THEIRS. Do not restart the unit:"

@@ -13,7 +13,6 @@ Type=oneshot
 RemainAfterExit=yes
 User=%i
 Environment=HOME=/home/%i
-Environment=TMUX_TMPDIR=/home/%i/.local/state/tmux
 Environment=TERM=xterm-256color
 WorkingDirectory=/home/%i
 ExecStart=/usr/local/bin/agents-start %i
