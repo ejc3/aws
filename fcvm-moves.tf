@@ -26,7 +26,7 @@ locals {
       cidr   = "10.90.0.0/24"
       host   = "moves-stage.fcvm.dev"
       site   = "https://${local.fcvm_dev_site_stage_host}"
-      bundle = "" # the SHA-256 of bundles/<it>.tar.zst
+      bundle = "a8cddbb99b2ac25ead48e55c293aa31f53661be75e9d5a97591cd3456ec1063d" # the SHA-256 of bundles/<it>.tar.zst
     }
   }
   fcvm_moves_up = { for name, stack in local.fcvm_moves_stacks : name => stack if stack.bundle != "" }
@@ -376,6 +376,15 @@ resource "aws_vpc_security_group_egress_rule" "fcvm_moves_echo_s3" {
   description       = "S3, for its first boot"
 }
 
+# fcvm-fleet us-east-2 already uses 4 of its 5 default Elastic IPs for staging and production DNS;
+# each fcvm-moves stack allocates 3 (events, vm, echo), so raise the region's quota to 10 (stage + future prod).
+resource "aws_servicequotas_service_quota" "fcvm_moves_eips" {
+  provider     = aws.fcvm_fleet
+  service_code = "ec2"
+  quota_code   = "L-0263D0A3"
+  value        = 10
+}
+
 resource "aws_eip" "fcvm_moves" {
   for_each = local.fcvm_moves_addresses
   provider = aws.fcvm_fleet
@@ -694,6 +703,16 @@ resource "aws_lambda_function_url" "fcvm_moves_power" {
     allow_headers = ["content-type"]
     max_age       = 86400
   }
+}
+
+# The site's deploy (ejc3/fcvm fleet-web-deploy.yml) gives the address to the page.
+resource "github_actions_environment_variable" "fcvm_moves_wake" {
+  for_each      = { for name, url in aws_lambda_function_url.fcvm_moves_power : name => url.function_url if name == "stage" }
+  provider      = github.agents_md
+  repository    = "fcvm"
+  environment   = github_repository_environment.workers_deploy_ejc3["fcvm"].environment
+  variable_name = "MOVES_WAKE_URL"
+  value         = each.value
 }
 
 resource "aws_lambda_permission" "fcvm_moves_power_url" {
