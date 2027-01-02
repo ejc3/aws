@@ -29,7 +29,10 @@ MODULE = (ROOT / "modules" / "pbox-fallback-site" / "main.tf").read_text()
 
 # vCPU of each size suffix the flavors use; a plain .metal is the whole host, so it is per type
 SIZE_VCPU = {"large": 2, "8xlarge": 32, "12xlarge": 48, "24xlarge": 96, "48xlarge": 192, "metal-24xl": 96, "metal-48xl": 192}
-METAL_VCPU = {"c7g.metal": 64, "m7g.metal": 64, "r7g.metal": 64, "g5g.metal": 64, "g4dn.metal": 96}
+METAL_VCPU = {
+    "c6gd.metal": 64, "m6gd.metal": 64, "m7gd.metal": 64,
+    "c7g.metal": 64, "m7g.metal": 64, "r7g.metal": 64, "g5g.metal": 64, "g4dn.metal": 96,
+}
 NESTED_TYPES = {f"{family}.large": "kvm-nested-2" for family in ("c8i", "m8i", "c8i-flex", "m8i-flex")}
 # the x86_64 types; every other is Graviton
 X86_TYPES = {"c8a.metal-24xl", "m8a.metal-24xl", "g4dn.metal", *NESTED_TYPES}
@@ -88,7 +91,7 @@ class Menu(unittest.TestCase):
             self.assertEqual([n for n in names if n.startswith(shape + "-")],
                              [f"{shape}-{s}" for s in (32, 48, 96, 192)])
         self.assertEqual([n for n in names if n.startswith("kvm-")],
-                         ["kvm-64", "kvm-96", "kvm-192", "kvm-net-96", "kvm-amd-96", "kvm-nested-2",
+                         ["kvm-64", "kvm-96", "kvm-192", "kvm-nvme-64", "kvm-net-96", "kvm-amd-96", "kvm-nested-2",
                           "kvm-gpu-64", "kvm-gpu-96"])
 
     def test_no_flavor_is_under_24_vcpu_and_every_type_has_the_flavors_size(self):
@@ -142,7 +145,7 @@ class Menu(unittest.TestCase):
             shape = f.split("-")[0]
             if shape in per_vcpu:
                 self.assertEqual(int(mem), int(vcpu) * per_vcpu[shape], f)
-            self.assertEqual(nvme != "-", shape == "storage", f)
+            self.assertEqual(nvme != "-", shape == "storage" or f == "kvm-nvme-64", f)
             self.assertRegex(price, r"^\d+\.\d\d$", f)
 
     def test_the_gpu_flavors_are_g5g_metal_and_g4dn_metal_and_the_owners_only(self):

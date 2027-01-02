@@ -1,10 +1,11 @@
 # Boot-time Claude remote control for the two metal development hosts.
 #
 # Colton and Connor each have a claude-rc@ unit because they are separate Unix users and
-# therefore own separate tmux servers. All metal repositories belong to ubuntu and share
-# one default tmux server, so they must share one systemd cgroup too. Independent per-repo
-# units would make whichever unit created tmux own the server; stopping that unit would
-# then kill every other repository's Claude session.
+# therefore own separate tmux servers -- each in a private socket directory under that
+# user's home (TMUX_TMPDIR), visible only to that user. All metal repositories belong to
+# ubuntu and share ubuntu's one tmux server, so they must share one systemd cgroup too.
+# Independent per-repo units would make whichever unit created tmux own the server; stopping
+# that unit would then kill every other repository's Claude session.
 locals {
   metal_claude_remote_control = <<-SETUP
 # The managed boot service needs t-claude's argument-passthrough support, so systemd gets
@@ -95,7 +96,21 @@ grep -qxF '[ -f ~/.config/fcvm-t-claude.zsh ] && source ~/.config/fcvm-t-claude.
   /home/ubuntu/.zshrc \
   || printf '%s\n' '[ -f ~/.config/fcvm-t-claude.zsh ] && source ~/.config/fcvm-t-claude.zsh' \
     >> /home/ubuntu/.zshrc
-chown ubuntu:ubuntu /home/ubuntu/.zshrc
+# ubuntu's tmux server lives in its own private socket directory (~/.local/state/tmux, mode 0700),
+# falling back to /tmp only while a pre-migration /tmp/tmux-<uid> server is still live. Created as
+# ubuntu so intermediate parent directories under /home/ubuntu are never root-owned.
+sudo -u ubuntu -H bash -c 'mkdir -p "$HOME/.config" "$HOME/.local/state/tmux" && chmod 700 "$HOME/.local/state/tmux"'
+cat > /home/ubuntu/.config/tmux-tmpdir.sh <<'TMUXSH'
+${local.tmux_tmpdir_sh}TMUXSH
+chown ubuntu:ubuntu /home/ubuntu/.config/tmux-tmpdir.sh
+chmod 644 /home/ubuntu/.config/tmux-tmpdir.sh
+for _rc in /home/ubuntu/.zshenv /home/ubuntu/.zshrc /home/ubuntu/.bashrc /home/ubuntu/.profile; do
+  sudo -u ubuntu -H touch "$_rc"
+  grep -qxF '[ -f "$HOME/.config/tmux-tmpdir.sh" ] && . "$HOME/.config/tmux-tmpdir.sh"' "$_rc" \
+    || printf '%s\n' '[ -f "$HOME/.config/tmux-tmpdir.sh" ] && . "$HOME/.config/tmux-tmpdir.sh"' >> "$_rc"
+  chown ubuntu:ubuntu "$_rc"
+done
+unset _rc
 
 # Launch the folders with session activity in the last 30 days (owner, 2026-10-13): a person prompted
 # a Claude conversation there, or it was marked for interactive use (claude-interactive in its git dir).
@@ -108,6 +123,26 @@ set -uo pipefail
 
 export HOME=/home/ubuntu
 export PATH=/home/ubuntu/.local/bin:/home/ubuntu/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+# ubuntu's own tmux server (private ~/.local/state/tmux, falling back to /tmp only while a live
+# pre-migration server still holds /tmp/tmux-<uid>/default).
+if [ -f "$HOME/.config/tmux-tmpdir.sh" ]; then
+  . "$HOME/.config/tmux-tmpdir.sh"
+elif [ -z "$${TMUX_TMPDIR:-}" ]; then
+  _tmux_uid=$(id -u)
+  _tmux_bin=""
+  for _tmux_cand in "$HOME/.local/bin/tmux-scroll" /usr/local/bin/tmux-scroll "$HOME/.local/bin/tmux" /usr/local/bin/tmux; do
+    if [ -x "$_tmux_cand" ]; then _tmux_bin="$_tmux_cand"; break; fi
+  done
+  [ -n "$_tmux_bin" ] || _tmux_bin="$(command -v tmux-scroll 2>/dev/null || command -v tmux 2>/dev/null || true)"
+  if [ ! -S "$HOME/.local/state/tmux/tmux-$_tmux_uid/default" ] && [ -S "/tmp/tmux-$_tmux_uid/default" ] \
+     && [ -n "$_tmux_bin" ] && TMUX_TMPDIR=/tmp "$_tmux_bin" list-sessions >/dev/null 2>&1; then
+    export TMUX_TMPDIR=/tmp
+  else
+    mkdir -p "$HOME/.local/state/tmux" && chmod 700 "$HOME/.local/state/tmux"
+    export TMUX_TMPDIR="$HOME/.local/state/tmux"
+  fi
+  unset _tmux_uid _tmux_bin _tmux_cand
+fi
 STATE="$HOME/.local/state/fcvm-claude"
 REPOS=$(mktemp)
 trap 'rm -f "$REPOS"' EXIT
@@ -289,7 +324,8 @@ ExecCondition=/bin/sh -c 'command -v claude >/dev/null 2>&1 && claude auth statu
 ExecStart=/usr/local/bin/fcvm-claude-active-repos
 TimeoutStartSec=300
 
-# Every repository uses ubuntu's default tmux server. Keep all boot-launched sessions in
+# Every repository uses ubuntu's tmux server (now in ubuntu's private socket directory
+# under /home/ubuntu, like every other user's). Keep all boot-launched sessions in
 # one cgroup; separate per-repo units would let one unit kill the shared server.
 # OOMPolicy=continue: if the kernel OOM-kills a runaway build/test child inside one pane,
 # systemd's default OOMPolicy=stop would kill the entire cgroup -- wiping ubuntu's tmux

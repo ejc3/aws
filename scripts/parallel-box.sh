@@ -166,6 +166,7 @@ storage-192  192  1536 45   2.00 i8g.48xlarge i8ge.48xlarge
 kvm-64       64   128+ -    0.70 c7g.metal m7g.metal r7g.metal
 kvm-96       96   192+ -    0.70 c8g.metal-24xl c8gd.metal-24xl m8g.metal-24xl m8gd.metal-24xl r8g.metal-24xl
 kvm-192      192  384+ -    1.20 c8g.metal-48xl c8gd.metal-48xl c9g.metal-48xl c9gd.metal-48xl m8g.metal-48xl m8gd.metal-48xl
+kvm-nvme-64  64   128+ 3.8  0.51 c6gd.metal m6gd.metal m7gd.metal
 kvm-net-96   96   192  -    0.90 c8gn.metal-24xl
 kvm-amd-96   96   192+ -    1.77 c8a.metal-24xl m8a.metal-24xl
 kvm-nested-2   2  4+   -    0.04 c8i.large m8i.large c8i-flex.large m8i-flex.large
@@ -180,8 +181,9 @@ flavor_use() {
     general) echo "mixed work that needs more memory than compute gives: 4 GiB per vCPU" ;;
     memory)  echo "memory-bound work (big in-memory data, large links, caches): 8 GiB per vCPU" ;;
     storage) echo "local-disk-bound work: fast local NVMe at /mnt/nvme (gone with the box) and 8 GiB per vCPU" ;;
-    kvm)     echo "hypervisors (fcvm, firecracker): bare metal with /dev/kvm; boots in many minutes; kvm-64 is diskless. Use --fallback to try other AZs with a fresh work volume; not for members" ;;
-    kvm-net) echo "kvm with 300 Gbit/s of network (kvm-96 has 40), for VMs whose data arrives over it; one type, so spot is often out" ;;
+    kvm)      echo "hypervisors (fcvm, firecracker): bare metal with /dev/kvm; boots in many minutes; kvm-64 is diskless. Use --fallback to try other AZs with a fresh work volume; not for members" ;;
+    kvm-nvme) echo "older-generation 64-vCPU Graviton bare metal with 3.8 TB local NVMe (c6gd, m6gd, m7gd), for ARM generation comparisons; not for members" ;;
+    kvm-net)  echo "kvm with 300 Gbit/s of network (kvm-96 has 40), for VMs whose data arrives over it; one type, so spot is often out" ;;
     kvm-amd) echo "kvm on AMD EPYC (x86_64), for work that must run on x86 or be compared with AMD hosts; not for members" ;;
     kvm-nested) echo "/dev/kvm in an ordinary x86_64 VM (nested virtualization), far cheaper than bare metal and quick to boot; not for timings to compare with bare metal, and not for members" ;;
     kvm-gpu) echo "GPU passthrough into fcvm: kvm plus NVIDIA GPUs on vfio-pci. kvm-gpu-64: 2x T4G, arm64, not in the home AZ (its price is us-west-2's). kvm-gpu-96: 8x T4, x86_64, reboots once at first boot. Both search every fallback region on their own (an implied --fallback)" ;;

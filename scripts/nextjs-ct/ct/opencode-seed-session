@@ -13,6 +13,7 @@ import base64
 import fcntl
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -96,12 +97,44 @@ class Client:
         return (resp or {}).get("data") or {}
 
 
-def tmux_window_titles(tmux_bin="tmux"):
+def _is_socket(path):
+    try:
+        return stat.S_ISSOCK(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def resolve_tmux_tmpdir(home, tmux_bin="tmux", fallback_tmp="/tmp"):
+    """Resolve the user's tmux socket directory (~/.local/state/tmux, falling back to /tmp while live)."""
+    explicit = os.environ.get("TMUX_TMPDIR")
+    if explicit:
+        return explicit
+    uid = os.getuid()
+    priv = os.path.join(home, ".local", "state", "tmux")
+    priv_sock = os.path.join(priv, f"tmux-{uid}", "default")
+    legacy_sock = os.path.join(fallback_tmp, f"tmux-{uid}", "default")
+    if not _is_socket(priv_sock) and _is_socket(legacy_sock):
+        try:
+            probe = subprocess.run(
+                [tmux_bin, "list-sessions"],
+                capture_output=True, text=True, timeout=5,
+                env=dict(os.environ, HOME=home, TMUX_TMPDIR=fallback_tmp),
+            )
+            if probe.returncode == 0:
+                return fallback_tmp
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return priv
+
+
+def tmux_window_titles(tmux_bin="tmux", home=None):
     """Best-effort map of realpath(pane_current_path) -> tmux window name from session `main`."""
+    home = home or os.environ.get("HOME") or str(Path.home())
+    env = dict(os.environ, HOME=home, TMUX_TMPDIR=resolve_tmux_tmpdir(home, tmux_bin=tmux_bin))
     try:
         r = subprocess.run(
             [tmux_bin, "list-windows", "-t", "main", "-F", "#{pane_current_path}\t#{window_name}"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=5, env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return {}
@@ -213,7 +246,7 @@ def seed_dirs(client, dirs, titles=None):
 
 def main(argv):
     home = os.environ.get("HOME") or str(Path.home())
-    titles = tmux_window_titles()
+    titles = tmux_window_titles(home=home)
     dirs = collect_dirs(argv, home, titles)
     if not dirs:
         print("opencode-seed-session: nothing to seed")

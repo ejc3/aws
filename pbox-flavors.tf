@@ -10,6 +10,7 @@
 #   memory    8 GiB per vCPU: memory-bound work
 #   storage   8 GiB per vCPU plus large local NVMe (/mnt/nvme, gone with the box): local-disk-bound work
 #   kvm       bare metal, for /dev/kvm (fcvm, firecracker); the owner's slots only, never a member's
+#   kvm-nvme  older-generation 64-vCPU Graviton bare metal with local NVMe (3.8 TB): generation comparison; the owner's only
 #   kvm-amd   bare metal AMD (x86_64), for /dev/kvm on AMD (SVM, nested page tables); the owner's only
 #   kvm-net   bare metal with 300 Gbit/s of network (kvm-96 has 40): VMs whose data arrives over it; the owner's only
 #   kvm-nested ordinary x86_64 VMs with nested virtualization, for /dev/kvm without bare metal; the owner's only
@@ -75,6 +76,7 @@ locals {
     "kvm-64"       = ["c7g.metal", "m7g.metal", "r7g.metal"]
     "kvm-96"       = ["c8g.metal-24xl", "c8gd.metal-24xl", "m8g.metal-24xl", "m8gd.metal-24xl", "r8g.metal-24xl"]
     "kvm-192"      = ["c8g.metal-48xl", "c8gd.metal-48xl", "c9g.metal-48xl", "c9gd.metal-48xl", "m8g.metal-48xl", "m8gd.metal-48xl"]
+    "kvm-nvme-64"  = ["c6gd.metal", "m6gd.metal", "m7gd.metal"]
     "kvm-net-96"   = ["c8gn.metal-24xl"]
     "kvm-amd-96"   = ["c8a.metal-24xl", "m8a.metal-24xl"]
     "kvm-nested-2" = ["c8i.large", "m8i.large", "c8i-flex.large", "m8i-flex.large"]
