@@ -21,7 +21,7 @@
 #     and, behind the second switch, its hostname and the site's LIGHTS_MCP_URL.
 #   - in dolphin-labs: the code and its deploy workflow (Wrangler, main only, through that environment).
 #
-# TWO SWITCHES, in this order:
+# THREE SWITCHES, in this order:
 #   1. lights_mcp_stage_enabled, on: the application, the KV namespace and its deploy variable, and the container. Nothing
 #      is routable: no hostname, no workers.dev. Then dolphin-labs deploys the Worker from main, and
 #      `scripts/workers-stage-secrets.sh lights-mcp` loads its secrets.
@@ -31,6 +31,9 @@
 #      #9237); its OAuth gate is checked before the first apply (README.md, "Lights staging MCP").
 #      Before setting it false again, delete the site's LIGHTS_MCP_URL by hand (README.md), since the loader only adds and
 #      updates names. The apply then removes the bypass first, then the hostname.
+#   3. lights_mcp_stage_accounts, on: writes LIGHTS_ACCOUNTS_ISSUER and LIGHTS_ACCOUNTS_KEY into workers-stage/lights-mcp so
+#      "Continue with email" uses Lights' Dolphin accounts (README.md, "Lights' accounts on staging", step 11). Off until the
+#      sign-in page is open. Delete both names from the Worker before setting it false again.
 # Once the Worker is deployed bound to the KV namespace, switch 1 stays on (prevent_destroy).
 
 locals {

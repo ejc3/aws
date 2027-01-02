@@ -1012,18 +1012,19 @@ request of its own. In order, with what the other two repositories do between; w
    scripts/workers-stage-secrets.sh lights-accounts
    ```
 
-9. **The sign-in page,** so that somebody who connects an agent signs in with the same account as in the app. Make the page's own key and secret and load them, while no
-   deploy of the service runs. Nothing uses them yet:
+9. **The sign-in page,** so that somebody who connects an agent signs in with the same account as in the app. First, an apply with every switch as it is makes the agent
+   server's key. Give dolphin-labs its public half and its name, which are no secrets:
+
+   ```bash
+   terraform output -json lights_accounts_stage_agents_public_key
+   ```
+
+   Only once dolphin-labs' deploy check (`services/identity/scripts/deploy-check.mjs`, `lights`) lets the Worker hold `OIDC_SIGNING_KEYS` and `OIDC_SECRET` (before that,
+   a loaded secret stops every deploy of it), make the page's own key and secret and load them while no deploy of the service runs:
 
    ```bash
    node scripts/lights-accounts-stage-key.mjs sign-in &&
      scripts/workers-stage-secrets.sh lights-accounts
-   ```
-
-   An apply, with every switch as it is, makes the agent server's key. Give dolphin-labs its public half and its name, which are no secrets:
-
-   ```bash
-   terraform output -json lights_accounts_stage_agents_public_key
    ```
 
 10. dolphin-labs puts that half into `services/identity/src/clients.ts`, opens the page's six addresses and deploys the service. Then turn on

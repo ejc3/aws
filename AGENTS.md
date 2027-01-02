@@ -2913,15 +2913,21 @@ as Costume Party's, just above, and those rules hold here as well, but for this:
   domain's DNS. No organization policy guards them, which only this account could make: staging holds made-up people alone. Production gets them, in a
   change of its own, before anybody real signs in.
 - **Its secrets come before its first deploy.** Loading them makes the Worker, empty, and dolphin-labs deploys nothing before both keys and the address are there.
-- **`workers-stage/lights-accounts` holds `AWS_FEDERATION_SIGNING_KEYS` and `APP_TOKEN_KEY`, may hold `CHECK_ACCOUNTS`, `REVIEW_ADDRESS` and `TEST_ADDRESSES`,
-  and nothing else.** The loader refuses any other name, and a key that wasn't made for Lights. `APPLE_SIGN_IN_KEY` comes from `lights/apple-key` in this account,
-  its one place. The three of staging's people never go to production, nor into a file, a pull request, a log or a chat.
+- **`workers-stage/lights-accounts` holds `AWS_FEDERATION_SIGNING_KEYS` and `APP_TOKEN_KEY`, may hold `CHECK_ACCOUNTS`, `REVIEW_ADDRESS`, `TEST_ADDRESSES`,
+  `OIDC_SIGNING_KEYS` and `OIDC_SECRET`, and nothing else.** The loader refuses any other name, and a key that wasn't made for Lights. `APPLE_SIGN_IN_KEY` comes from
+  `lights/apple-key` in this account, its one place. The three of staging's people never go to production, nor into a file, a pull request, a log or a chat. The two
+  `OIDC_` ones are for the sign-in page (`scripts/lights-accounts-stage-key.mjs sign-in`): both or neither, never replaced, and never the key for AWS or `APP_TOKEN_KEY`'s
+  seed.
 - **Thirteen of the app's addresses answer without the Access sign-in once `lights_accounts_stage_routes_enabled` is on,** each named by itself. The list is
   dolphin-labs' (`services/identity/scripts/deploy-check.mjs`, `lights`, `opens`) and changes in both places in one review. What is beneath one stays behind
   Access. What Lights' server asks (`/v1/keys`, `/v1/identity/held`, `/v1/identity/stands`) does too, and the site's token opens those three, nothing beneath them and
-  no other.
+  no other. Six more addresses of the sign-in page answer without Access once `lights_accounts_stage_page_enabled` is on, each named by itself too (never `/auth/*`),
+  with what is beneath each kept behind Access and kept in sync with `dolphin-labs`.
 - **The site's own key, `DOLPHIN_ACCOUNTS_KEY`, is made once by Terraform** into `workers-stage/lights/terraform`, behind no switch, and never made anew by accident:
-  its `random_bytes` block stays in the file. The service knows only its public half, which `scripts/lights-accounts-stage-key.mjs site-public` prints.
+  its `random_bytes` block stays in the file. The service knows only its public half, which `scripts/lights-accounts-stage-key.mjs site-public` prints. The agent server's
+  own P-256 key (`tls_private_key.lights_accounts_stage_agents`) is made once behind no switch either (`prevent_destroy`); only its public half is in the output
+  `lights_accounts_stage_agents_public_key`, and its private half (`LIGHTS_ACCOUNTS_KEY`) with `LIGHTS_ACCOUNTS_ISSUER` is written into `workers-stage/lights-mcp` only
+  once `lights_mcp_stage_accounts` is on (both or neither).
 - **The one shown address** (`REVIEW_ADDRESS`) is drawn by the key script (`review`), never typed or picked. Our agents read it from
   `workers-stage-agents/lights-accounts-review`, with the same readers as `workers-stage-agents/access`.
 - **Tests:** `scripts/test-lights-accounts-stage.py` and `scripts/test-lights-accounts-stage-key.mjs` in `lambda-tests.yml`.

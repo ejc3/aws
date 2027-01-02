@@ -27,8 +27,9 @@
 #                                           connects an agent to Lights. Off. Only once the service has the two secrets of step 9 and
 #                                           dolphin-labs has opened the page.
 #
-# BEHIND NONE OF THEM, at the end of this file: the key with which Lights' staging site signs its own questions, and the secret from which our
-# agents read the one made-up address whose code the service shows.
+# BEHIND NONE OF THEM, at the end of this file: the key with which Lights' staging site signs its own questions, the agent server's
+# own key (outputting only its public half until lights_mcp_stage_accounts is on), and the secret from which our agents read the one
+# made-up address whose code the service shows.
 
 variable "lights_accounts_stage_address_enabled" {
   type        = bool
