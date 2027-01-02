@@ -6,12 +6,14 @@
 //   node scripts/costume-accounts-stage-key.mjs sign-in
 // and, once, one made-up address whose code the service shows, which our own agents get to read:
 //   node scripts/costume-accounts-stage-key.mjs review
+// and, whenever one of them changes, the whole list of the addresses that Apple gave our test people, which it reads from stdin:
+//   read -rs A && printf %s "$A" | node scripts/costume-accounts-stage-key.mjs testers; unset A
 // Run it on the primary jumpbox, after the apply that makes the container (README, "Costume Party's accounts on staging").
 // The first signs one thing, the service's tokens to AWS STS (costume-accounts-stage-keys.tf). The second signs its app tokens, which
 // tell Costume's server who is asking. Both are Costume's own: nothing of Family's accepts them, and the loader refuses Family's here.
 // They go from this process to the AWS CLI's stdin and are never on a command line, in a file or printed. A container with a value is
-// left alone, except that `google` puts Google's secret beside its two keys, or in place of the one before, `sign-in` adds its two, and
-// `review` its address, once.
+// left alone, except that `google` puts Google's secret beside its two keys, or in place of the one before, `testers` its list likewise,
+// `sign-in` adds its two, and `review` its address, once.
 // `sign-in` never replaces them: another key or secret would sign out everybody who is signed in with the app.
 import { randomBytes, randomInt, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -113,6 +115,16 @@ export function google(given, run = aws) {
   return `${CONTAINER}: Google's secret is stored beside the two keys. Next: scripts/workers-stage-secrets.sh costume-accounts`;
 }
 
+/** Stores the whole list of the test people's addresses beside the keys, in place of the one before. Returns what to say, never an address. */
+export function testers(given, run = aws) {
+  const all = given.trim().split(/\s+/);
+  if (all.length > 12 || new Set(all).size !== all.length || !all.every((a) => /^[a-z0-9._-]{1,64}@privaterelay\.appleid\.com$/.test(a)))
+    throw new Error("what came on stdin is not one to twelve different relay addresses of Apple's; nothing was stored");
+  const { version, value } = heldKeys(run);
+  save(run, version, { ...value, TEST_ADDRESSES: all.join(" ") }, "the addresses");
+  return `${CONTAINER}: the test people's addresses are stored, ${all.length} in all. Next: scripts/workers-stage-secrets.sh costume-accounts`;
+}
+
 /**
  * Draws one address at Amazon's mailbox simulator, which is no person's, and stores it beside the keys: the service shows its code to whoever
  * asks, and mails none (dolphin-labs services/identity/src/stage-codes.ts). So nobody types or picks it. Then our agents get it. One that is
@@ -134,8 +146,8 @@ export function review(run = aws) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [what, ...more] = process.argv.slice(2);
-    const does = { google: () => google(readFileSync(0, "utf8")), "sign-in": () => signIn(), review: () => review() };
-    if (more.length || (what !== undefined && !Object.hasOwn(does, what))) throw new Error("usage: costume-accounts-stage-key.mjs [google|sign-in|review]");
+    const does = { google: () => google(readFileSync(0, "utf8")), "sign-in": () => signIn(), review: () => review(), testers: () => testers(readFileSync(0, "utf8")) };
+    if (more.length || (what !== undefined && !Object.hasOwn(does, what))) throw new Error("usage: costume-accounts-stage-key.mjs [google|sign-in|review|testers]");
     console.log(what === undefined ? await make() : await does[what]());
   } catch (error) {
     console.error(error.message);

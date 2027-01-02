@@ -321,6 +321,7 @@ class LoaderTests(unittest.TestCase):
         ours, familys, seed = "costume-stage-2026-01-02", "family-stage-2026-01-02", ":" + "ab" * 32
         whole = {"AWS_FEDERATION_SIGNING_KEYS": signing(ours), "APP_TOKEN_KEY": ours + seed}
         google = "GOCSPX-" + "ab" * 14
+        relay = "abab@" + "privaterelay.appleid.com"
         for bad, why in (
             ({**whole, "SERVICE": "on"}, "nothing else"),
             ({**whole, "KEY_WRAP_KEY": ours + seed}, "nothing else"),
@@ -346,7 +347,9 @@ class LoaderTests(unittest.TestCase):
             # only what the script draws may have its code shown
             ({**whole, "REVIEW_ADDRESS": "abab@example.com"}, "not a made-up address"),
             ({**whole, "REVIEW_ADDRESS": "success+abab@" + "simulator.amazonses.com"}, "not a made-up address"),
-            ({**whole, "TEST_ADDRESSES": "abab@" + "privaterelay.appleid.com"}, "nothing else"),
+            # only Apple's relay addresses, each once, twelve at most
+            *(({**whole, "TEST_ADDRESSES": people}, "not one to twelve relay addresses") for people in (
+                "abab@example.com", f"{relay} {relay}", f"{relay},b{relay}", f"{relay}  b{relay}", f"{relay}\n", " ".join(f"a{i}{relay}" for i in range(13)))),
             # malformed JWK fields or duplicate kid
             ({**whole, "OIDC_SIGNING_KEYS": json.dumps([{"kid": sign_in, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": True}}]), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
             ({**whole, "OIDC_SIGNING_KEYS": json.dumps([{"kid": sign_in, "jwk": {"kty": "RSA", "crv": "P-256", "x": "x", "y": "y", "d": "other-private-part"}}]), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
@@ -360,7 +363,8 @@ class LoaderTests(unittest.TestCase):
         self.assertFalse(self.log.exists(), "wrangler must not run")
         app = {"OIDC_SIGNING_KEYS": signs, "OIDC_SECRET": secret}
         for good in (whole, {**whole, "GOOGLE_CLIENT_SECRET": google}, {**whole, **app}, {**whole, **app, "GOOGLE_CLIENT_SECRET": google},
-                     {**whole, **app, "REVIEW_ADDRESS": "success+" + "ab" * 16 + "@simulator.amazonses.com"}):
+                     {**whole, **app, "REVIEW_ADDRESS": "success+" + "ab" * 16 + "@simulator.amazonses.com"},
+                     {**whole, **app, "TEST_ADDRESSES": f"{relay} b{relay}"}):
             r, out = self.run_loader("costume-accounts", stage_json=json.dumps(good))
             self.assertEqual(r.returncode, 0, out)
             self.assertEqual(json.loads(self.stdin.read_text()), good)

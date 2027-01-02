@@ -831,6 +831,15 @@ empty secret container `workers-stage/costume-accounts` waits for one of four sw
    ```
 
    To shut them again, set it to `false` and apply.
+9. **A test person who signs in by Apple.** Only once dolphin-labs' deploy check lets the Worker hold `TEST_ADDRESSES` (the same `env.costume` entry, for the same
+   reason as step 6), and that version is deployed. Of Apple's addresses the service trusts only the relay ones (Hide My Email), and lets in only those on its list. The
+   tester's is under Sign in with Apple in their iPhone's settings once they have tried to sign in to Costume Party. It is private: in no file, issue or chat. The list is always
+   given whole, up to twelve with a space between:
+
+   ```bash
+   read -rs A && printf %s "$A" | node scripts/costume-accounts-stage-key.mjs testers; unset A
+   scripts/workers-stage-secrets.sh costume-accounts
+   ```
 
 ### Family's note key (staging)
 
