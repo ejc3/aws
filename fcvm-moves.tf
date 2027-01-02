@@ -113,6 +113,23 @@ resource "aws_s3_bucket_public_access_block" "fcvm_moves" {
   restrict_public_buckets = true
 }
 
+resource "aws_s3_bucket_policy" "fcvm_moves" {
+  provider = aws.fcvm_fleet
+  bucket   = aws_s3_bucket.fcvm_moves.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "DenyInsecureTransport"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = [aws_s3_bucket.fcvm_moves.arn, "${aws_s3_bucket.fcvm_moves.arn}/*"]
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }]
+  })
+  depends_on = [aws_s3_bucket_public_access_block.fcvm_moves]
+}
+
 resource "aws_s3_bucket_lifecycle_configuration" "fcvm_moves" {
   provider = aws.fcvm_fleet
   bucket   = aws_s3_bucket.fcvm_moves.id
@@ -152,7 +169,7 @@ resource "aws_iam_policy" "fcvm_moves_project" {
         Effect    = "Allow"
         Action    = ["ec2:StartInstances", "ec2:StopInstances", "ec2:RebootInstances", "ec2:GetConsoleOutput"]
         Resource  = "arn:aws:ec2:${local.fcvm_moves_region}:${local.fcvm_fleet_account_id}:instance/*"
-        Condition = { Null = { "aws:ResourceTag/Moves" = "false" } }
+        Condition = { StringEquals = { "aws:ResourceTag/Moves" = "stage" } }
       },
       {
         Sid       = "SeeTheMachines"
@@ -184,13 +201,6 @@ resource "aws_vpc" "fcvm_moves" {
   enable_dns_support   = true
   enable_dns_hostnames = true
   tags                 = { Name = "fcvm-moves-${each.key}", Managed = "terraform" }
-}
-
-# Nobody uses it, so it lets nothing through.
-resource "aws_default_security_group" "fcvm_moves" {
-  for_each = local.fcvm_moves_up
-  provider = aws.fcvm_fleet
-  vpc_id   = aws_vpc.fcvm_moves[each.key].id
 }
 
 resource "aws_internet_gateway" "fcvm_moves" {
@@ -279,7 +289,7 @@ resource "aws_security_group" "fcvm_moves" {
   }]...)
   provider    = aws.fcvm_fleet
   name        = "fcvm-moves-${each.key}"
-  description = "fcvm moves demo, ${each.value.stack}: ${each.value.group}"
+  description = "fcvm moves demo security group"
   vpc_id      = aws_vpc.fcvm_moves[each.value.stack].id
   tags        = { Name = "fcvm-moves-${each.key}" }
 }
@@ -313,17 +323,26 @@ resource "aws_vpc_security_group_egress_rule" "fcvm_moves_s3" {
   description       = "S3"
 }
 
-resource "aws_vpc_security_group_ingress_rule" "fcvm_moves_public" {
-  for_each = merge([for stack in keys(local.fcvm_moves_up) : {
-    for port in [80, 443] : "${stack}-${port}" => { stack = stack, port = port }
-  }]...)
+resource "aws_vpc_security_group_ingress_rule" "fcvm_moves_public_http" {
+  for_each          = local.fcvm_moves_up
   provider          = aws.fcvm_fleet
-  security_group_id = aws_security_group.fcvm_moves["${each.value.stack}-router"].id
+  security_group_id = aws_security_group.fcvm_moves["${each.key}-router"].id
   cidr_ipv4         = "0.0.0.0/0"
   ip_protocol       = "tcp"
-  from_port         = each.value.port
-  to_port           = each.value.port
-  description       = each.value.port == 80 ? "certificates, by HTTP-01" : "the director and the VM"
+  from_port         = 80
+  to_port           = 80
+  description       = "certificates, by HTTP-01"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "fcvm_moves_public_https" {
+  for_each          = local.fcvm_moves_up
+  provider          = aws.fcvm_fleet
+  security_group_id = aws_security_group.fcvm_moves["${each.key}-router"].id
+  cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  description       = "the director and the VM"
 }
 
 resource "aws_vpc_security_group_ingress_rule" "fcvm_moves_echo" {
@@ -337,15 +356,24 @@ resource "aws_vpc_security_group_ingress_rule" "fcvm_moves_echo" {
   description       = "the VM, as the router shows it"
 }
 
-resource "aws_vpc_security_group_egress_rule" "fcvm_moves_out" {
-  for_each = merge([for stack in keys(local.fcvm_moves_up) : {
-    for group in ["router", "echo"] : "${stack}-${group}" => group
-  }]...)
+resource "aws_vpc_security_group_egress_rule" "fcvm_moves_router_out" {
+  for_each          = local.fcvm_moves_up
   provider          = aws.fcvm_fleet
-  security_group_id = aws_security_group.fcvm_moves[each.key].id
+  security_group_id = aws_security_group.fcvm_moves["${each.key}-router"].id
   cidr_ipv4         = "0.0.0.0/0"
   ip_protocol       = "-1"
-  description       = each.value == "router" ? "Let's Encrypt, CloudWatch and the echo server" : "S3, for its first boot"
+  description       = "ACME, CloudWatch and the echo server"
+}
+
+resource "aws_vpc_security_group_egress_rule" "fcvm_moves_echo_s3" {
+  for_each          = local.fcvm_moves_up
+  provider          = aws.fcvm_fleet
+  security_group_id = aws_security_group.fcvm_moves["${each.key}-echo"].id
+  prefix_list_id    = aws_vpc_endpoint.fcvm_moves_s3[each.key].prefix_list_id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  description       = "S3, for its first boot"
 }
 
 resource "aws_eip" "fcvm_moves" {
@@ -495,8 +523,10 @@ resource "aws_iam_role_policy" "fcvm_moves" {
         Resource  = ["*"]
         Condition = { StringEquals = { "cloudwatch:namespace" = "FCVM/Moves" } }
       },
-      ] : { Sid = statement.Sid, Effect = "Allow", Action = statement.Action, Resource = statement.Resource, Condition = statement.Condition }
-    if contains(statement.roles, each.value.role)]
+      ] : merge(
+      { Sid = statement.Sid, Effect = "Allow", Action = statement.Action, Resource = statement.Resource },
+      length(statement.Condition) > 0 ? { Condition = statement.Condition } : {},
+    ) if contains(statement.roles, each.value.role)]
   })
 }
 
@@ -574,9 +604,8 @@ resource "aws_instance" "fcvm_moves" {
 
 # ------------------------------------------------------------------------------------------------ stop and start
 data "archive_file" "fcvm_moves_power" {
-  type             = "zip"
-  output_file_mode = "0664"
-  output_path      = "${path.module}/.terraform/fcvm-moves-power.zip"
+  type        = "zip"
+  output_path = "${path.module}/.terraform/fcvm-moves-power.zip"
   source {
     content  = file("${path.module}/scripts/fcvm-moves-power.py")
     filename = "index.py"

@@ -54,7 +54,7 @@ def handler(event, _context):
     demo = os.environ["DEMO"]
     ec2 = boto3.client("ec2")
     now = datetime.datetime.now(datetime.timezone.utc)
-    if event.get("check") == "quiet":
+    if "requestContext" not in event and event.get("check") == "quiet":
         stopped = sleep(ec2, boto3.client("cloudwatch"), demo, now)
         print(json.dumps({"stopped": stopped}))
         return {"stopped": len(stopped)}

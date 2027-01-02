@@ -44,11 +44,11 @@ def policies(app):
 
 
 class SwitchTests(unittest.TestCase):
-    def test_the_first_three_are_on_each_needing_the_one_before_it_and_the_routes_are_off_and_need_the_address(self):
+    def test_all_four_are_on_three_each_needing_the_one_before_it_and_the_routes_the_address(self):
         names = re.findall(r'^variable "(\w+)"', HOST, re.M)
         self.assertEqual(names, [f"costume_accounts_stage_{step}_enabled" for step in ("address", "keys", "mail", "routes")])
         routes = block(HOST, f'variable "{names.pop()}"')
-        self.assertIn("  default     = false\n", routes)
+        self.assertIn("  default     = true\n", routes)
         self.assertIn(f"condition     = !var.costume_accounts_stage_routes_enabled || var.{names[0]}\n", routes)
         for before, name in zip([None, *names], names):
             self.assertIn("  default     = true\n", block(HOST, f'variable "{name}"'))

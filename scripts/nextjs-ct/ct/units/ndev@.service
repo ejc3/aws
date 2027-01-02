@@ -2,6 +2,8 @@
 Description=next dev server for %i (published through that user's zone tunnel)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple

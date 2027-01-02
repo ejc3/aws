@@ -95,5 +95,37 @@ class Wake(unittest.TestCase):
         self.assertEqual(power.wake(Ec2(), "stage", NOW), "starting")
 
 
+class Handler(unittest.TestCase):
+    def _run(self, event, ec2, cw=None):
+        import os
+        from unittest import mock
+        cw = cw or CloudWatch()
+        clients = {"ec2": ec2, "cloudwatch": cw}
+        with mock.patch.dict(os.environ, {"DEMO": "stage"}), \
+             mock.patch.object(power.boto3, "client", side_effect=lambda name: clients[name], create=True):
+            return power.handler(event, None)
+
+    def test_http_post_cannot_trigger_quiet_sleep(self):
+        old = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
+        ec2 = Ec2(("running", old))
+        res = self._run({"requestContext": {"http": {"method": "POST"}}, "check": "quiet"}, ec2)
+        self.assertEqual(res["statusCode"], 200)
+        self.assertEqual(ec2.states(), ["running"])
+
+    def test_http_non_post_returns_405(self):
+        old = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
+        ec2 = Ec2(("stopped", old))
+        res = self._run({"requestContext": {"http": {"method": "GET"}}}, ec2)
+        self.assertEqual(res, {"statusCode": 405})
+        self.assertEqual(ec2.states(), ["stopped"])
+
+    def test_eventbridge_quiet_check_stops_idle_machines(self):
+        old = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
+        ec2 = Ec2(("running", old))
+        res = self._run({"check": "quiet"}, ec2)
+        self.assertEqual(res, {"stopped": 1})
+        self.assertEqual(ec2.states(), ["stopping"])
+
+
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(buffer=True)

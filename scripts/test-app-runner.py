@@ -502,6 +502,21 @@ class MacPoolTests(unittest.TestCase):
         self.assertEqual(set(ages), {"ios-pool", "ios-pool+ios-simulator", "bare-metal+ios-pool"})
         self.assertEqual(ages["bare-metal+ios-pool"], 0, "a standard set with nothing waiting reads 0")
 
+    def test_a_virtual_runners_job_is_counted_by_its_label_and_launches_nothing(self):
+        # runner-keeper.tf: its keeper serves it; the alarm runner-keeper-queue reads this figure.
+        app, ec2, *_ = load_app()
+        app.github.runs[(DOLPHIN, "queued")] = [6]
+        app.github.jobs[6] = [
+            {"id": 61, "status": "queued", "labels": ["self-hosted", "Linux", "ARM64", "Dolphin-Virtual"],
+             "created_at": (NOW - timedelta(minutes=12)).isoformat()}]
+        app.MAC.update(queued={}, scanned=False, runners=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ours = app.queued_jobs(DOLPHIN, app.config()[0][DOLPHIN], "PAT")
+        self.assertEqual(list(app.MAC["queued"]), ["dolphin-virtual"])
+        self.assertEqual(app.MAC["queued"]["dolphin-virtual"], 12 * 60)
+        self.assertFalse(ours)
+        self.assertEqual(ec2.launched, [])
+
     def test_a_scan_that_fails_publishes_no_mac_age(self):
         # Codex on #1276: a failed listing must not make an unread Mac queue read 0.
         app, *_ = load_app()
@@ -5897,7 +5912,7 @@ class RunnersAppTerraformTests(unittest.TestCase):
     def test_the_controller_reads_the_app_secret_and_only_it_and_the_jumpboxes_can(self):
         self.assertIn("RUNNER_APP_SECRET = aws_secretsmanager_secret.github_app_runners[0].name", self.TF)
         self.assertIn("[aws_secretsmanager_secret.github_app_runners[0].arn])", self.TF)
-        self.assertIn('"aws:PrincipalArn" = concat([aws_iam_role.runner_app_lambda[0].arn, aws_iam_role.runner_warm_tiny[0].arn], local.github_admin_token_readers)', self.TF)
+        self.assertIn('"aws:PrincipalArn" = concat([aws_iam_role.runner_app_lambda[0].arn, aws_iam_role.runner_warm_tiny[0].arn, module.runner_keeper[0].desk_role_arn], local.github_admin_token_readers)', self.TF)
         self.assertIn('count                   = var.enable_github_runner ? 1 : 0\n  name                    = "github-app/runners"', self.TF)
 
 

@@ -12,11 +12,23 @@ set -euo pipefail
 CHECK=""
 if [ "${1:-}" = "--check" ]; then CHECK=1; shift; fi
 LABEL="$1"
-ENVF="/var/lib/ndev/instances/$LABEL.env"
+NDEV_DIR="${NDEV_DIR:-/var/lib/ndev}"
+ENVF="$NDEV_DIR/instances/$LABEL.env"
 # Legacy single-file layout (pre multi-instance): /var/lib/ndev/$USER.env
-if [ ! -f "$ENVF" ] && [ -f "/var/lib/ndev/$LABEL.env" ]; then
-  ENVF="/var/lib/ndev/$LABEL.env"
+if [ ! -f "$ENVF" ] && [ -f "$NDEV_DIR/$LABEL.env" ]; then
+  ENVF="$NDEV_DIR/$LABEL.env"
 fi
+has_runnable_app() {
+  local d="$1"
+  [ -f "$d/package.json" ] || return 1
+  if jq -e '.scripts.dev | type == "string" and length > 0' -- "$d/package.json" >/dev/null 2>&1; then
+    return 0
+  fi
+  for sub in app src/app pages src/pages; do
+    [ -d "$d/$sub" ] && return 0
+  done
+  return 1
+}
 DIR=""
 [ ! -f "$ENVF" ] || . "$ENVF"
 WHY=""
@@ -24,6 +36,8 @@ if [ ! -f "$ENVF" ]; then
   WHY="$LABEL has not published a project yet"
 elif [ -z "$DIR" ] || [ ! -d "$DIR" ]; then
   WHY="ndev@$LABEL: project dir $DIR is gone; run 'sudo ndev-prune' or re-publish with ndev"
+elif ! has_runnable_app "$DIR"; then
+  WHY="ndev@$LABEL: project dir $DIR has no scripts.dev or Next.js app/pages directory; skipping"
 fi
 if [ -n "$WHY" ]; then
   echo "$WHY" >&2

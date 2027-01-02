@@ -58,7 +58,7 @@ class GuardrailTests(unittest.TestCase):
                           "fcvm-fleet-ami-release.tf", "fcvm-fleet-ami-pipeline.tf"}:
                 continue
             if f.name in {"fcvm-fleet-alarms.tf", "fcvm-fleet-budget.tf", "fcvm-fleet-prod.tf", "fcvm-fleet-prod-dns.tf",
-                          "fcvm-fleet-prod-broadcast.tf", "fcvm-fleet-prod-renders.tf", "fcvm-fleet-prod-alarms.tf", "fcvm-fleet-prod-drills.tf", "fcvm-fleet-lambda.tf"}:
+                          "fcvm-fleet-prod-broadcast.tf", "fcvm-fleet-prod-renders.tf", "fcvm-fleet-prod-alarms.tf", "fcvm-fleet-prod-drills.tf", "fcvm-fleet-lambda.tf", "fcvm-moves.tf"}:
                 # Fleet-owned: every resource that names the fleet account is created inside it.
                 for r in re.finditer(r'^resource "\w+" "\w+" \{\n.*?^\}', f.read_text(), re.S | re.M):
                     if "local.fcvm_fleet_account_id" in r.group():
@@ -146,8 +146,10 @@ class GpuboxRoleTests(unittest.TestCase):
         self.assertEqual(attached, {
             "fcvm_fleet_terraform_gpubox", "fcvm_fleet_terraform_g_admission", "fcvm_fleet_terraform_observe",
             "fcvm_fleet_operate_budget_drill", "fcvm_fleet_terraform_ops", "fcvm_fleet_terraform_lambda",
-            "fcvm_fleet_terraform_stage_host_sessions",
+            "fcvm_fleet_terraform_stage_host_sessions", "fcvm_moves_project",
         })
+        moves_pol = block('resource "aws_iam_policy" "fcvm_moves_project"', (ROOT / "fcvm-moves.tf").read_text())
+        self.assertIn('StringEquals = { "aws:ResourceTag/Moves" = "stage" }', moves_pol)
 
     def test_every_allowed_action_is_a_gpubox_call(self):
         stmts = self.statements()

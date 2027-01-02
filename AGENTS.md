@@ -301,6 +301,10 @@ boot, warm exec, a fixed workload and the end-to-end task, with $/hour and $ per
   administration and the `sandbox-bench-runner` role only); a provider that needs a card or a sign-up is the owner's.
 - **This repository holds its AWS side only** (`sandbox-bench.tf`): the OIDC role, the secrets container, the Lambda
   probe, the scoped EC2 spot grant and a reaper that ends any of its instances after 45 minutes.
+- **Spot prices of every US zone** for the types of `var.spot_zones_groups` are a record of their own, written every five minutes
+  for the program that starts dolphin-labs' test machines (`spot-zones.tf`, `scripts/spot-zones.py`, #1851): the price now and a
+  core-hour, the mean and highest of 7 and 30 days, and the placement score of its group with the time it was read. Read it with
+  `aws s3 cp s3://spot-zones-<account>/zones.json -`; its `format` says what each field is. The `pbox` menu does not use it.
 
 ### Spend crawl (spend-crawl.tf)
 
@@ -1909,6 +1913,10 @@ Available if a task needs them; neither needs a key on disk.
   https://<site>-stage.<subdomain>.workers.dev/`, the two values from `get-secret-value` in the environment, never in a
   file. The secret policy admits the metal role, the owner's `ct-ejc3` session while nextjs-ct serves, and admins.
   Rotate with `terraform apply -replace=cloudflare_zero_trust_access_service_token.workers_stage_agents`.
+- **Lights' made-up test people** (`lights-test-people.tf`), the same readers. `workers-stage-agents/lights-test-people` holds eight addresses
+  (`addresses`) that may sign in to Lights' staging site and its agent server by the code Access mails them, and nowhere else. The codes
+  are read with the token above at `lights-test-inbox.dolphin-labs.dev` (README, "Lights' made-up test people"). Never attach their policy to
+  another application, put one of the addresses in `people/addresses`, or write one into a file, a pull request or a log.
 - **Turso API token**, metal boxes and the owner's nextjs-ct container. `turso/api-token` (us-west-1) holds the Turso platform API token (it can create
   and delete databases) (`dev-ai-services.tf`). Readable by dev-server-role, nextjs-dev-role (the owner's
   container; members are denied it) and admins. Export it as `TURSO_API_TOKEN` from `get-secret-value`; never into a file in a

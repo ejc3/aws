@@ -134,6 +134,11 @@ jobs:
       - name: "The fcvm moves demo: when its machines stop and start (EC2 and CloudWatch are stand-ins)"
         run: python3 -S -B scripts/test-fcvm-moves-power.py
 
+      - name: "Virtual runners' keepers: off runs nothing, each role's rights, what is refused (mocked plans, no credentials)"
+        run: |
+          terraform -chdir=modules/runner-keeper init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/runner-keeper test -no-color
+
       - name: "Family's protections: a change to one reaches the owner in one plain sentence (AWS is a stand-in)"
         run: python3 -S -B scripts/test-family-watch.py
 

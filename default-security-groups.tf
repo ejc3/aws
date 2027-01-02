@@ -131,3 +131,10 @@ resource "aws_default_security_group" "family_restore_prod" {
   provider = aws.family_backup
   vpc_id   = each.value.restores.vpc
 }
+
+# The moves demo VPCs in the fcvm-fleet account (fcvm-moves.tf), once a stack's bundle is set.
+resource "aws_default_security_group" "fcvm_moves" {
+  for_each = local.fcvm_moves_up
+  provider = aws.fcvm_fleet
+  vpc_id   = aws_vpc.fcvm_moves[each.key].id
+}

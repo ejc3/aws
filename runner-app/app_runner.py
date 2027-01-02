@@ -1285,13 +1285,23 @@ MAC_IGNORED_LABELS = {'self-hosted', 'macos', 'arm64', 'x64'}
 
 def mac_label_set(labels):
     """The label set a Mac job asks for, without the labels every Mac carries: 'ios-pool+ios-simulator'."""
-    return '+'.join(sorted({str(l).lower() for l in labels or []} - MAC_IGNORED_LABELS))[:200]
+    asked = {str(l).lower() for l in labels or []}
+    return VIRTUAL_LABEL if VIRTUAL_LABEL in asked else '+'.join(sorted(asked - MAC_IGNORED_LABELS))[:200]
+
+
+# What the virtual runners' keeper serves (runner-keeper.tf): no host here carries it, and its queue is only counted.
+VIRTUAL_LABEL = 'dolphin-virtual'
+
+
+def served_elsewhere(labels):
+    """A Mac's job, or one for a virtual runner: this controller launches nothing for it and publishes how long it waits."""
+    return any(str(l).lower() in ('macos', VIRTUAL_LABEL) for l in labels or [])
 
 
 def note_mac_job(job):
-    """Count a queued job that asks for a Mac (its labels include macOS) toward MacQueuedSeconds."""
+    """Count a queued job that another pool serves (served_elsewhere) toward MacQueuedSeconds."""
     labels = job.get('labels') or []
-    if not any(str(l).lower() == 'macos' for l in labels):
+    if not served_elsewhere(labels):
         return
     key = mac_label_set(labels)
     queued = MAC['queued']
@@ -4272,7 +4282,7 @@ def note_run(repo, cfg, book, runs, run, status, jobs, whole):
                 book['jobs'][key] = entry
                 if t - entry['created'] >= SENT_SECONDS:
                     print(f"{repo}: job {job['id']}, queued for {t - entry['created']} s, was not on the list")
-        elif state == 'queued' and any(str(l).lower() == 'macos' for l in job.get('labels') or []):
+        elif state == 'queued' and served_elsewhere(job.get('labels')):
             label, mac = mac_label_set(job['labels']), (job['labels'], job.get('created_at'))
             macs[label] = min(macs.get(label, mac), mac, key=lambda m: m[1] or '')
         elif state == 'in_progress' and host.startswith('i-'):
