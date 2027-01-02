@@ -27,9 +27,12 @@ OHIO = (ROOT / "ohio-pbox.tf").read_text()
 MODULE = (ROOT / "modules" / "pbox-fallback-site" / "main.tf").read_text()
 
 # vCPU of each size suffix the flavors use; a plain .metal is the whole host, so it is per type
-SIZE_VCPU = {"8xlarge": 32, "12xlarge": 48, "24xlarge": 96, "48xlarge": 192, "metal-24xl": 96, "metal-48xl": 192}
+SIZE_VCPU = {"large": 2, "8xlarge": 32, "12xlarge": 48, "24xlarge": 96, "48xlarge": 192, "metal-24xl": 96, "metal-48xl": 192}
 METAL_VCPU = {"c7g.metal": 64, "m7g.metal": 64, "r7g.metal": 64, "g5g.metal": 64, "g4dn.metal": 96}
-X86_TYPES = {"c8a.metal-24xl", "m8a.metal-24xl", "g4dn.metal"}  # the x86_64 types; every other is Graviton
+NESTED_TYPES = {f"{family}.{size}": f"kvm-nested-{vcpu}" for size, vcpu in (("large", 2), ("8xlarge", 32))
+                for family in ("c8i", "m8i", "c8i-flex", "m8i-flex")}
+# the x86_64 types; every other is Graviton
+X86_TYPES = {"c8a.metal-24xl", "m8a.metal-24xl", "g4dn.metal", *NESTED_TYPES}
 
 
 def type_vcpu(t):
@@ -85,12 +88,14 @@ class Menu(unittest.TestCase):
             self.assertEqual([n for n in names if n.startswith(shape + "-")],
                              [f"{shape}-{s}" for s in (32, 48, 96, 192)])
         self.assertEqual([n for n in names if n.startswith("kvm-")],
-                         ["kvm-64", "kvm-96", "kvm-192", "kvm-net-96", "kvm-amd-96", "kvm-gpu-64", "kvm-gpu-96"])
+                         ["kvm-64", "kvm-96", "kvm-192", "kvm-net-96", "kvm-amd-96", "kvm-nested-2", "kvm-nested-32",
+                          "kvm-gpu-64", "kvm-gpu-96"])
 
     def test_no_flavor_is_under_24_vcpu_and_every_type_has_the_flavors_size(self):
         for f, (vcpu, mem, _, _, types) in script_menu().items():
             with self.subTest(flavor=f):
-                self.assertGreaterEqual(int(vcpu), 24)
+                if f != "kvm-nested-2":  # the one small flavor
+                    self.assertGreaterEqual(int(vcpu), 24)
                 self.assertEqual(int(f.rsplit("-", 1)[1]), int(vcpu))  # the name is the size
                 for t in types:
                     self.assertEqual(type_vcpu(t), int(vcpu), t)
@@ -111,9 +116,10 @@ class Menu(unittest.TestCase):
                 self.assertNotIn(t, seen, "%s is in %s and %s" % (t, seen.get(t), f))
                 seen[t] = f
         self.assertNotIn("i7ie", " ".join(seen))  # x86
-        # the x86 types: the AMD flavor's two, and the x86 GPU flavor's one
+        # the x86 types: the AMD flavor's two, the nested flavors' eight, and the x86 GPU flavor's one
         self.assertEqual({t: seen[t] for t in X86_TYPES},
-                         {"c8a.metal-24xl": "kvm-amd-96", "m8a.metal-24xl": "kvm-amd-96", "g4dn.metal": "kvm-gpu-96"})
+                         {"c8a.metal-24xl": "kvm-amd-96", "m8a.metal-24xl": "kvm-amd-96", "g4dn.metal": "kvm-gpu-96",
+                          **NESTED_TYPES})
 
     def test_the_scripts_type_arch_says_x86_64_only_for_the_x86_types(self):
         types = [t for v in script_menu().values() for t in v[4]]
@@ -124,10 +130,11 @@ class Menu(unittest.TestCase):
         for f, v in script_menu().items():
             self.assertEqual(len({arch[t] for t in v[4]}), 1, f)
 
-    def test_metal_only_in_kvm_and_kvm_only_metal(self):
+    def test_metal_only_in_kvm_and_kvm_only_metal_but_for_the_nested_flavors(self):
         for f, (_, _, _, _, types) in script_menu().items():
-            self.assertEqual(all(".metal" in t for t in types), f.startswith("kvm-"), f)
-            self.assertEqual(any(".metal" in t for t in types), f.startswith("kvm-"), f)
+            metal = f.startswith("kvm-") and not f.startswith("kvm-nested-")
+            self.assertEqual(all(".metal" in t for t in types), metal, f)
+            self.assertEqual(any(".metal" in t for t in types), metal, f)
 
     def test_the_shapes_memory_and_disk(self):
         per_vcpu = {"compute": 2, "general": 4, "memory": 8, "storage": 8}
@@ -197,7 +204,7 @@ class Iam(unittest.TestCase):
         menu = script_menu()
         owner = {t for v in menu.values() for t in v[4]}
         member = {t for f, v in menu.items() if not f.startswith("kvm-") for t in v[4]}
-        self.assertEqual(owner - member, {t for t in owner if ".metal" in t})
+        self.assertEqual(owner - member, {t for f, v in menu.items() if f.startswith("kvm-") for t in v[4]})
         self.assertEqual(owner, {t for ts in tf_flavors().values() for t in ts})
 
     def test_no_wildcard_type_anywhere(self):
@@ -1079,6 +1086,28 @@ class ScriptRuns(unittest.TestCase):
         for c in runs:
             self.assertEqual(c[c.index("--image-id") + 1], "ami-0x86home")
             self.assertIn("LaunchTemplateName=parallel-box-2,Version=$Latest", c)
+
+    def test_the_nested_flavors_launch_with_the_x86_image_and_the_cpu_option_and_another_kvm_flavor_without_it(self):
+        nested = {"kvm-nested-2": ["c8i.large", "m8i.large", "c8i-flex.large", "m8i-flex.large"],
+                  "kvm-nested-32": ["c8i.8xlarge", "m8i.8xlarge", "c8i-flex.8xlarge", "m8i-flex.8xlarge"]}
+        for flavor, types in nested.items():
+            with self.subTest(flavor=flavor):
+                self.log.unlink(missing_ok=True)
+                rc, _, err = self.pbox("up", "2", flavor)
+                self.assertEqual(rc, 3, err)
+                runs = [c for c in self.calls() if "run-instances" in c]
+                self.assertEqual([c[c.index("--instance-type") + 1] for c in runs], types)
+                for c in runs:
+                    self.assertEqual(c[c.index("--image-id") + 1], "ami-0x86home")
+                    self.assertEqual(c.count("--cpu-options"), 1)
+                    self.assertEqual(c[c.index("--cpu-options") + 1], "NestedVirtualization=enabled")
+        self.log.unlink(missing_ok=True)
+        rc, _, err = self.pbox("up", "2", "kvm-amd-96")
+        self.assertEqual(rc, 3, err)
+        runs = [c for c in self.calls() if "run-instances" in c]
+        self.assertTrue(runs)
+        for c in runs:
+            self.assertNotIn("--cpu-options", c)
 
     def test_the_flavor_option_and_the_positional_flavor_are_the_same(self):
         self.pbox("up", "2", "--flavor", "storage-48")
