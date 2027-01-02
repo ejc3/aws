@@ -76,6 +76,8 @@ resource "github_actions_variable" "fcvm_prod_enabled" {
 resource "github_actions_environment_variable" "fcvm_prod" {
   provider = github.agents_md
   for_each = var.fcvm_fleet_prod_enabled ? {
+    # Starts the machines of the moves demo when they have stopped (fcvm-moves.tf).
+    MOVES_WAKE_URL      = aws_lambda_function_url.fcvm_moves_power["prod"].function_url
     COORDINATOR_RELEASE = aws_lambda_function.fcvm_coordinator_release_prod[0].function_name
     IMAGE_RELEASE       = aws_lambda_function.fcvm_ami_prod_release[0].function_name
     # The smoke's coordinator, through Access (owner and prod CI only; fcvm-dev-prod.tf).

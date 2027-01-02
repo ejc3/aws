@@ -13,7 +13,8 @@
 #   The router passes the VM's packets to the echo server and nowhere else. Nobody can log in: no key pair, no SSM.
 # - Cost: about 12 cents an hour, $90 a month when it never stops. It stops: scripts/fcvm-moves-power.py stops a stack's
 #   machines after two days without a visitor, and the next visitor's page starts them (owner, 2027-01-02: "Shut down
-#   after two days of no use after deploy"). The disks and public addresses remain, about $25 a month.
+#   after two days of no use after deploy"). The disks and public addresses remain, about $25 a month. Each for one
+#   stack: staging and production (owner, 2027-01-02: "Yes go public").
 # - A machine is replaced when its bundle, its files or its boot script change. The bundle is everything that it runs,
 #   made by ejc3/fcvm fleet/moves/machine/bundle on a machine with the hosts' CPU and uploaded from fcvm-arm to bundles/
 #   under its own SHA-256. A stack has no machines until its bundle is named here.
@@ -27,6 +28,13 @@ locals {
       host   = "moves-stage.fcvm.dev"
       site   = "https://${local.fcvm_dev_site_stage_host}"
       bundle = "a8cddbb99b2ac25ead48e55c293aa31f53661be75e9d5a97591cd3456ec1063d" # the SHA-256 of bundles/<it>.tar.zst
+    }
+    # The bundle that staging ran first.
+    prod = {
+      cidr   = "10.91.0.0/24"
+      host   = "moves.fcvm.dev"
+      site   = "https://fcvm.dev"
+      bundle = "a8cddbb99b2ac25ead48e55c293aa31f53661be75e9d5a97591cd3456ec1063d"
     }
   }
   fcvm_moves_up = { for name, stack in local.fcvm_moves_stacks : name => stack if stack.bundle != "" }
@@ -377,7 +385,7 @@ resource "aws_vpc_security_group_egress_rule" "fcvm_moves_echo_s3" {
 }
 
 # fcvm-fleet us-east-2 already uses 4 of its 5 default Elastic IPs for staging and production DNS;
-# each fcvm-moves stack allocates 3 (events, vm, echo), so raise the region's quota to 10 (stage + future prod).
+# each fcvm-moves stack allocates 3 (events, vm, echo), so the region's quota is 10 (stage + prod).
 resource "aws_servicequotas_service_quota" "fcvm_moves_eips" {
   provider     = aws.fcvm_fleet
   service_code = "ec2"
@@ -705,7 +713,8 @@ resource "aws_lambda_function_url" "fcvm_moves_power" {
   }
 }
 
-# The site's deploy (ejc3/fcvm fleet-web-deploy.yml) gives the address to the page.
+# The site's deploy (ejc3/fcvm fleet-web-deploy.yml) gives the address to the page. Production's is with its environment's
+# other variables (fcvm-fleet-prod-ci.tf).
 resource "github_actions_environment_variable" "fcvm_moves_wake" {
   for_each      = { for name, url in aws_lambda_function_url.fcvm_moves_power : name => url.function_url if name == "stage" }
   provider      = github.agents_md
