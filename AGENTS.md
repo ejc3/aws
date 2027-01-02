@@ -301,6 +301,10 @@ boot, warm exec, a fixed workload and the end-to-end task, with $/hour and $ per
   administration and the `sandbox-bench-runner` role only); a provider that needs a card or a sign-up is the owner's.
 - **This repository holds its AWS side only** (`sandbox-bench.tf`): the OIDC role, the secrets container, the Lambda
   probe, the scoped EC2 spot grant and a reaper that ends any of its instances after 45 minutes.
+- **Spot prices of every US zone** for the types of `var.spot_zones_groups` are a record of their own, written every five minutes
+  for the program that starts dolphin-labs' test machines (`spot-zones.tf`, `scripts/spot-zones.py`, #1851): the price now and a
+  core-hour, the mean and highest of 7 and 30 days, and the placement score of its group with the time it was read. Read it with
+  `aws s3 cp s3://spot-zones-<account>/zones.json -`; its `format` says what each field is. The `pbox` menu does not use it.
 
 ### Spend crawl (spend-crawl.tf)
 
