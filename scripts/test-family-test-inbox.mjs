@@ -50,18 +50,26 @@ describe('what is kept', () => {
   it('keeps the mail of each of two senders, by that one’s own verdict, and of nobody else', async () => {
     const two = () => ({ ...env(), SENDER: 'noreply@notify.example.net sign-in@family-mail.example.com' })
     const other = (of) => `mx.cloudflare.net; dmarc=pass header.from=${of} policy.dmarc=none`
-    for (const [raw, kept] of [
-      [mail(), 1],
-      [mail({ from: 'noreply@notify.example.net', verdict: other('notify.example.net') }), 1],
+    for (const [raw, kept, why] of [
+      [mail(), 1, null],
+      [mail({ from: 'noreply@notify.example.net', verdict: other('notify.example.net') }), 1, null],
       // one's name with the other's verdict, both at once, and neither
-      [mail({ from: 'noreply@notify.example.net' }), 0],
-      [mail({ verdict: other('notify.example.net') }), 0],
-      [mail({ from: 'noreply@notify.example.net sign-in@family-mail.example.com' }), 0],
-      [mail({ from: 'somebody@example.org', verdict: other('example.org') }), 0],
+      [mail({ from: 'noreply@notify.example.net' }), 0, 'dmarc-domain'],
+      [mail({ verdict: other('notify.example.net') }), 0, 'dmarc-domain'],
+      [mail({ from: 'noreply@notify.example.net sign-in@family-mail.example.com' }), 0, 'from'],
+      [mail({ from: 'somebody@example.org', verdict: other('example.org') }), 0, 'from'],
     ]) {
       const e = two()
-      await arrive(e, raw)
+      const logged = []
+      const origLog = console.log
+      console.log = (...args) => logged.push(args.join(' '))
+      try {
+        await arrive(e, raw)
+      } finally {
+        console.log = origLog
+      }
       assert.equal(e.kept.size, kept, raw)
+      if (why) assert.deepEqual(logged, [`family-test-inbox: dropped (${why})`], raw)
     }
   })
 

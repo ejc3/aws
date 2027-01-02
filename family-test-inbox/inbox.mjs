@@ -197,7 +197,7 @@ export default {
     const raw = await new Response(message.raw).text()
     // One sender, or more with a space between (lights-test-people.tf): each judged whole, by its own domain's verdict.
     const whys = env.SENDER.split(' ').map((sender) => whyNot(raw, sender))
-    if (whys.every(Boolean)) return drop(whys[0])
+    if (whys.every(Boolean)) return drop(whys.find((w) => w !== 'from') ?? whys[0])
     // Zero-padded milliseconds: keys sort by when they came.
     const key = `${to}/${String(Date.now()).padStart(15, '0')}-${crypto.randomUUID()}`
     if (env.READER !== 'access') return void (await env.MAIL.put(key, raw, { expirationTtl: DAY }))

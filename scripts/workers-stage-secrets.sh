@@ -424,7 +424,7 @@ if sys.argv[1] == "lights-accounts" and os.environ.get("TEST_PEOPLE"):
     # After the container was judged: there only relay addresses of Apple may stand, and here only what Terraform drew.
     try:
         people = json.loads(os.environ["TEST_PEOPLE"])["addresses"]
-        drawn = bool(people) and len(set(people)) == len(people) and all(re.fullmatch(r"lights-test\+[a-z0-9]{32}@dolphin-labs\.dev", a) for a in people)
+        drawn = isinstance(people, list) and bool(people) and len(set(people)) == len(people) and all(re.fullmatch(r"lights-test\+[a-z0-9]{32}@dolphin-labs\.dev", a) for a in people)
     except (ValueError, TypeError, KeyError):
         drawn = False
     if not drawn:
