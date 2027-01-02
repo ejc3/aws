@@ -13,10 +13,23 @@
 # with Google there today (the public beta): each has an account of their own, and reaches nobody else's house.
 #
 # WHERE THE CODE GOES. One literal Email Routing rule hands mail for lights-test@ (and its + forms) to a Worker with a store of its own. It
-# is the file of Family's test inboxes, unchanged (family-test-inbox/inbox.mjs, the readable host): it keeps only mail from Access's own
-# sender with DMARC passed, and gives it once, to our agents' token alone, for an address of the drawn form. It checks Access's token
+# is the file of Family's test inboxes, unchanged (family-test-inbox/inbox.mjs, the readable host): it keeps only mail from two senders, each
+# with DMARC passed: Access's own, and that of Lights' accounts on staging (next part). It gives a mail once, to our agents' token alone, for
+# an address of the drawn form. It checks Access's token
 # itself, so a hole in Access opens nothing. It logs why it dropped a message, in a word, and never an address or a code. The code inside
 # is good once and for ten minutes (Cloudflare's own rule). The mail goes when it is read, and after a day at the latest.
+#
+# BY THEIR LIGHTS ACCOUNT. Once the agent server signs people in at Lights' accounts service (lights-accounts-stage.tf) and no longer by Access,
+# its page would know none of them. So they stand on that service's list on staging (`TEST_ADDRESSES`: let in, each code really mailed and never
+# shown), and get its mail here, as a person gets theirs. scripts/workers-stage-secrets.sh lights-accounts reads them from the secret below
+# and gives them to that one Worker, beside Apple's relay addresses of the other test people; nobody types one. What keeps it to the test site:
+#   - that list exists on staging alone: the service gives no code to anybody where it stands without STAGING, and its deploy check lets no
+#     production Worker hold it (dolphin-labs services/identity);
+#   - its staging mails only who is on the list, and of this domain only `lights-test+...` (dolphin-labs, `MAIL_ONLY_TO`);
+#   - its role at Amazon may mail this mailbox's + forms and the simulator, and nobody else (dolphin-labs-hq/dolphin-aws). Until that role may,
+#     Amazon refuses the mail and the page says that no code could be sent.
+# After a person was replaced (below), or all were taken back, load that Worker again; taken back, also delete TEST_ADDRESSES from it if it
+# held nobody else, since a load takes no name away.
 #
 # No step by hand: the address is on the apex, where Email Routing and subaddressing are on already (lights-receipts.tf).
 #
@@ -42,6 +55,8 @@ locals {
     # Access's sender for one-time codes, assembled so that no address literal sits in the repository (scripts/test-people.py):
     # https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/
     sender = join("@", ["noreply", "notify.cloudflare.com"])
+    # That of Lights' accounts on staging: MAIL_FROM of that Worker (dolphin-labs services/identity/wrangler.jsonc). Only its role sends from there.
+    accounts_sender = join("@", ["sign-in", local.lights_accounts_stage_mail.domain])
   }
   lights_test_addresses = [for person in random_password.lights_test_person : "${local.lights_test_mail.local_part}+${person.result}@${local.lights_test_mail.domain}"]
 }
@@ -120,7 +135,7 @@ resource "cloudflare_workers_script" "lights_test_inbox" {
       OPEN        = "yes"
       DOMAIN      = local.lights_test_mail.domain
       LOCAL_PART  = local.lights_test_mail.local_part
-      SENDER      = local.lights_test_mail.sender
+      SENDER      = join(" ", [local.lights_test_mail.sender, local.lights_test_mail.accounts_sender])
       READ_HOST   = local.lights_test_mail.hostname
       ACCESS_TEAM = "https://ejc3.cloudflareaccess.com"
       ACCESS_AUD  = cloudflare_zero_trust_access_application.lights_test_inbox[each.key].aud

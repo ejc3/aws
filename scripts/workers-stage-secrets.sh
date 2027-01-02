@@ -35,7 +35,8 @@
 # family-mcp (Worker family-mcp-stage) is Terraform's alone (family-mcp-stage.tf): the load refuses it without every name the
 # Worker's sign-in and Family tools need. lights-mcp (Worker lights-mcp-stage, lights-mcp-stage.tf) is the same.
 # lights-accounts (Worker lights-accounts-stage, lights-accounts-stage.tf) holds two: its own federation signing key and its own app-token key. It
-# may hold the checks' two people, two shown addresses and its test people's, all of staging alone, and also gets the private key of
+# may hold the checks' two people, two shown addresses and its test people's, all of staging alone. To the last this adds the made-up people of
+# lights-test-people.tf, read from workers-stage-agents/lights-test-people in this account. It also gets the private key of
 # lights/apple-key as APPLE_SIGN_IN_KEY, read as above. It is the one site to load BEFORE its first deploy, which makes the Worker, empty.
 set -euo pipefail
 { set +x; } 2>/dev/null
@@ -191,6 +192,26 @@ if [[ "$SITE" == lights || "$SITE" == lights-accounts || "$SITE" == costume-acco
   fi
 fi
 
+# The made-up people of Lights' test site (lights-test-people.tf): in THIS account, read with the caller's own credentials. They are let in at
+# Lights' accounts on staging and their codes are mailed. Switched off there is no such secret, and the site is loaded without them; any other
+# failure refuses the whole load.
+TEST_PEOPLE=""
+if [[ "$SITE" == lights-accounts ]]; then
+  TPERR=$(mktemp)
+  if ! TEST_PEOPLE=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id workers-stage-agents/lights-test-people --query SecretString --output text 2>"$TPERR"); then
+    TEST_PEOPLE=""
+    if grep -q ResourceNotFoundException "$TPERR"; then
+      echo "there are no made-up people of Lights' test site: loading without them (lights-test-people.tf)" >&2
+    else
+      echo "could not read workers-stage-agents/lights-test-people in this account:" >&2
+      sed 's/^/  /' "$TPERR" >&2
+      rm -f "$TPERR"
+      exit 1
+    fi
+  fi
+  rm -f "$TPERR"
+fi
+
 # Whose an old sign-in is (lights-owners.tf): the key in Terraform's container must be the one in the second copy, lights/stage/owners.
 if [[ "$SITE" == lights ]]; then
   MANAGED="$MANAGED" python3 "$(dirname "${BASH_SOURCE[0]}")/lights-owners.py" loaded stage || exit 1
@@ -209,7 +230,7 @@ fi
 
 # Refuse anything that is not a plain {NAME: non-empty string} object, or that is Vercel's placeholder for a hidden value,
 # and a name in both containers; the merged object goes to stdout, names and refusals to stderr.
-JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" APPLE_KEY="$APPLE_KEY" FLAGS_STOP="$FLAGS_STOP" python3 -c '
+JSON=$(OUT_OF_BAND="$OUT_OF_BAND" MANAGED="$MANAGED" MUSICKIT="$MUSICKIT" TRACKING="$TRACKING" APPLE_KEY="$APPLE_KEY" FLAGS_STOP="$FLAGS_STOP" TEST_PEOPLE="$TEST_PEOPLE" python3 -c '
 import json, os, re, sys
 merged = {}
 for label in ("OUT_OF_BAND", "MANAGED"):
@@ -429,6 +450,19 @@ if sys.argv[1] == "lights":
     tracking = os.environ.get("TRACKING", "").strip()
     if tracking:
         merged["LIGHTS_TRACKING_API_KEY"] = tracking
+if sys.argv[1] == "lights-accounts" and os.environ.get("TEST_PEOPLE"):
+    # After the container was judged: there only relay addresses of Apple may stand, and here only what Terraform drew.
+    try:
+        people = json.loads(os.environ["TEST_PEOPLE"])["addresses"]
+        drawn = isinstance(people, list) and bool(people) and len(set(people)) == len(people) and all(re.fullmatch(r"lights-test\+[a-z0-9]{32}@dolphin-labs\.dev", a) for a in people)
+    except (ValueError, TypeError, KeyError):
+        drawn = False
+    if not drawn:
+        sys.exit("workers-stage-agents/lights-test-people does not hold the drawn addresses (lights-test-people.tf)")
+    everybody = merged.get("TEST_ADDRESSES", "").split() + people
+    if len(everybody) > 12:
+        sys.exit("TEST_ADDRESSES would hold %d, and the service takes twelve: store fewer relay addresses (scripts/lights-accounts-stage-key.mjs testers)" % len(everybody))
+    merged["TEST_ADDRESSES"] = " ".join(everybody)
 for k, v in json.loads(os.environ.get("APPLE_KEY") or "{}").items():
     if k in merged:
         sys.exit("%s is in two containers: each name has one owner (SITE/apple-key)" % k)
@@ -457,7 +491,7 @@ if musickit:
 print("workers-stage/%s: loading %d names into %s: %s" % (sys.argv[1], len(merged), sys.argv[2], ", ".join(sorted(merged))), file=sys.stderr)
 sys.stdout.write(json.dumps(merged))
 ' "$SITE" "$WORKER")
-unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY TRACKING FLAGS_STOP
+unset OUT_OF_BAND MANAGED MUSICKIT APPLE_KEY TRACKING FLAGS_STOP TEST_PEOPLE
 
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 CLOUDFLARE_API_TOKEN=$(aws secretsmanager get-secret-value --region us-west-1 --secret-id cloudflare-workers-deploy-token --query SecretString --output text | tr -d '\n')
