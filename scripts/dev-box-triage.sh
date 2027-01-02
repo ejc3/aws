@@ -174,7 +174,24 @@ say "  (~125 MB/s sustained with writes near zero = paging, not a runaway proces
 hdr "Claude Remote Control"
 if ssh_box true; then
   for u in "${USERS[@]}"; do
-    st=$(ssh_box "u_uid=\$(id -u $u 2>/dev/null || echo 1000); td=/home/$u/.local/state/tmux; [ ! -S \"\$td/tmux-\$u_uid/default\" ] && [ -S \"/tmp/tmux-\$u_uid/default\" ] && td=/tmp; sudo -u $u -H env HOME=/home/$u TMUX_TMPDIR=\"\$td\" tmux capture-pane -p -t \$(sudo -u $u -H env HOME=/home/$u TMUX_TMPDIR=\"\$td\" tmux list-windows -a -F '#{window_id}' 2>/dev/null | head -1) 2>/dev/null | grep -oE '/rc [a-z]+' | tail -1")
+    st=$(ssh_box "id -u '$u' >/dev/null 2>&1 || exit 0; sudo -u '$u' -H bash -c '
+      export HOME=\"/home/$u\"
+      export PATH=\"\$HOME/.local/bin:/usr/local/bin:\$PATH\"
+      if [ -f \"\$HOME/.config/tmux-tmpdir.sh\" ]; then
+        . \"\$HOME/.config/tmux-tmpdir.sh\"
+      else
+        u_uid=\$(id -u)
+        td=\"\$HOME/.local/state/tmux\"
+        tbin=\"\$(command -v tmux-scroll 2>/dev/null || command -v tmux 2>/dev/null || true)\"
+        if [ ! -S \"\$td/tmux-\$u_uid/default\" ] && [ -S \"/tmp/tmux-\$u_uid/default\" ] && [ -n \"\$tbin\" ] && TMUX_TMPDIR=/tmp \"\$tbin\" list-sessions >/dev/null 2>&1; then
+          td=/tmp
+        fi
+        export TMUX_TMPDIR=\"\$td\"
+      fi
+      win=\$(tmux list-windows -a -F \"#{window_id}\" 2>/dev/null | head -1)
+      [ -n \"\$win\" ] || exit 0
+      tmux capture-pane -p -t \"\$win\" 2>/dev/null | grep -oE \"/rc [a-z]+\" | tail -1
+    '")
     printf '  %-7s %s\n' "$u" "${st:-no session}"
   done
   say "  /rc failed during an Anthropic incident is THEIRS. Do not restart the unit:"

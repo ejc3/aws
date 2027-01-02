@@ -129,9 +129,11 @@ while IFS='|' read -r repo tag prefix bins dir svc vercmd marker pins <&3; do
     deferred=0
     client="$dir/$${bins%% *}"
     for sockdir in /tmp/tmux-* /home/*/.local/state/tmux/tmux-*; do
-      [ -d "$sockdir" ] || continue
+      [ -d "$sockdir" ] && [ ! -L "$sockdir" ] || continue
       uid=$(basename "$sockdir" | sed "s/^tmux-//")
       case "$uid" in ""|*[!0-9]*) continue ;; esac
+      owner_uid=$(stat -c %u "$sockdir" 2>/dev/null) || continue
+      [ "$owner_uid" = "$uid" ] || continue
       owner=$(stat -c %U "$sockdir" 2>/dev/null) || continue
       tdir=$(dirname "$sockdir")
       if sudo -u "$owner" env TMUX_TMPDIR="$tdir" "$client" list-sessions >/dev/null 2>&1 </dev/null; then

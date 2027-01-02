@@ -462,12 +462,17 @@ class OpencodeSetupTests(unittest.TestCase):
         self.assertIn("role       = aws_iam_role.nextjs_dev.name", AI.split('"nextjs_dev_bedrock_deepseek" {', 2)[2])
 
     def test_opencode_seed_session_resolves_per_user_tmux_tmpdir(self):
-        import importlib.machinery, importlib.util
+        import importlib.machinery, importlib.util, sys
         path = str(ROOT / "scripts/nextjs-ct/ct/opencode-seed-session")
-        loader = importlib.machinery.SourceFileLoader("oc_seed_tmux", path)
-        spec = importlib.util.spec_from_loader("oc_seed_tmux", loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
+        prev_bc = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            loader = importlib.machinery.SourceFileLoader("oc_seed_tmux", path)
+            spec = importlib.util.spec_from_loader("oc_seed_tmux", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+        finally:
+            sys.dont_write_bytecode = prev_bc
         with tempfile.TemporaryDirectory() as td:
             home = Path(td) / "home"
             proj = home / "demo"

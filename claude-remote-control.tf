@@ -127,9 +127,21 @@ export PATH=/home/ubuntu/.local/bin:/home/ubuntu/.npm-global/bin:/usr/local/bin:
 # pre-migration server still holds /tmp/tmux-<uid>/default).
 if [ -f "$HOME/.config/tmux-tmpdir.sh" ]; then
   . "$HOME/.config/tmux-tmpdir.sh"
-else
-  mkdir -p "$HOME/.local/state/tmux" && chmod 700 "$HOME/.local/state/tmux"
-  export TMUX_TMPDIR="$HOME/.local/state/tmux"
+elif [ -z "$${TMUX_TMPDIR:-}" ]; then
+  _tmux_uid=$(id -u)
+  _tmux_bin=""
+  for _tmux_cand in "$HOME/.local/bin/tmux-scroll" /usr/local/bin/tmux-scroll "$HOME/.local/bin/tmux" /usr/local/bin/tmux; do
+    if [ -x "$_tmux_cand" ]; then _tmux_bin="$_tmux_cand"; break; fi
+  done
+  [ -n "$_tmux_bin" ] || _tmux_bin="$(command -v tmux-scroll 2>/dev/null || command -v tmux 2>/dev/null || true)"
+  if [ ! -S "$HOME/.local/state/tmux/tmux-$_tmux_uid/default" ] && [ -S "/tmp/tmux-$_tmux_uid/default" ] \
+     && [ -n "$_tmux_bin" ] && TMUX_TMPDIR=/tmp "$_tmux_bin" list-sessions >/dev/null 2>&1; then
+    export TMUX_TMPDIR=/tmp
+  else
+    mkdir -p "$HOME/.local/state/tmux" && chmod 700 "$HOME/.local/state/tmux"
+    export TMUX_TMPDIR="$HOME/.local/state/tmux"
+  fi
+  unset _tmux_uid _tmux_bin _tmux_cand
 fi
 STATE="$HOME/.local/state/fcvm-claude"
 REPOS=$(mktemp)

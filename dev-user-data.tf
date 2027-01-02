@@ -343,16 +343,28 @@ OPENCODE
   # ~/.local/state/tmux yet, it keeps /tmp so running hosts/containers never split-brain before reboot.
   tmux_tmpdir_sh = <<-TMUXSH
 # Per-user tmux socket directory (~/.local/state/tmux, mode 0700).
-_tmux_uid=$(id -u)
-_tmux_priv="$HOME/.local/state/tmux"
-if [ ! -S "$_tmux_priv/tmux-$_tmux_uid/default" ] && [ -S "/tmp/tmux-$_tmux_uid/default" ] \
-   && TMUX_TMPDIR=/tmp PATH="$PATH:$HOME/.local/bin:/usr/local/bin" tmux list-sessions >/dev/null 2>&1; then
-  export TMUX_TMPDIR=/tmp
-else
-  mkdir -p "$_tmux_priv" 2>/dev/null && chmod 700 "$_tmux_priv" 2>/dev/null || true
-  export TMUX_TMPDIR="$_tmux_priv"
+if [ -z "$${TMUX_TMPDIR:-}" ] && [ -n "$${HOME:-}" ]; then
+  _tmux_uid=$(id -u)
+  _tmux_priv="$HOME/.local/state/tmux"
+  _tmux_bin=""
+  for _tmux_cand in "$HOME/.local/bin/tmux-scroll" /usr/local/bin/tmux-scroll "$HOME/.local/bin/tmux" /usr/local/bin/tmux; do
+    if [ -x "$_tmux_cand" ]; then
+      _tmux_bin="$_tmux_cand"
+      break
+    fi
+  done
+  if [ -z "$_tmux_bin" ]; then
+    _tmux_bin="$(command -v tmux-scroll 2>/dev/null || command -v tmux 2>/dev/null || true)"
+  fi
+  if [ ! -S "$_tmux_priv/tmux-$_tmux_uid/default" ] && [ -S "/tmp/tmux-$_tmux_uid/default" ] \
+     && [ -n "$_tmux_bin" ] && TMUX_TMPDIR=/tmp "$_tmux_bin" list-sessions >/dev/null 2>&1; then
+    export TMUX_TMPDIR=/tmp
+  else
+    mkdir -p "$_tmux_priv" 2>/dev/null && chmod 700 "$_tmux_priv" 2>/dev/null || true
+    export TMUX_TMPDIR="$_tmux_priv"
+  fi
+  unset _tmux_uid _tmux_priv _tmux_bin _tmux_cand
 fi
-unset _tmux_uid _tmux_priv
 TMUXSH
 
   # Per-user interactive shell environment: starship, fzf, atuin, zsh plugins, .zshrc,

@@ -677,7 +677,7 @@ def idle_claude(root, pane_pid, sid, folder, now, retire_after):
 
 def _is_socket(path):
     try:
-        return stat.S_ISSOCK(os.stat(path).st_mode)
+        return stat.S_ISSOCK(os.lstat(path).st_mode)
     except OSError:
         return False
 
