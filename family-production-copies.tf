@@ -88,7 +88,7 @@ module "family_prod_scratch_expiry" {
   providers       = { aws = aws.family_prod }
   account_id      = module.family_prod_account.account_id
   regions         = [local.family_primary_region, local.family_recovery_region]
-  production      = { (local.family_primary_region) = "family-prod" }
+  production      = { (local.family_primary_region) = var.family_prod_database }
   alarm_topic_arn = one(module.family_prod_alerts[*].ingress_topic_arn)
 }
 

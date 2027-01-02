@@ -91,8 +91,9 @@ resource "aws_iam_role_policy" "deploy" {
       # The workflow checks that ECS runs the exact revision before and after each outside smoke.
       { Effect = "Allow", Action = "ecs:DescribeServices", Resource = local.service },
       {
-        Effect   = "Allow", Action = ["rds:CreateDBSnapshot", "rds:DescribeDBSnapshots"]
-        Resource = ["${local.rds}:db:${local.prod}", "${local.rds}:snapshot:${local.prod}-predeploy-*"]
+        Effect = "Allow", Action = ["rds:CreateDBSnapshot", "rds:DescribeDBSnapshots"]
+        # the database, or after a restore the instance made from it: family-prod-r<YYYYMMDD>-<HHMM> and no other name
+        Resource = ["${local.rds}:db:${local.prod}", "${local.rds}:db:${local.prod}-r????????-????", "${local.rds}:snapshot:${local.prod}-predeploy-*"]
       },
     ]
   })
