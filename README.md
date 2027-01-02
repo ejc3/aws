@@ -779,6 +779,16 @@ empty secret container `workers-stage/costume-accounts` waits for a switch. Each
    scripts/workers-stage-secrets.sh costume-accounts
    ```
 
+   At any time after that, and before dolphin-labs opens the first route, one address whose code is shown. Staging lets in listed addresses alone, and without
+   this one nobody is on the list. It is a made-up mailbox at Amazon's simulator; the service answers with its code and mails none. Whoever knows it can sign
+   in with it, so it stays out of files, issues and chats. This draws it once and also puts it into `workers-stage-agents/costume-accounts-review` (`address`), whose readers
+   are those of `workers-stage-agents/access`:
+
+   ```bash
+   node scripts/costume-accounts-stage-key.mjs review &&
+     scripts/workers-stage-secrets.sh costume-accounts
+   ```
+
 3. Turn on `costume_accounts_stage_address_enabled` and apply. If the Worker does not exist yet, the import of its URL switches fails: wait for
    the deploy and plan again. Then check it from outside with step 3 of "Family staging identity", with
    `H=https://costume-accounts-stage.dolphin-labs.dev`: the two documents answer 200, and everything else goes to the sign-in.

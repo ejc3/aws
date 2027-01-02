@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import test from "node:test";
-import { CONTAINER, google, make, newValue, signIn } from "./costume-accounts-stage-key.mjs";
+import { AGENTS, CONTAINER, google, make, newValue, review, signIn } from "./costume-accounts-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const failed = (stderr) => ({ status: 254, stdout: "", stderr });
@@ -121,6 +121,41 @@ test("the sign-in's two secrets go in on stdin beside what is there, once, and a
     assert.deepEqual(asked, ["get-secret-value"]);
   }
   await assert.rejects(signIn((a) => (a[0] === "get-secret-value" ? versioned(keys) : failed("example refusal"))), /could not store the sign-in's secrets: example refusal/);
+});
+
+test("one shown address is drawn once beside the rest, our agents get it, and nothing shows it", async () => {
+  const keys = { ...JSON.parse(await newValue()), OIDC_SIGNING_KEYS: "[]", OIDC_SECRET: "cc".repeat(32) };
+  const run = (value, told = ok("name\n")) => {
+    const calls = [];
+    const go = () =>
+      review((args, input) => {
+        calls.push([args, input]);
+        if (args[0] === "get-secret-value") return versioned(value, "v1");
+        if (args[0] === "put-secret-value") return args.includes(AGENTS) ? told : ok("v2\n");
+        return ok("");
+      });
+    return { calls, go };
+  };
+  const first = run(keys);
+  const said = first.go();
+  assert.deepEqual(first.calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value", "update-secret-version-stage", "put-secret-value"]);
+  const { REVIEW_ADDRESS, ...rest } = JSON.parse(first.calls[1][1]);
+  assert.deepEqual(rest, keys);
+  assert.match(REVIEW_ADDRESS, /^success\+[a-z0-9]{32}@simulator\.amazonses\.com$/);
+  assert.match(first.calls[2][0].join(" "), /--version-stage AWSCURRENT --move-to-version-id v2 --remove-from-version-id v1$/);
+  assert.ok(first.calls[3][0].includes(AGENTS));
+  assert.deepEqual(JSON.parse(first.calls[3][1]), { address: REVIEW_ADDRESS });
+  assert.equal(JSON.stringify([first.calls.map(([args]) => args), said]).includes(REVIEW_ADDRESS), false);
+  // asked again, it draws none, and gives them the one that is there
+  const again = run({ ...keys, REVIEW_ADDRESS });
+  assert.match(again.go(), /was there already/);
+  assert.deepEqual(again.calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value"]);
+  assert.deepEqual(JSON.parse(again.calls[1][1]), { address: REVIEW_ADDRESS });
+  // one that somebody typed is nobody's to show, and a half that failed is said
+  const typed = run({ ...keys, REVIEW_ADDRESS: "somebody@example.com" });
+  assert.throws(typed.go, (e) => /wasn't made here; nothing was stored/.test(e.message) && !e.message.includes("somebody"));
+  assert.equal(typed.calls.length, 1);
+  assert.throws(run(keys, failed("example refusal")).go, /may not\. Run this again: example refusal/);
 });
 
 test("overlapping sign-in and google writes refuse the stale writer instead of clobbering, and retry cleanly", async () => {

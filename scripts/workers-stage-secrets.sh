@@ -365,11 +365,14 @@ if sys.argv[1] == "family-identity":
     if not whole:
         sys.exit("AWS_FEDERATION_SIGNING_KEYS is not a list of P-256 signing keys (scripts/family-identity-stage-key.mjs makes it)")
 if sys.argv[1] == "costume-accounts":
-    # Its two keys, the secret of its Google web client and the two of the sign-in in its app if they are there, and nothing else (costume-accounts-stage.tf). One made for the accounts of Family is refused: its name says whose it is.
+    # Its two keys, the secret of its Google web client, the two of the sign-in in its app and the one shown address if they are there, and nothing else (costume-accounts-stage.tf). One made for the accounts of Family is refused: its name says whose it is.
     ours = r"costume-stage-[0-9]{4}-[0-9]{2}-[0-9]{2}"
     app = {"OIDC_SIGNING_KEYS", "OIDC_SECRET"}
-    if set(merged) - {"GOOGLE_CLIENT_SECRET"} - app != {"AWS_FEDERATION_SIGNING_KEYS", "APP_TOKEN_KEY"}:
-        sys.exit("workers-stage/costume-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold GOOGLE_CLIENT_SECRET, OIDC_SIGNING_KEYS and OIDC_SECRET, and nothing else")
+    if set(merged) - {"GOOGLE_CLIENT_SECRET", "REVIEW_ADDRESS"} - app != {"AWS_FEDERATION_SIGNING_KEYS", "APP_TOKEN_KEY"}:
+        sys.exit("workers-stage/costume-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold GOOGLE_CLIENT_SECRET, OIDC_SIGNING_KEYS, OIDC_SECRET and REVIEW_ADDRESS, and nothing else")
+    # its code is shown to whoever asks: only a made-up mailbox of the simulator of Amazon
+    if "REVIEW_ADDRESS" in merged and not re.fullmatch(r"success\+[a-z0-9]{32}@simulator\.amazonses\.com", merged["REVIEW_ADDRESS"]):
+        sys.exit("REVIEW_ADDRESS is not a made-up address at the mailbox simulator of Amazon (scripts/costume-accounts-stage-key.mjs review draws it)")
     if not re.fullmatch(r"GOCSPX-[A-Za-z0-9_-]{20,64}", merged.get("GOOGLE_CLIENT_SECRET", "GOCSPX-" + "-" * 28)):
         sys.exit("GOOGLE_CLIENT_SECRET is not the secret of a Google web client (scripts/costume-accounts-stage-key.mjs google stores it)")
     try:
