@@ -10,9 +10,9 @@ TF = (ROOT / "dev-ai-services.tf").read_text()
 
 
 def block(kind, name):
-    m = re.search(r'^(?:resource|data) "%s" "%s" \{\n.*?^\}' % (kind, name), TF, re.S | re.M)
-    assert m, "%s.%s missing" % (kind, name)
-    return m.group()
+    matches = re.findall(r'^(?:resource|data) "%s" "%s" \{\n.*?^\}' % (kind, name), TF, re.S | re.M)
+    assert len(matches) == 1, "%s.%s expected 1 declaration, found %d" % (kind, name, len(matches))
+    return matches[0]
 
 
 class ElevenLabsSecretTests(unittest.TestCase):
@@ -227,7 +227,7 @@ class JevSecretTests(unittest.TestCase):
         for kind in ("resource", "data"):
             self.assertNotIn(f'{kind} "aws_secretsmanager_secret_version" "jev_api_key"', TF)
         self.assertNotIn('resource "vercel_project_environment_variable" "jev_api_key"', TF)
-        self.assertNotRegex(TF, r"sk-jev-[A-Za-z0-9]{20,}")
+        self.assertNotRegex(TF, r"sk-jev-[A-Za-z0-9_-]{20,}")
         secret = block("aws_secretsmanager_secret", "jev_api_key")
         self.assertIn('name                    = "jev/api-key"', secret)
 
