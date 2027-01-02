@@ -22,6 +22,9 @@ CHECK = "cloudflare_zero_trust_access_service_token.lights_accounts_stage_check[
 SITE = "cloudflare_zero_trust_access_service_token.lights_accounts_stage_site"
 APP = ["signin-nonce", "signin-provider", "signin-code-ask", "signin-code-use", "signup", "refresh", "signout", "me", "tokens",
        "stepup", "session-list", "session-end-one", "session-end-others"]
+PAGE = ["auth/authorize", "auth/mail", "auth/code", "auth/signup", "auth/token", ".well-known/jwks.json"]
+MCP = code((ROOT / "lights-mcp-stage.tf").read_text())
+AGENTS_KEY = "tls_private_key.lights_accounts_stage_agents"
 
 
 def block(text, header):
@@ -40,13 +43,16 @@ def policies(app):
 
 # the site's own key, and what our agents read the shown address from
 UNSWITCHED = ['resource "random_bytes" "lights_accounts_stage_site_key"', 'resource "aws_secretsmanager_secret" "lights_accounts_stage_review"',
-              'resource "aws_secretsmanager_secret_policy" "lights_accounts_stage_review"']
+              'resource "aws_secretsmanager_secret_policy" "lights_accounts_stage_review"', 'resource "tls_private_key" "lights_accounts_stage_agents"']
 HOSTS_OWN = policies(resource(STAGE, ACCESS, "workers_stage")) + [("lights_accounts_stage_check", "4")]
 
 
 class SwitchTests(unittest.TestCase):
-    def test_all_three_are_on_and_the_later_two_need_the_address(self):
+    def test_all_but_the_page_are_on_and_each_needs_what_comes_before_it(self):
         names = re.findall(r'^variable "(\w+)"', HOST, re.M)
+        page = block(HOST, f'variable "{names.pop()}"')
+        self.assertIn("  default     = false\n", page)
+        self.assertIn("condition     = !var.lights_accounts_stage_page_enabled || var.lights_accounts_stage_routes_enabled\n", page)
         self.assertEqual(names, [f"lights_accounts_stage_{step}_enabled" for step in ("address", "mail_dns", "routes")])
         for name in names:
             self.assertIn("  default     = true\n", block(HOST, f'variable "{name}"'))
@@ -59,7 +65,9 @@ class SwitchTests(unittest.TestCase):
         self.assertIn('lights_accounts_stage_mail_dns = toset(var.lights_accounts_stage_mail_dns_enabled ? ["stage"] : [])', MAIL)
         self.assertRegex(HOST, r"lights_accounts_stage_site_secrets = var\.lights_accounts_stage_routes_enabled \? \{[^}]*\} : \{\}\n")
         for text, on in ((HOST, ["for_each = local.lights_accounts_stage_address", "for_each = local.lights_accounts_stage_routes",
-                                 "for_each = toset(var.lights_accounts_stage_routes_enabled ? local.lights_accounts_stage_app_paths : [])"]),
+                                 "for_each = toset(var.lights_accounts_stage_routes_enabled ? local.lights_accounts_stage_app_paths : [])",
+                                 'for_each = toset(var.lights_accounts_stage_page_enabled ? ["stage"] : [])',
+                                 "for_each = toset(var.lights_accounts_stage_page_enabled ? local.lights_accounts_stage_page_paths : [])"]),
                          (MAIL, ["for_each = local.lights_accounts_stage_mail_dns", "count = var.lights_accounts_stage_mail_dns_enabled ? 3 : 0"])):
             made = re.findall(r'^((?:resource|module|import|data)\b[^\n]*) \{\n([^\n]*)', text, re.M)
             self.assertTrue(made)
@@ -109,7 +117,7 @@ class AddressTests(unittest.TestCase):
         self.assertEqual(EVERYTHING.count("local.lights_accounts_stage_worker"), 3)
         apps = re.findall(r'^resource "%s" "(\w+)" \{\n(.*?)^\}' % ACCESS, EVERYTHING, re.M | re.S)
         naming = [name for name, body in apps if "lights_accounts_stage_hostname" in body or "lights-accounts-stage" in body]
-        self.assertEqual(sorted(naming), [f"lights_accounts_stage_{name}" for name in ("app", "beneath", "federation", "host", "site")])
+        self.assertEqual(sorted(naming), [f"lights_accounts_stage_{name}" for name in ("app", "beneath", "federation", "host", "page", "site")])
 
     def test_the_check_token_opens_this_hostname_alone_and_only_the_deploys_have_it(self):
         self.assertEqual(re.findall(r"token_id = (\S+)", resource(HOST, POLICY, "lights_accounts_stage_check")), [CHECK + ".id"])
@@ -142,17 +150,28 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(re.findall(r"uri = (\S+)", app), ['"${local.lights_accounts_stage_hostname}/${each.value}"'])
         self.assertEqual(policies(app), [("lights_accounts_stage_app", "1")])
         self.assertEqual(EVERYTHING.count(POLICY + ".lights_accounts_stage_app["), 1)
-        # the federation's and this one, and no third way past the sign-in
-        self.assertEqual(re.findall(r'decision\s*= "(\w+)"', HOST), ["non_identity", "bypass", "bypass", "non_identity"])
+        # the federation's, this one and the page's, and no fourth way past the sign-in
+        self.assertEqual(re.findall(r'decision\s*= "(\w+)"', HOST), ["non_identity", "bypass", "bypass", "bypass", "non_identity"])
+
+    def test_the_pages_six_addresses_are_open_each_by_itself_and_never_all_of_auth(self):
+        # dolphin-labs services/identity/scripts/deploy-check.mjs, `LIGHTS_PAGE`: changed in the same review
+        listed = re.search(r"lights_accounts_stage_page_paths = \[(.*?)\]", HOST).group(1)
+        self.assertEqual(re.findall(r'"([^"]*)"', listed), PAGE)
+        app = resource(HOST, ACCESS, "lights_accounts_stage_page")
+        self.assertIn('domain     = "${local.lights_accounts_stage_hostname}/${each.value}"', app)
+        self.assertEqual(re.findall(r"uri = (\S+)", app), ['"${local.lights_accounts_stage_hostname}/${each.value}"'])
+        self.assertEqual(policies(app), [("lights_accounts_stage_page", "1")])
+        self.assertEqual(EVERYTHING.count(POLICY + ".lights_accounts_stage_page["), 1)
+        self.assertNotIn("auth/*", HOST)
 
     def test_what_is_beneath_one_stays_behind_the_hosts_own_policies_and_is_closed_first(self):
         beneath = resource(HOST, ACCESS, "lights_accounts_stage_beneath")
         self.assertIn("""  destinations = [
-    for path in concat(local.lights_accounts_stage_app_paths, local.lights_accounts_stage_site_paths) : { type = "public", uri = "${local.lights_accounts_stage_hostname}/${path}/*" }
+    for path in concat(local.lights_accounts_stage_app_paths, local.lights_accounts_stage_site_paths, local.lights_accounts_stage_page_paths) : { type = "public", uri = "${local.lights_accounts_stage_hostname}/${path}/*" }
   ]
 """, beneath)
         self.assertEqual(policies(beneath), HOSTS_OWN)
-        for opened in ("app", "site"):
+        for opened in ("app", "site", "page"):
             before = resource(HOST, ACCESS, f"lights_accounts_stage_{opened}").split("depends_on = [", 1)[1]
             for first in ("cloudflare_workers_custom_domain.lights_accounts_stage,", ACCESS + ".lights_accounts_stage_beneath,"):
                 self.assertIn(first, before)
@@ -188,7 +207,24 @@ class SiteKeyTests(unittest.TestCase):
         self.assertEqual(EVERYTHING.count("local.lights_accounts_stage_site_key"), 1)
         version = resource(code((ROOT / "lights-vision.tf").read_text()), "aws_secretsmanager_secret_version", "lights_vision_worker")
         self.assertIn("local.lights_accounts_stage_site_key,", version)
-        self.assertNotRegex(EVERYTHING, r'output "[^"]*lights_accounts')
+        self.assertEqual(re.findall(r'output "([^"]*lights_accounts[^"]*)"', EVERYTHING), ["lights_accounts_stage_agents_public_key"])
+
+
+class AgentsKeyTests(unittest.TestCase):
+    def test_it_is_made_once_and_goes_only_to_the_agent_server_and_only_its_public_half_is_shown(self):
+        key = resource(HOST, "tls_private_key", "lights_accounts_stage_agents")
+        self.assertIn('algorithm   = "ECDSA"', key)
+        self.assertIn('ecdsa_curve = "P256"', key)
+        self.assertIn("prevent_destroy = true", key)
+        self.assertEqual(sorted(re.findall(re.escape(AGENTS_KEY) + r"\.(\w+)", EVERYTHING)), ["private_key_pem_pkcs8", "public_key_pem"])
+        self.assertIn(f"{AGENTS_KEY}.public_key_pem", block(HOST, 'output "lights_accounts_stage_agents_public_key"'))
+        self.assertEqual(EVERYTHING.count("local.lights_accounts_stage_agents_secrets"), 1)
+
+    def test_the_agent_server_gets_it_behind_the_last_switch_which_is_off_and_needs_the_page(self):
+        self.assertRegex(MCP, r"(?m)^  lights_mcp_stage_accounts = false$")
+        version = resource(MCP, "aws_secretsmanager_secret_version", "lights_mcp_stage")
+        self.assertIn("jsonencode(merge(local.lights_mcp_stage_accounts ? local.lights_accounts_stage_agents_secrets : {}, {", version)
+        self.assertIn("condition     = !local.lights_mcp_stage_accounts || var.lights_accounts_stage_page_enabled", MCP)
 
 
 class ShownAddressTests(unittest.TestCase):
