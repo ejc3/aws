@@ -241,6 +241,20 @@ class Scores(Case):
         self.assertEqual(metric["Complete"], 1)
 
 
+    def test_empty_score_answer_preserves_cached_scores_and_retries_next_run(self):
+        self.run_at()
+        score = self.row("c8g.metal-48xl", "us-west-1a")["score"]
+        self.aws.unscored = set(WEST)
+        self.run_at(NOW + datetime.timedelta(minutes=60))
+        row = self.row("c8g.metal-48xl", "us-west-1a")
+        self.assertEqual((row["score"], row["score_at"]), (score, "2027-01-01T19:20:00Z"))
+        asked_after_empty = len(self.aws.asked)
+        self.aws.unscored = set()
+        self.run_at(NOW + datetime.timedelta(minutes=65))
+        self.assertGreater(len(self.aws.asked), asked_after_empty)
+        self.assertEqual(self.row("c8g.metal-48xl", "us-west-1a")["score_at"], "2027-01-01T20:25:00Z")
+
+
 class EmptyAnswers(Case):
     """AWS answers without an error and with nothing in it."""
 
@@ -272,6 +286,13 @@ class Terraform(unittest.TestCase):
         for name in re.findall(r'(?:namespace|metric_name)\s+= "(\w+)"', alarm):
             self.assertIn('"%s"' % name, script)
         self.assertIn("FILL(complete, 0)", alarm)
+
+    def test_readers_tls_concurrency_and_async_retries_are_hardened(self):
+        self.assertIn("aws_iam_role.nextjs_dev.arn", TF)
+        self.assertIn("aws_iam_role.dev_server.arn", TF)
+        self.assertIn('"aws:SecureTransport" = "false"', TF)
+        self.assertIn("reserved_concurrent_executions = 1", TF)
+        self.assertIn("maximum_retry_attempts       = 0", TF)
 
 
 if __name__ == "__main__":

@@ -59,7 +59,7 @@ locals {
   # Regions asked for scores together. AWS answers with its best ten zones, so no more than ten zones in a set: 6 + 3, 2 + 4.
   spot_zones_region_sets = [["us-east-1", "us-east-2"], ["us-west-1", "us-west-2"]]
   spot_zones_key         = "zones.json"
-  spot_zones_readers     = [aws_iam_role.nextjs_dev.arn]
+  spot_zones_readers     = [aws_iam_role.nextjs_dev.arn, aws_iam_role.dev_server.arn]
 }
 
 resource "aws_s3_bucket" "spot_zones" {
@@ -87,13 +87,23 @@ resource "aws_s3_bucket_policy" "spot_zones" {
   bucket = aws_s3_bucket.spot_zones.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Sid       = "ReadTheRecord"
-      Effect    = "Allow"
-      Principal = { AWS = local.spot_zones_readers }
-      Action    = "s3:GetObject"
-      Resource  = "${aws_s3_bucket.spot_zones.arn}/${local.spot_zones_key}"
-    }]
+    Statement = [
+      {
+        Sid       = "ReadTheRecord"
+        Effect    = "Allow"
+        Principal = { AWS = local.spot_zones_readers }
+        Action    = "s3:GetObject"
+        Resource  = "${aws_s3_bucket.spot_zones.arn}/${local.spot_zones_key}"
+      },
+      {
+        Sid       = "TlsOnly"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [aws_s3_bucket.spot_zones.arn, "${aws_s3_bucket.spot_zones.arn}/*"]
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+    ]
   })
   depends_on = [aws_s3_bucket_public_access_block.spot_zones]
 }
@@ -156,15 +166,16 @@ resource "aws_cloudwatch_log_group" "spot_zones" {
 }
 
 resource "aws_lambda_function" "spot_zones" {
-  function_name    = "spot-zones"
-  role             = aws_iam_role.spot_zones.arn
-  handler          = "index.lambda_handler"
-  runtime          = "python3.12"
-  architectures    = ["arm64"]
-  timeout          = 240 # under the five minutes between runs
-  memory_size      = 512
-  filename         = data.archive_file.spot_zones.output_path
-  source_code_hash = data.archive_file.spot_zones.output_base64sha256
+  function_name                  = "spot-zones"
+  role                           = aws_iam_role.spot_zones.arn
+  handler                        = "index.lambda_handler"
+  runtime                        = "python3.12"
+  architectures                  = ["arm64"]
+  timeout                        = 240 # under the five minutes between runs
+  memory_size                    = 512
+  reserved_concurrent_executions = 1
+  filename                       = data.archive_file.spot_zones.output_path
+  source_code_hash               = data.archive_file.spot_zones.output_base64sha256
 
   environment {
     variables = {
@@ -176,6 +187,13 @@ resource "aws_lambda_function" "spot_zones" {
   }
 
   depends_on = [aws_cloudwatch_log_group.spot_zones, aws_iam_role_policy.spot_zones]
+}
+
+# A failed run is not retried asynchronously: the next scheduled run arrives in five minutes.
+resource "aws_lambda_function_event_invoke_config" "spot_zones" {
+  function_name                = aws_lambda_function.spot_zones.function_name
+  maximum_retry_attempts       = 0
+  maximum_event_age_in_seconds = 60
 }
 
 resource "aws_cloudwatch_event_rule" "spot_zones" {

@@ -172,7 +172,10 @@ def read_scores(before, now):
             out[name] = old
             continue
         try:
-            out[name] = {"types": types, "read_at": stamp(now), "scores": ask_scores(types, regions)}
+            got = ask_scores(types, regions)
+            if not got:
+                raise RuntimeError("empty score answer")
+            out[name] = {"types": types, "read_at": stamp(now), "scores": got}
         except Exception as error:   # scores are a help: prices are published without them
             log_failure("scores " + name, error)
             out[name] = old or {"types": types, "read_at": None, "scores": {}}
