@@ -931,7 +931,7 @@ switch stays on once the Worker is bound to the KV namespace (`prevent_destroy`)
 `docs/lights/LIGHTS-ACCOUNTS.md`, step 4) the address `https://lights-accounts-stage.dolphin-labs.dev`, behind Access, and
 `lights-accounts-stage-mail.tf` the DNS of their sending domain. They are for made-up test people alone. The KMS keys, lock tables, roles, sending
 domain and the secret container `workers-stage/lights-accounts` are in the Dolphin account, and dolphin-aws makes them (its
-`lights-accounts-stage.tf`). Here everything waits for three switches, but for the site's own key and one made-up address (after the list). Each is a change of its default in `lights-accounts-stage.tf`, in a pull
+`lights-accounts-stage.tf`). Here everything waits for four switches, but for two keys and one made-up address (after the list). Each is a change of its default in `lights-accounts-stage.tf`, in a pull
 request of its own. In order, with what the other two repositories do between; what is here runs on the primary jumpbox:
 
 1. dolphin-aws' apply has made the container, empty (dolphin-aws#363). Make the two signing keys and two made-up people into it, and load them. None
@@ -1012,6 +1012,43 @@ request of its own. In order, with what the other two repositories do between; w
    scripts/workers-stage-secrets.sh lights-accounts
    ```
 
+9. **The sign-in page,** so that somebody who connects an agent signs in with the same account as in the app. First, an apply with every switch as it is makes the agent
+   server's key. Give dolphin-labs its public half and its name, which are no secrets:
+
+   ```bash
+   terraform output -json lights_accounts_stage_agents_public_key
+   ```
+
+   Only once dolphin-labs' deploy check (`services/identity/scripts/deploy-check.mjs`, `lights`) lets the Worker hold `OIDC_SIGNING_KEYS` and `OIDC_SECRET` (before that,
+   a loaded secret stops every deploy of it), make the page's own key and secret and load them while no deploy of the service runs:
+
+   ```bash
+   node scripts/lights-accounts-stage-key.mjs sign-in &&
+     scripts/workers-stage-secrets.sh lights-accounts
+   ```
+
+10. dolphin-labs puts that half into `services/identity/src/clients.ts`, opens the page's six addresses and deploys the service. Then turn on
+    `lights_accounts_stage_page_enabled` and apply. Check from outside. The first two may not be 302, and the rest must be:
+
+    ```bash
+    H=https://lights-accounts-stage.dolphin-labs.dev
+    for p in /auth/authorize /.well-known/jwks.json /auth/authorize/x /auth/signin /auth/callback /auth/logout /auth/revoke /.well-known/openid-configuration; do
+      curl -sS -o /dev/null -w "%{http_code} $p\n" "$H$p"
+    done
+    ```
+
+11. **The last switch:** `lights_mcp_stage_accounts = true` (`lights-mcp-stage.tf`), apply, and `scripts/workers-stage-secrets.sh lights-mcp` after a deploy of the agent
+    server has finished. Its `/healthz` then says `accountSignIn: on`, and "Continue with email" on its page is the Dolphin account. Agents that are connected
+    already notice nothing. To take it back, delete the two names from the Worker, since the loader never does, then set it `false` and apply. "Email" is then
+    Access's again, and agents that an account connected go on:
+
+    ```bash
+    for name in LIGHTS_ACCOUNTS_ISSUER LIGHTS_ACCOUNTS_KEY; do wrangler secret delete "$name" --name lights-mcp-stage; done
+    ```
+
+**The agent server's own key,** behind no switch either (`tls_private_key.lights_accounts_stage_agents`). It is never made anew by accident, as the site's: with another one nobody
+can connect an agent by email until dolphin-labs has deployed the new public half.
+
 **The site's own key,** behind no switch, so that the service can know it before the routes open. Lights' staging site signs what it asks
 `/v1/identity/stands` with it. Terraform makes it once (`random_bytes.lights_accounts_stage_site_key`) into the site's container as `DOLPHIN_ACCOUNTS_KEY`. After the
 apply that makes it, give it to the site while no deploy of the site runs, and print its public half, which is no secret. dolphin-labs sets that as
@@ -1036,8 +1073,10 @@ node scripts/lights-accounts-stage-key.mjs review &&
   scripts/workers-stage-secrets.sh lights-accounts
 ```
 
-The first switch stays on (`prevent_destroy`). To shut the app's addresses again, set `lights_accounts_stage_routes_enabled = false` and apply. The site keeps
-the two names of its token, which then opens nothing, until `wrangler secret delete` takes them from `lights-stage`.
+The first switch stays on (`prevent_destroy`). To shut the open addresses again, reverse the switches in order: first complete step 11's MCP rollback
+if `lights_mcp_stage_accounts` is on (its precondition requires the page), then set `lights_accounts_stage_page_enabled = false` (its validation requires
+the routes), and then set `lights_accounts_stage_routes_enabled = false` and apply. The site keeps the two names of its token, which then opens nothing,
+until `wrangler secret delete` takes them from `lights-stage`.
 
 ### Lights' made-up test people
 

@@ -4,6 +4,8 @@
 //   read -rs A && printf %s "$A" | node scripts/lights-accounts-stage-key.mjs testers; unset A
 // and once, one made-up address whose code the service shows, which our own agents get to read:
 //   node scripts/lights-accounts-stage-key.mjs review
+// and once, the two secrets of the service's sign-in page:
+//   node scripts/lights-accounts-stage-key.mjs sign-in
 // It also prints the public half, and nothing else, of the key that Lights' staging site signs with, which Terraform makes:
 //   node scripts/lights-accounts-stage-key.mjs site-public
 // Run it on the primary jumpbox (README, "Lights' accounts on staging"). The container is in the Dolphin account, where dolphin-aws made it
@@ -65,13 +67,19 @@ const unguessable = () => drawn(32, "abcdefghijklmnopqrstuvwxyz0123456789");
 const person = (who) =>
   `lights-stage-${who}-${unguessable()}@family-smoke.invalid ${drawn(16, "23456789ABCDEFGHJKMNPQRSTVWXYZ")}`;
 
-/** The container's value, in the service's formats (dolphin-labs services/identity/src/provider-keys.ts, token.ts and stage-codes.ts). */
-export async function newValue() {
+const today = () => new Date().toISOString().slice(0, 10);
+/** One new P-256 key under that name, as the service takes a list of them. */
+async function signingKey(kid) {
   const pair = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const { kty, crv, x, y, d } = await webcrypto.subtle.exportKey("jwk", pair.privateKey);
-  const kid = `lights-stage-${new Date().toISOString().slice(0, 10)}`;
+  return JSON.stringify([{ kid, jwk: { kty, crv, x, y, d } }]);
+}
+
+/** The container's value, in the service's formats (dolphin-labs services/identity/src/provider-keys.ts, token.ts and stage-codes.ts). */
+export async function newValue() {
+  const kid = `lights-stage-${today()}`;
   return JSON.stringify({
-    AWS_FEDERATION_SIGNING_KEYS: JSON.stringify([{ kid, jwk: { kty, crv, x, y, d } }]),
+    AWS_FEDERATION_SIGNING_KEYS: await signingKey(kid),
     APP_TOKEN_KEY: `${kid}:${randomBytes(32).toString("hex")}`,
     CHECK_ACCOUNTS: `${person("one")}\n${person("other")}`,
   });
@@ -148,6 +156,20 @@ export function review(aws, here) {
   return `${CONTAINER}: the shown address ${there === undefined ? "is stored" : "was there already"}, and ${AGENTS} has it. Next: scripts/workers-stage-secrets.sh lights-accounts`;
 }
 
+/**
+ * Adds what the service's sign-in page needs (dolphin-labs services/identity/src/provider.ts): the key that signs its tokens, and the secret that
+ * its refresh tokens and nonces are made with. Those that are there stay. Returns what to say.
+ */
+export async function signIn(aws) {
+  const was = held(aws);
+  const there = ["OIDC_SIGNING_KEYS", "OIDC_SECRET"].filter((name) => Object.hasOwn(was.value, name));
+  if (there.length === 2) return `${CONTAINER} already holds the sign-in page's two secrets; nothing was made`;
+  if (there.length) throw new Error(`${CONTAINER} holds ${there[0]} and not the other of the sign-in page's two secrets; nothing was made`);
+  const more = { OIDC_SIGNING_KEYS: await signingKey(`lights-stage-sign-in-${today()}`), OIDC_SECRET: randomBytes(32).toString("hex") };
+  beside(aws, was, more, "the sign-in page's secrets");
+  return `${CONTAINER}: the sign-in page's two secrets are stored beside the rest. Next: scripts/workers-stage-secrets.sh lights-accounts`;
+}
+
 /** The public half of the staging site's own key, as the service's setting APP_SERVER_KEYS takes it. No message has the key. */
 export function sitePublic(here) {
   const got = here(["get-secret-value", "--region", "us-west-1", "--secret-id", SITE, "--query", "SecretString", "--output", "text"]);
@@ -169,10 +191,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const does = {
       testers: () => testers(readFileSync(0, "utf8"), inDolphin()),
       review: () => review(inDolphin(), secretsManager),
+      "sign-in": () => signIn(inDolphin()),
       "site-public": () => sitePublic(secretsManager),
     };
-    if (more.length || (what !== undefined && !Object.hasOwn(does, what))) throw new Error("usage: lights-accounts-stage-key.mjs [testers | review | site-public]");
-    console.log(what === undefined ? await make(inDolphin()) : does[what]());
+    if (more.length || (what !== undefined && !Object.hasOwn(does, what))) throw new Error("usage: lights-accounts-stage-key.mjs [testers | review | sign-in | site-public]");
+    console.log(what === undefined ? await make(inDolphin()) : await does[what]());
   } catch (error) {
     console.error(error.message);
     process.exit(1);

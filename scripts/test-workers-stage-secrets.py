@@ -609,13 +609,27 @@ class LoaderTests(unittest.TestCase):
         r, out = self.run_loader("lights-mcp", stage_json=json.dumps({**self.LIGHTS_MCP, "APPLE_TEST_ISSUER": "http://127.0.0.1:1"}), managed_json=None)
         self.assertNotEqual(r.returncode, 0, out)
         self.assertIn("must not hold APPLE_TEST_ISSUER", out)
+        # The sign-in by a Dolphin account: both names as Terraform makes them, or neither.
+        pem = "-----BEGIN " + "PRIVATE KEY-----\nZmFrZQ==\n-----END " + "PRIVATE KEY-----\n"
+        account = {"LIGHTS_ACCOUNTS_ISSUER": "https://accounts.example", "LIGHTS_ACCOUNTS_KEY": "lights-stage-agents-2026-01-02:" + pem}
+        for bad in ({"LIGHTS_ACCOUNTS_KEY": account["LIGHTS_ACCOUNTS_KEY"]}, {"LIGHTS_ACCOUNTS_ISSUER": account["LIGHTS_ACCOUNTS_ISSUER"]},
+                    {**account, "LIGHTS_ACCOUNTS_KEY": pem}, {**account, "LIGHTS_ACCOUNTS_ISSUER": "http://accounts.example"}):
+            r, out = self.run_loader("lights-mcp", stage_json=json.dumps({**self.LIGHTS_MCP, **bad}), managed_json=None)
+            self.assertNotEqual(r.returncode, 0, out)
+            self.assertIn("does not hold both of", out)
+            self.assertNotIn("ZmFrZQ", out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
+        r, out = self.run_loader("lights-mcp", stage_json=json.dumps({**self.LIGHTS_MCP, **account}), managed_json=None)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(json.loads(self.stdin.read_text()), {**self.LIGHTS_MCP, **account})
+        self.assertNotIn("ZmFrZQ", out + self.log.read_text())
 
     def test_lights_accounts_takes_its_own_two_keys_from_the_dolphin_account_and_only_what_staging_may_hold(self):
         def signing(kid):
             return json.dumps([{"kid": kid, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": "private-part-0123456789"}}])
         ours, seed = "lights-stage-2026-01-02", ":" + "ab" * 32
         whole = {"AWS_FEDERATION_SIGNING_KEYS": signing(ours), "APP_TOKEN_KEY": ours + seed}
+        page = {"OIDC_SIGNING_KEYS": signing("lights-stage-sign-in-2026-01-02").replace("private-part-0123456789", "private-part-of-the-page"), "OIDC_SECRET": "cd" * 32}
         one = "lights-stage-one-" + "a1" * 16 + "@family-smoke.invalid SAMPTE23SAMPTE23"
         people = one + "\n" + one.replace("one", "other").replace("a1", "b2")
         shown = "success+" + "a1" * 16 + "@" + "simulator.amazonses.com"
@@ -645,6 +659,11 @@ class LoaderTests(unittest.TestCase):
               for review in (relay, "a1a1@example.com", f"{shown} {shown}", f"{shown} {shown} {shown}", shown.replace("a1" * 16, "a1a1"))),
             *(({**whole, "TEST_ADDRESSES": tests}, "TEST_ADDRESSES is not one to twelve relay addresses")
               for tests in ("a1a1@example.com", f"{relay},{relay}", f"{relay} {relay}", " ".join([relay] * 13))),
+            *(({**whole, **half}, "does not hold both secrets of the sign-in page")
+              for half in ({"OIDC_SECRET": page["OIDC_SECRET"]}, {"OIDC_SIGNING_KEYS": page["OIDC_SIGNING_KEYS"]}, {**page, "OIDC_SECRET": "ab" * 32},
+                           {**page, "OIDC_SIGNING_KEYS": signing("costume-stage-sign-in-2026-01-02")},
+                           # the key for AWS under the page's name
+                           {**page, "OIDC_SIGNING_KEYS": signing("lights-stage-sign-in-2026-01-02")})),
         ):
             r, out = self.run_loader("lights-accounts", stage_json=json.dumps(bad), FAKE_APPLE=json.dumps(self.APPLE))
             self.assertNotEqual(r.returncode, 0, out)
@@ -652,7 +671,7 @@ class LoaderTests(unittest.TestCase):
             for value in ("abab", "a1a1", "private-part", "SAMPTE23", "ZmFrZS1hcHBsZS1rZXk"):
                 self.assertNotIn(value, out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
-        for more in ({}, {"CHECK_ACCOUNTS": people}, {"CHECK_ACCOUNTS": people, "REVIEW_ADDRESS": shown, "TEST_ADDRESSES": f"{relay} b{relay}"}):
+        for more in ({}, page, {"CHECK_ACCOUNTS": people}, {"CHECK_ACCOUNTS": people, "REVIEW_ADDRESS": shown, "TEST_ADDRESSES": f"{relay} b{relay}"}):
             self.aws_log.unlink(missing_ok=True)
             r, out = self.run_loader("lights-accounts", stage_json=json.dumps({**whole, **more}), FAKE_APPLE=json.dumps(self.APPLE))
             self.assertEqual(r.returncode, 0, out)

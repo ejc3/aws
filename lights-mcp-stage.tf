@@ -21,7 +21,7 @@
 #     and, behind the second switch, its hostname and the site's LIGHTS_MCP_URL.
 #   - in dolphin-labs: the code and its deploy workflow (Wrangler, main only, through that environment).
 #
-# TWO SWITCHES, in this order:
+# THREE SWITCHES, in this order:
 #   1. lights_mcp_stage_enabled, on: the application, the KV namespace and its deploy variable, and the container. Nothing
 #      is routable: no hostname, no workers.dev. Then dolphin-labs deploys the Worker from main, and
 #      `scripts/workers-stage-secrets.sh lights-mcp` loads its secrets.
@@ -31,6 +31,9 @@
 #      #9237); its OAuth gate is checked before the first apply (README.md, "Lights staging MCP").
 #      Before setting it false again, delete the site's LIGHTS_MCP_URL by hand (README.md), since the loader only adds and
 #      updates names. The apply then removes the bypass first, then the hostname.
+#   3. lights_mcp_stage_accounts, on: writes LIGHTS_ACCOUNTS_ISSUER and LIGHTS_ACCOUNTS_KEY into workers-stage/lights-mcp so
+#      "Continue with email" uses Lights' Dolphin accounts (README.md, "Lights' accounts on staging", step 11). Off until the
+#      sign-in page is open. Delete both names from the Worker before setting it false again.
 # Once the Worker is deployed bound to the KV namespace, switch 1 stays on (prevent_destroy).
 
 locals {
@@ -41,6 +44,10 @@ locals {
 
   lights_mcp_stage_enabled = true
   lights_mcp_stage_routed  = true
+  # Whether "Continue with email" on its page is the person's Dolphin account, the one of the Lights app, in place of Access
+  # (lights-accounts-stage.tf has the key). THE LAST SWITCH of README, "Lights' accounts on staging", step 9 on. Before setting it false
+  # again, delete both names from the Worker by hand, since the loader only adds and updates names.
+  lights_mcp_stage_accounts = false
 
   lights_mcp_stage_route    = local.lights_mcp_stage_enabled && local.lights_mcp_stage_routed
   lights_mcp_stage_worker   = "lights-mcp-stage" # dolphin-labs apps/lights/mcp/wrangler.jsonc, top level
@@ -127,7 +134,7 @@ resource "aws_secretsmanager_secret_policy" "lights_mcp_stage" {
 resource "aws_secretsmanager_secret_version" "lights_mcp_stage" {
   count     = local.lights_mcp_stage_enabled ? 1 : 0
   secret_id = aws_secretsmanager_secret.lights_mcp_stage[0].id
-  secret_string = jsonencode({
+  secret_string = jsonencode(merge(local.lights_mcp_stage_accounts ? local.lights_accounts_stage_agents_secrets : {}, {
     ACCESS_CLIENT_ID         = cloudflare_zero_trust_access_application.lights_mcp_stage_oidc[0].saas_app.client_id
     ACCESS_CLIENT_SECRET     = cloudflare_zero_trust_access_application.lights_mcp_stage_oidc[0].saas_app.client_secret
     ACCESS_AUTHORIZATION_URL = "${local.lights_mcp_oidc_base}/authorization"
@@ -137,7 +144,7 @@ resource "aws_secretsmanager_secret_version" "lights_mcp_stage" {
     LIGHTS_SITE              = "https://${local.lights_stage_hostname}"
     LIGHTS_SERVICE_SECRET    = random_password.constellation_lights_service.result
     APPLE_SERVICES_ID        = local.lights_apple_services_id
-  })
+  }))
 }
 
 # The deploy job's KV namespace id, beside the Workers token in dolphin-labs' main-only cloudflare-deploy environment
@@ -228,5 +235,9 @@ output "lights_mcp_stage" {
   precondition {
     condition     = local.lights_mcp_stage_enabled || !local.lights_mcp_stage_routed
     error_message = "lights_mcp_stage_routed needs lights_mcp_stage_enabled: the hostname would point at a Worker with no OAuth application, KV namespace or secrets."
+  }
+  precondition {
+    condition     = !local.lights_mcp_stage_accounts || var.lights_accounts_stage_page_enabled
+    error_message = "lights_mcp_stage_accounts needs lights_accounts_stage_page_enabled: the agent server would send people to a page behind Access."
   }
 }

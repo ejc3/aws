@@ -280,6 +280,13 @@ if sys.argv[1] == "lights-mcp":
     # Only for tests of the Worker: it stands somebody else in for Apple.
     if "APPLE_TEST_ISSUER" in merged:
         sys.exit("workers-stage/lights-mcp must not hold APPLE_TEST_ISSUER")
+    # The sign-in by a Dolphin account: both or neither (lights-accounts-stage.tf). With one of them the Worker would go on with Access.
+    account = {name: merged[name] for name in ("LIGHTS_ACCOUNTS_ISSUER", "LIGHTS_ACCOUNTS_KEY") if name in merged}
+    if account and not (
+        re.fullmatch(r"https://[a-z0-9.-]+", account.get("LIGHTS_ACCOUNTS_ISSUER", ""))
+        and re.fullmatch(r"lights-stage-agents-[0-9]{4}-[0-9]{2}-[0-9]{2}:-----BEGIN PRIVATE KEY-----\n[A-Za-z0-9+/=\n]+-----END PRIVATE KEY-----\n?", account.get("LIGHTS_ACCOUNTS_KEY", ""))
+    ):
+        sys.exit("workers-stage/lights-mcp does not hold both of LIGHTS_ACCOUNTS_ISSUER and LIGHTS_ACCOUNTS_KEY as Terraform makes them")
 def _p256_keys(raw, kid_pat):
     items = json.loads(raw)
     if not isinstance(items, list) or not items:
@@ -312,8 +319,9 @@ if sys.argv[1] == "lights-accounts":
         "REVIEW_ADDRESS": (shown + "( " + shown + ")?", "one or two made-up addresses at the mailbox simulator of Amazon"),
         "TEST_ADDRESSES": (relay + "( " + relay + "){0,11}", "one to twelve relay addresses of Apple (scripts/lights-accounts-stage-key.mjs testers stores them)"),
     }
-    if set(merged) - set(may) != {"AWS_FEDERATION_SIGNING_KEYS", "APP_TOKEN_KEY"}:
-        sys.exit("workers-stage/lights-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold %s, and nothing else" % ", ".join(may))
+    page = {"OIDC_SIGNING_KEYS", "OIDC_SECRET"}
+    if set(merged) - set(may) - page != {"AWS_FEDERATION_SIGNING_KEYS", "APP_TOKEN_KEY"}:
+        sys.exit("workers-stage/lights-accounts must hold AWS_FEDERATION_SIGNING_KEYS and APP_TOKEN_KEY, may hold %s, and nothing else" % ", ".join([*may, *sorted(page)]))
     for name, (form, what) in may.items():
         if name in merged:
             parts = merged[name].split(" ") if name in ("REVIEW_ADDRESS", "TEST_ADDRESSES") else None
@@ -325,6 +333,17 @@ if sys.argv[1] == "lights-accounts":
         keys = None
     if not keys or not re.fullmatch(ours + ":[0-9a-f]{64}", merged["APP_TOKEN_KEY"]):
         sys.exit("workers-stage/lights-accounts does not hold the two keys of Lights (scripts/lights-accounts-stage-key.mjs makes them)")
+    if set(merged) & page:
+        # A key of its own, as for Costume: whoever can sign for AWS must not sign for the page, nor the other way round.
+        try:
+            signs = _p256_keys(merged["OIDC_SIGNING_KEYS"], r"lights-stage-sign-in-[0-9]{4}-[0-9]{2}-[0-9]{2}")
+            aws_d = {k["jwk"]["d"].strip().rstrip("=") for k in keys}
+            whole = bool(signs) and all(k["jwk"]["d"].strip().rstrip("=") not in aws_d for k in signs)
+        except (ValueError, TypeError, KeyError):
+            whole = False
+        page_secret = merged.get("OIDC_SECRET", "")
+        if not whole or not re.fullmatch(r"[0-9a-f]{64}", page_secret) or page_secret == merged["APP_TOKEN_KEY"].split(":", 1)[1]:
+            sys.exit("workers-stage/lights-accounts does not hold both secrets of the sign-in page (scripts/lights-accounts-stage-key.mjs sign-in makes them)")
 if sys.argv[1] == "family":
     token = {"FAMILY_DIRECTORY_ACCESS_ID", "FAMILY_DIRECTORY_ACCESS_SECRET"}
     if set(json.loads(os.environ["MANAGED"] or "{}")) != token:

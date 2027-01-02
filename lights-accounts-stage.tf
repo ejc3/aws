@@ -13,7 +13,7 @@
 # Its KMS keys, lock tables, roles, sending domain and secret container (workers-stage/lights-accounts) are in the Dolphin account and
 # dolphin-labs-hq/dolphin-aws makes them (its lights-accounts-stage.tf).
 #
-# THREE SWITCHES, each of which makes nothing while it is off. Turning one on is a change of its default here, in a pull request of its own.
+# FOUR SWITCHES, each of which makes nothing while it is off. Turning one on is a change of its default here, in a pull request of its own.
 # README, "Lights' accounts on staging", has the order and the checks.
 #   lights_accounts_stage_address_enabled   the hostname. Only once the Worker has its two signing keys: loading them
 #                                           (scripts/workers-stage-secrets.sh lights-accounts) also makes the Worker, which a custom
@@ -23,9 +23,13 @@
 #   lights_accounts_stage_routes_enabled    thirteen addresses for the app with no Access sign-in, and a service token with which
 #                                           Lights' staging site asks three more. Only once dolphin-labs has opened its routes and its
 #                                           check after that deploy has passed.
+#   lights_accounts_stage_page_enabled      six addresses of the sign-in page in a browser, with no Access sign-in: where somebody signs in who
+#                                           connects an agent to Lights. Off. Only once the service has the two secrets of step 9 and
+#                                           dolphin-labs has opened the page.
 #
-# BEHIND NONE OF THEM, at the end of this file: the key with which Lights' staging site signs its own questions, and the secret from which our
-# agents read the one made-up address whose code the service shows.
+# BEHIND NONE OF THEM, at the end of this file: the key with which Lights' staging site signs its own questions, the agent server's
+# own key (outputting only its public half until lights_mcp_stage_accounts is on), and the secret from which our agents read the one
+# made-up address whose code the service shows.
 
 variable "lights_accounts_stage_address_enabled" {
   type        = bool
@@ -53,6 +57,16 @@ variable "lights_accounts_stage_routes_enabled" {
   }
 }
 
+variable "lights_accounts_stage_page_enabled" {
+  type        = bool
+  default     = false
+  description = "Let a browser, and Lights' staging agent server, reach the six addresses of the sign-in page without the Access sign-in. Needs lights_accounts_stage_routes_enabled, and the page open in dolphin-labs."
+  validation {
+    condition     = !var.lights_accounts_stage_page_enabled || var.lights_accounts_stage_routes_enabled
+    error_message = "Turn on lights_accounts_stage_routes_enabled first: what is beneath each address is behind Access before the address itself is not."
+  }
+}
+
 locals {
   lights_accounts_stage_hostname = "lights-accounts-stage.dolphin-labs.dev"
   lights_accounts_stage_worker   = "lights-accounts-stage"
@@ -73,6 +87,11 @@ locals {
   # three stay behind Access.
   lights_accounts_stage_site_paths = ["v1/identity/held", "v1/identity/stands", "v1/keys"]
 
+  # The sign-in page (dolphin-labs services/identity/scripts/deploy-check.mjs, `LIGHTS_PAGE`, changed in both places in one review): the page, its
+  # three forms, and what the agent server asks with the page's code, as a client with a key of its own. Each by itself, never `auth/*`: what
+  # else the service may have there one day, Apple's and Google's ways and the web's signing out, stays behind Access.
+  lights_accounts_stage_page_paths = ["auth/authorize", "auth/mail", "auth/code", "auth/signup", "auth/token", ".well-known/jwks.json"]
+
   lights_accounts_stage_address = toset(var.lights_accounts_stage_address_enabled ? ["stage"] : [])
   lights_accounts_stage_routes  = toset(var.lights_accounts_stage_routes_enabled ? ["stage"] : [])
 
@@ -81,6 +100,14 @@ locals {
     LIGHTS_ACCOUNTS_ACCESS_ID     = cloudflare_zero_trust_access_service_token.lights_accounts_stage_site["stage"].client_id
     LIGHTS_ACCOUNTS_ACCESS_SECRET = cloudflare_zero_trust_access_service_token.lights_accounts_stage_site["stage"].client_secret
   } : {}
+
+  # Lights' staging agent server at the service (dolphin-labs apps/lights/mcp/src/account.ts), which lights-mcp-stage.tf merges into that Worker's
+  # container behind a switch of its own. The day in the name is written down, as for the site's key.
+  lights_accounts_stage_agents_key_name = "lights-stage-agents-2027-01-02"
+  lights_accounts_stage_agents_secrets = {
+    LIGHTS_ACCOUNTS_ISSUER = "https://${local.lights_accounts_stage_hostname}"
+    LIGHTS_ACCOUNTS_KEY    = "${local.lights_accounts_stage_agents_key_name}:${tls_private_key.lights_accounts_stage_agents.private_key_pem_pkcs8}"
+  }
 
   # The site's own key as the site takes it, `<name>:<Ed25519 seed in hex>` (dolphin-labs apps/lights/web/worker/exchange.ts), which
   # lights-vision.tf merges into the same container. The day in the name is written down, not read from a clock: name and key stay together.
@@ -252,7 +279,7 @@ resource "cloudflare_zero_trust_access_application" "lights_accounts_stage_benea
   session_duration = "24h"
 
   destinations = [
-    for path in concat(local.lights_accounts_stage_app_paths, local.lights_accounts_stage_site_paths) : { type = "public", uri = "${local.lights_accounts_stage_hostname}/${path}/*" }
+    for path in concat(local.lights_accounts_stage_app_paths, local.lights_accounts_stage_site_paths, local.lights_accounts_stage_page_paths) : { type = "public", uri = "${local.lights_accounts_stage_hostname}/${path}/*" }
   ]
 
   policies = [
@@ -291,6 +318,38 @@ resource "cloudflare_zero_trust_access_application" "lights_accounts_stage_app" 
     { id = cloudflare_zero_trust_access_policy.lights_accounts_stage_app["stage"].id, precedence = 1 },
   ]
   # The rest of the host, and what is beneath each, is behind Access before any of it is not.
+  depends_on = [
+    cloudflare_workers_custom_domain.lights_accounts_stage,
+    cloudflare_zero_trust_access_application.lights_accounts_stage_beneath,
+  ]
+}
+
+# The sign-in page's addresses, in the same way, behind lights_accounts_stage_page_enabled.
+resource "cloudflare_zero_trust_access_policy" "lights_accounts_stage_page" {
+  for_each   = toset(var.lights_accounts_stage_page_enabled ? ["stage"] : [])
+  account_id = var.cloudflare_account_id
+  name       = "Lights staging accounts: the sign-in page (public)"
+  decision   = "bypass"
+
+  include = [{
+    everyone = {}
+  }]
+}
+
+resource "cloudflare_zero_trust_access_application" "lights_accounts_stage_page" {
+  for_each   = toset(var.lights_accounts_stage_page_enabled ? local.lights_accounts_stage_page_paths : [])
+  account_id = var.cloudflare_account_id
+  name       = "Lights staging accounts: /${each.value} (public)"
+  type       = "self_hosted"
+  domain     = "${local.lights_accounts_stage_hostname}/${each.value}"
+
+  destinations = [
+    { type = "public", uri = "${local.lights_accounts_stage_hostname}/${each.value}" },
+  ]
+
+  policies = [
+    { id = cloudflare_zero_trust_access_policy.lights_accounts_stage_page["stage"].id, precedence = 1 },
+  ]
   depends_on = [
     cloudflare_workers_custom_domain.lights_accounts_stage,
     cloudflare_zero_trust_access_application.lights_accounts_stage_beneath,
@@ -371,6 +430,26 @@ resource "random_bytes" "lights_accounts_stage_site_key" {
   lifecycle {
     prevent_destroy = true
   }
+}
+
+# ============================================================ the agent server's own key, behind no switch
+
+# What Lights' staging agent server shows the accounts service that it is that client (`private_key_jwt`): a P-256 key, made here ONCE. The service
+# has only the public half, in dolphin-labs' services/identity/src/clients.ts, and the output below gives that half and nothing else.
+# NEVER MADE ANEW BY ACCIDENT, as the site's key above: with another key nobody can connect an agent by email until dolphin-labs has deployed the
+# new public half. To change it on purpose, add a second one beside it: a client may have two. It is in this repository's state.
+resource "tls_private_key" "lights_accounts_stage_agents" {
+  algorithm   = "ECDSA"
+  ecdsa_curve = "P256"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+output "lights_accounts_stage_agents_public_key" {
+  description = "The public half of the key of Lights' staging agent server at the accounts service, for dolphin-labs services/identity/src/clients.ts. No secret."
+  value       = { kid = local.lights_accounts_stage_agents_key_name, pem = tls_private_key.lights_accounts_stage_agents.public_key_pem }
 }
 
 # ============================================================ the shown address, behind no switch

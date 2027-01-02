@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import test from "node:test";
-import { AGENTS, CONTAINER, inDolphin, make, newValue, review, SITE, sitePublic, testers } from "./lights-accounts-stage-key.mjs";
+import { AGENTS, CONTAINER, inDolphin, make, newValue, review, SITE, signIn, sitePublic, testers } from "./lights-accounts-stage-key.mjs";
 
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const failed = (stderr) => ({ status: 254, stdout: "", stderr });
@@ -136,6 +136,36 @@ test("one shown address is drawn once beside the rest, our agents get it in the 
   assert.throws(typed.go, (e) => /wasn't made here; nothing was stored/.test(e.message) && !e.message.includes("somebody"));
   assert.deepEqual([typed.calls.length, typed.given.length], [1, 0]);
   assert.throws(run(made, failed("example refusal")).go, /may not\. Run this again: example refusal/);
+});
+
+test("the sign-in page's key and secret are made once beside the rest, under a name of their own, and nothing shows them", async () => {
+  const keys = JSON.parse(await newValue());
+  const versioned = (value) => ok(JSON.stringify(["v1", JSON.stringify(value)]));
+  const calls = [];
+  const said = await signIn((args, input) => {
+    calls.push([args, input]);
+    if (args[0] === "get-secret-value") return versioned(keys);
+    return ok(args[0] === "put-secret-value" ? "v2\n" : "");
+  });
+  assert.deepEqual(calls.map(([args]) => args[0]), ["get-secret-value", "put-secret-value", "update-secret-version-stage"]);
+  const { OIDC_SIGNING_KEYS, OIDC_SECRET, ...rest } = JSON.parse(calls[1][1]);
+  assert.deepEqual(rest, keys);
+  const [{ kid, jwk }, ...more] = JSON.parse(OIDC_SIGNING_KEYS);
+  assert.deepEqual([more, jwk.crv], [[], "P-256"]);
+  assert.match(kid, /^lights-stage-sign-in-\d{4}-\d{2}-\d{2}$/);
+  assert.notEqual(jwk.d, JSON.parse(keys.AWS_FEDERATION_SIGNING_KEYS)[0].jwk.d);
+  assert.match(OIDC_SECRET, /^[0-9a-f]{64}$/);
+  const shown = JSON.stringify([...calls.map(([args]) => args), said]);
+  for (const secret of [jwk.d, OIDC_SECRET]) assert.equal(shown.includes(secret), false);
+  for (const [value, says] of [
+    [{ ...keys, OIDC_SIGNING_KEYS, OIDC_SECRET }, /already holds/],
+    [{ ...keys, OIDC_SECRET }, /not the other/],
+    [{}, /make them first/],
+  ]) {
+    const asked = [];
+    assert.match(await signIn((a) => (asked.push(a[0]), versioned(value))).catch((e) => e.message), says);
+    assert.deepEqual(asked, ["get-secret-value"]);
+  }
 });
 
 test("of the site's own key only the public half is shown", () => {
