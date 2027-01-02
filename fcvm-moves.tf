@@ -26,7 +26,7 @@ locals {
       cidr   = "10.90.0.0/24"
       host   = "moves-stage.fcvm.dev"
       site   = "https://${local.fcvm_dev_site_stage_host}"
-      bundle = "" # the SHA-256 of bundles/<it>.tar.zst
+      bundle = "a8cddbb99b2ac25ead48e55c293aa31f53661be75e9d5a97591cd3456ec1063d" # the SHA-256 of bundles/<it>.tar.zst
     }
   }
   fcvm_moves_up = { for name, stack in local.fcvm_moves_stacks : name => stack if stack.bundle != "" }
