@@ -73,6 +73,11 @@ data "aws_iam_policy_document" "elevenlabs_read" {
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [aws_secretsmanager_secret.lights_tracking_api_key.arn]
   }
+  statement {
+    sid       = "ReadTheJevKey"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.jev_api_key.arn]
+  }
 }
 
 # Keep the existing immutable name/description to avoid replacing this live policy.
@@ -744,6 +749,34 @@ resource "aws_secretsmanager_secret_policy" "family_telegram_bot" {
         )
       },
     ]
+  })
+}
+
+# Jev AI (https://jev-ai.org/api/v1; decision models at /api/v1/systemone and OpenAI-compatible
+# router jev-router at /api/v1/chat/completions and /api/v1/responses). Owner, 2027-01-02: "Get
+# Jev api key added and made available as another service". Raw string (sk-jev-...), value set out
+# of band via a 0600 file and never in git or Terraform state. Read boundary matches ElevenLabs /
+# Stability / Meshy: administration, dev-server-role (metal boxes), and nextjs-dev-role (all
+# nextjs-ct containers), through the existing dev-elevenlabs-read attachment (0 new policy slots).
+resource "aws_secretsmanager_secret" "jev_api_key" {
+  name                    = "jev/api-key"
+  description             = "Jev AI API key (raw string; JEV_API_KEY for https://jev-ai.org/api/v1). Value set out of band; see dev-ai-services.tf."
+  recovery_window_in_days = 7
+  tags                    = { Name = "jev/api-key", Project = "dev" }
+}
+
+resource "aws_secretsmanager_secret_policy" "jev_api_key" {
+  secret_arn = aws_secretsmanager_secret.jev_api_key.arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyAdministrationAndTheDevBoxesCanRead"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = aws_secretsmanager_secret.jev_api_key.arn
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.elevenlabs_readers) } }
+    }]
   })
 }
 

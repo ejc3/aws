@@ -1705,6 +1705,13 @@ Available if a task needs them; neither needs a key on disk.
   us-west-1 has the same admin/dev-role read boundary as Stability. Fetch it only when generating assets as
   `MESHY_API_KEY`, sent to curl on stdin (`-H @-`), never on a command line; no key in app bundles, profiles or logs.
   Generation spends credits: check the current API docs for prices, and ship the finished assets, not the key.
+- **Jev AI** (`https://jev-ai.org/api/v1`; decision models `jev-1.13`, `jev-1.14`, `jev-latest`,
+  `lingdt-decision-fast-1.0` at `/api/v1/systemone`, and OpenAI-compatible router `jev-router` at
+  `/api/v1/chat/completions` and `/api/v1/responses`; owner, 2027-01-02). `jev/api-key` in us-west-1 (raw string)
+  has the same admin/dev-role read boundary as ElevenLabs/Stability/Meshy (both metal boxes and all `nextjs-dev`
+  containers, `dev-ai-services.tf`). Fetch at use time into `JEV_API_KEY` and send `Authorization: Bearer` on
+  curl's stdin (`-H @-`), never on a command line, in a file, or in a commit. Terraform owns only the container
+  and grants.
 
 - **run.cloud** (cloud iOS simulators: create one, install a simulator build, tap, type,
   screenshot, read the pasteboard). The fallback when every Mac simulator is busy.
