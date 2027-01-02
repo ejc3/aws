@@ -2181,8 +2181,6 @@ class ProdStackTests(unittest.TestCase):
     def test_the_prod_service_is_one_task_replaced_in_place_from_its_own_pointer(self):
         svc = block('resource "aws_ecs_service" "fcvm_fleet_prod_coordinator"', PROD)
         self.assertIn("desired_count                      = 1", svc)
-        self.assertIn("deployment_minimum_healthy_percent = 0", svc)
-        self.assertIn("deployment_maximum_percent         = 100", svc)
         self.assertIn("cluster         = aws_ecs_cluster.fcvm_fleet_prod[0].id", svc)
         self.assertIn("target_group_arn = aws_lb_target_group.fcvm_fleet_prod_dns[0].arn", svc)
         self.assertIn("subnets          = local.fcvm_fleet_prod_dns_subnets", svc)
@@ -2196,6 +2194,26 @@ class ProdStackTests(unittest.TestCase):
         self.assertIn("image                  = nonsensitive(aws_ssm_parameter.fcvm_fleet_prod_coordinator_release[0].value)", td)
         self.assertIn("@sha256:[0-9a-f]{64}$", td)
         self.assertIn("depends_on               = [ephemeral.aws_ssm_parameter.fcvm_fleet_prod_coordinator_release_guard]", td)
+
+    def test_two_prod_coordinators_run_at_once_only_with_a_standby_lease(self):
+        # As staging's (CoordinatorTests), on prod's own value. "standby" waits for ejc3/fcvm#3342: a promotion's smoke
+        # must first wait for the coordinator it released.
+        value = re.search(r'^  fcvm_fleet_prod_coordinator_lease = "(.*)"$', PROD, re.M).group(1)
+        self.assertIn(value, ("", "hold"))
+        standby = 'local.fcvm_fleet_prod_coordinator_lease == "standby" ?'
+        svc = block('resource "aws_ecs_service" "fcvm_fleet_prod_coordinator"', PROD)
+        self.assertIn(f"deployment_minimum_healthy_percent = {standby} 100 : 0\n", svc)
+        self.assertIn(f"deployment_maximum_percent         = {standby} 200 : 100\n", svc)
+        sg = block('resource "aws_security_group" "fcvm_fleet_prod_coordinator"', PROD)
+        rules = re.findall(r'dynamic "ingress" \{\n    for_each = (.*?)\n(.*?)\n  \}', sg, re.S)
+        self.assertEqual([when for when, _ in rules], [f"{standby} [1] : []"])
+        self.assertEqual(sg.count("fcvm_fleet_coordinator_port"), rules[0][1].count("fcvm_fleet_coordinator_port"))
+        self.assertRegex(rules[0][1], r"self +\= true")
+        self.assertNotIn("cidr_blocks", rules[0][1])
+        cmd = command(PROD, "fcvm_fleet_prod_coordinator_command")
+        self.assertIn('local.fcvm_fleet_prod_coordinator_lease != "" ? ["--lease", local.fcvm_fleet_prod_coordinator_lease] : []', cmd)
+        self.assertIn("--trust-cf-connecting-ip", cmd)
+        self.assertNotIn("fcvm_fleet_coordinator_lease", tf_code(PROD))
 
     def test_the_prod_agents_differ_from_stagings_only_in_their_stack(self):
         stage = re.findall(r'^    "(--[^"]+)",$', TF.split("fcvm_fleet_host_agent_args = join(", 1)[1].split("\n  ] : []))", 1)[0], re.M)
