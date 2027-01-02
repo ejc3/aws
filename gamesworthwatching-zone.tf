@@ -4,8 +4,8 @@
 # redaction, transfer lock on). Cloudflare Registrar keeps the zone's nameservers on Cloudflare, so this zone is where
 # its records live.
 #
-# SERVED BY THE WORKER dolphin-labs-prod, and only by it. The records are proxied and two Workers routes send
-# gamesworthwatching.com/* and www.gamesworthwatching.com/* to dolphin-labs-prod (web/wrangler.jsonc env.production in
+# SERVED BY THE WORKER dolphin-labs-prod, its pages through dolphin-front (below). The records are proxied and Workers
+# routes send every request to one of the two; dolphin-labs-prod is the site (web/wrangler.jsonc env.production in
 # dolphin-labs-hq/dolphin-labs, deployed by its cloudflare-stage.yml; its cf-worker.mjs redirects www to the apex and
 # runs the every-minute cron as a Cron Trigger). Production moved off Vercel on 2026-10-15 and the dolphin-labs Vercel
 # team is retired (2026-10-18, ejc3/aws #503), so there is no Vercel rollback any more: no switch, and
@@ -24,8 +24,15 @@ variable "gww_zone_id" {
   default     = "8548a478c6a0572e46d61d24ab2ca762"
 }
 
+# PAGES GO THROUGH dolphin-front (dolphin-labs#13103), a small Worker ahead of dolphin-labs-prod that draws some kinds of
+# page itself and hands every other request to dolphin-labs-prod over a service binding. The paths of
+# gww_past_the_front never reach it: the APIs and the sync's sockets, the site's scripts and its data files go straight
+# to dolphin-labs-prod, as before (Cloudflare picks the most specific route). www stays there too, for its redirect.
+# THE WAY BACK is one line: gww_pages_worker = "dolphin-labs-prod", and apply.
 locals {
-  gww_worker = "dolphin-labs-prod"
+  gww_worker         = "dolphin-labs-prod"
+  gww_pages_worker   = "dolphin-front"
+  gww_past_the_front = ["/api/*", "/internal/*", "/_next/*", "/data/*"]
 }
 
 resource "cloudflare_dns_record" "gww_apex" {
@@ -49,15 +56,27 @@ resource "cloudflare_dns_record" "gww_www" {
 }
 
 resource "cloudflare_workers_route" "gww" {
-  for_each = toset(["gamesworthwatching.com/*", "www.gamesworthwatching.com/*"])
+  for_each = {
+    "gamesworthwatching.com/*"     = local.gww_pages_worker
+    "www.gamesworthwatching.com/*" = local.gww_worker
+  }
+  zone_id = var.gww_zone_id
+  pattern = each.key
+  script  = each.value
+  # In place before the pages move, so that no socket or file goes through the front in between.
+  depends_on = [cloudflare_workers_route.gww_past_the_front]
+}
+
+resource "cloudflare_workers_route" "gww_past_the_front" {
+  for_each = toset(local.gww_past_the_front)
   zone_id  = var.gww_zone_id
-  pattern  = each.value
+  pattern  = "gamesworthwatching.com${each.value}"
   script   = local.gww_worker
 }
 
 output "gamesworthwatching" {
   description = "What serves gamesworthwatching.com"
-  value       = "gamesworthwatching.com -> Cloudflare Worker ${local.gww_worker} (proxied records, Workers routes)"
+  value       = "gamesworthwatching.com -> Cloudflare Workers ${local.gww_pages_worker} (pages) and ${local.gww_worker} (proxied records, Workers routes)"
 }
 
 # HTTPS AND THE APEX FOR EVERYTHING, ASSETS INCLUDED (dolphin-labs#583). The Worker redirects www and plain http to
