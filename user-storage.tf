@@ -2,25 +2,26 @@
 #
 # One private S3 bucket per account in local.nextjs_users (us-west-1, same region as nextjs-dev:
 # $0 transfer) for large files, video/image renders, screenshots, and archives that do not belong
-# on the shared 2.9 TB gp3 EBS volume ($96/TB-mo vs $26/TB-mo Standard, $11.50/TB-mo One Zone-IA,
-# $5/TB-mo Glacier Instant Retrieval).
+# on the shared 2.9 TB gp3 EBS volume ($96/TB-mo vs $26/TB-mo Standard, $14.40/TB-mo Standard-IA,
+# $11.50/TB-mo One Zone-IA, $5/TB-mo Glacier Instant Retrieval).
 #
-# ISOLATION WITHOUT GROWING MEMBER SESSION POLICIES:
-#   - nextjs-dev-role gets one inline policy allowing S3 access to the exact user-storage buckets.
-#   - Each bucket's bucket policy explicitly DENIES everyone except:
-#       * local.games_mp_admin_principals (administration jumpboxes / root / SSO Admin)
-#       * that account's own nextjs-dev container session (aws:userid = "<role unique_id>:ct-<user>")
-#       * for ejc3 only, dev-server-role (metal boxes, which run as ubuntu for the owner)
-#   - Zero managed-policy slots consumed on nextjs-dev-role or dev-server-role, and zero bytes
-#     added to aws_iam_policy.nextjs_ct_member (which is near IAM's 6,144-byte limit).
+# ZERO IAM ROLE POLICY FOOTPRINT (same-account bucket policies, matching snapshot-bench-bucket.tf
+# and workers-stage.tf):
+#   - dev-server-role is at both IAM's 20/20 managed-policy cap and its 10,240-byte inline-policy
+#     cap, and nextjs_ct_member session policies are near 6,144 bytes.
+#   - Granting same-account Allow directly on each bucket policy (scoped to that account's exact
+#     container session aws:userid = "<nextjs_dev unique_id>:ct-<user>", plus dev-server-role on
+#     ejc3's bucket only) uses 0 inline bytes and 0 managed policy slots on every role.
+#   - Explicit Deny statements enforce TLS-only access, deny all object actions to every non-owner/
+#     non-admin principal, and deny bucket-level actions to everyone except owner/admin and the
+#     account's read-only AWS Config recorder (security-config-*) so Security Hub S3 checks work.
 #
-# LIFECYCLE (non-overlapping rules, versioning intentionally off so deleted multi-GB renders do
-# not linger):
+# LIFECYCLE (supported S3 waterfall, non-overlapping rules, versioning intentionally off so deleted
+# multi-GB renders do not linger):
 #   - Incomplete multipart uploads aborted after 7 days.
 #   - scratch/ prefix expires after 14 days (stays in S3 Standard, no 30-day IA minimum charge).
-#   - Objects > 128 KiB (131,072 bytes) transition to ONEZONE_IA at 30 days and GLACIER_IR at 90 days.
-#     (Smaller metadata/text files stay in Standard so they never incur 128 KiB minimum-size fees.
-#      Upload finished archives directly with `--storage-class GLACIER_IR` for day-0 $5/TB-mo.)
+#   - Objects > 128 KiB (131,072 bytes) transition to STANDARD_IA at 30 days and GLACIER_IR at 90
+#     days (smaller metadata/text files stay in Standard to avoid 128 KiB minimum-size billing).
 
 locals {
   user_storage_buckets = {
@@ -37,6 +38,8 @@ locals {
     "s3:ListBucketMultipartUploads",
     "s3:ListMultipartUploadParts",
   ]
+
+  user_storage_config_role_arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/security-config-*"
 }
 
 resource "aws_s3_bucket" "user_storage" {
@@ -74,7 +77,6 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "user_storage" {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
     }
-    bucket_key_enabled = true
   }
 }
 
@@ -110,7 +112,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "user_storage" {
     }
     transition {
       days          = 30
-      storage_class = "ONEZONE_IA"
+      storage_class = "STANDARD_IA"
     }
     transition {
       days          = 90
@@ -126,83 +128,90 @@ resource "aws_s3_bucket_policy" "user_storage" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
-        Sid       = "DenyInsecureTransport"
-        Effect    = "Deny"
-        Principal = "*"
-        Action    = "s3:*"
-        Resource  = [each.value.arn, "${each.value.arn}/*"]
-        Condition = {
-          Bool = { "aws:SecureTransport" = "false" }
-        }
-      },
-      {
-        Sid       = "OnlyOwnerAndAdmin"
-        Effect    = "Deny"
-        Principal = "*"
-        Action    = "s3:*"
-        Resource  = [each.value.arn, "${each.value.arn}/*"]
-        # Both tests must match for the deny (same pattern as workers-stage.tf).
-        # No non-owner container, host session, or unrelated role can access this bucket.
-        Condition = merge(
-          {
-            ArnNotLike = {
-              "aws:PrincipalArn" = concat(
-                local.games_mp_admin_principals,
-                each.key == "ejc3" ? [aws_iam_role.dev_server.arn] : [],
-              )
-            }
-          },
-          local.nextjs_ct_serving ? {
-            StringNotEquals = {
+    Statement = concat(
+      local.nextjs_ct_serving ? [
+        {
+          Sid       = "OwnerContainerAllow"
+          Effect    = "Allow"
+          Principal = { AWS = aws_iam_role.nextjs_dev.arn }
+          Action    = local.user_storage_actions
+          Resource  = [each.value.arn, "${each.value.arn}/*"]
+          Condition = {
+            StringEquals = {
               "aws:userid" = "${aws_iam_role.nextjs_dev.unique_id}:ct-${each.key}"
             }
-          } : {},
-        )
-      },
-    ]
-  })
-}
-
-# Inline role policies (0 managed-policy slots used): each container's access is narrowed to its
-# own bucket by that bucket's OnlyOwnerAndAdmin explicit Deny above.
-resource "aws_iam_role_policy" "nextjs_dev_user_storage" {
-  name = "user-storage-buckets"
-  role = aws_iam_role.nextjs_dev.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid    = "UserStorageBuckets"
-        Effect = "Allow"
-        Action = local.user_storage_actions
-        Resource = flatten([
-          for b in values(aws_s3_bucket.user_storage) : [b.arn, "${b.arn}/*"]
-        ])
-      },
-    ]
-  })
-}
-
-resource "aws_iam_role_policy" "dev_server_user_storage" {
-  name = "owner-user-storage-bucket"
-  role = aws_iam_role.dev_server.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid    = "OwnerUserStorageBucket"
-        Effect = "Allow"
-        Action = local.user_storage_actions
-        Resource = [
-          aws_s3_bucket.user_storage["ejc3"].arn,
-          "${aws_s3_bucket.user_storage["ejc3"].arn}/*",
-        ]
-      },
-    ]
+          }
+        },
+      ] : [],
+      each.key == "ejc3" ? [
+        {
+          Sid       = "MetalBoxesAllow"
+          Effect    = "Allow"
+          Principal = { AWS = aws_iam_role.dev_server.arn }
+          Action    = local.user_storage_actions
+          Resource  = [each.value.arn, "${each.value.arn}/*"]
+        },
+      ] : [],
+      [
+        {
+          Sid       = "DenyInsecureTransport"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:*"
+          Resource  = [each.value.arn, "${each.value.arn}/*"]
+          Condition = {
+            Bool = { "aws:SecureTransport" = "false" }
+          }
+        },
+        {
+          Sid       = "OnlyOwnerAndAdminObjects"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:*"
+          Resource  = "${each.value.arn}/*"
+          Condition = merge(
+            {
+              ArnNotLike = {
+                "aws:PrincipalArn" = concat(
+                  local.games_mp_admin_principals,
+                  each.key == "ejc3" ? [aws_iam_role.dev_server.arn] : [],
+                )
+              }
+            },
+            local.nextjs_ct_serving ? {
+              StringNotEquals = {
+                "aws:userid" = "${aws_iam_role.nextjs_dev.unique_id}:ct-${each.key}"
+              }
+            } : {},
+          )
+        },
+        {
+          Sid       = "OnlyOwnerAndAdminBucket"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:*"
+          Resource  = each.value.arn
+          # Exempt read-only AWS Config recorder (security-config-*) on bucket metadata alone so
+          # Security Hub S3 posture checks continue working; object access stays strictly denied above.
+          Condition = merge(
+            {
+              ArnNotLike = {
+                "aws:PrincipalArn" = concat(
+                  local.games_mp_admin_principals,
+                  [local.user_storage_config_role_arn],
+                  each.key == "ejc3" ? [aws_iam_role.dev_server.arn] : [],
+                )
+              }
+            },
+            local.nextjs_ct_serving ? {
+              StringNotEquals = {
+                "aws:userid" = "${aws_iam_role.nextjs_dev.unique_id}:ct-${each.key}"
+              }
+            } : {},
+          )
+        },
+      ],
+    )
   })
 }
 

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Offline tests for per-user private S3 storage buckets and agent guidance (user-storage.tf)."""
-import re
 import unittest
 from pathlib import Path
 
@@ -12,15 +11,15 @@ NEXTJS_CT = (ROOT / "nextjs-ct-user-data.tf").read_text()
 
 class UserStorageTests(unittest.TestCase):
     def test_one_bucket_per_nextjs_user_with_security_defaults(self):
-        self.assertIn("for u in local.nextjs_users : u => \"ejc3-user-storage-${u}-${data.aws_caller_identity.current.account_id}\"", TF)
+        self.assertIn('for u in local.nextjs_users : u => "ejc3-user-storage-${u}-${data.aws_caller_identity.current.account_id}"', TF)
         self.assertIn("force_destroy = false", TF)
         for flag in ("block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets"):
             self.assertRegex(TF, rf"{flag}\s*=\s*true")
         self.assertIn('object_ownership = "BucketOwnerEnforced"', TF)
         self.assertIn('sse_algorithm = "AES256"', TF)
-        self.assertIn("bucket_key_enabled = true", TF)
+        self.assertNotIn("bucket_key_enabled", TF)
 
-    def test_lifecycle_rules_are_non_overlapping_and_cost_tiered(self):
+    def test_lifecycle_rules_use_supported_s3_waterfall(self):
         self.assertIn('id     = "abort-incomplete-multipart"', TF)
         self.assertIn("days_after_initiation = 7", TF)
         self.assertIn('id     = "scratch-expire-14d"', TF)
@@ -28,28 +27,31 @@ class UserStorageTests(unittest.TestCase):
         self.assertIn("days = 14", TF)
         self.assertIn('id     = "default-tiering"', TF)
         self.assertIn("object_size_greater_than = 131072", TF)
-        self.assertIn('storage_class = "ONEZONE_IA"', TF)
+        self.assertIn('storage_class = "STANDARD_IA"', TF)
         self.assertIn("days          = 30", TF)
         self.assertIn('storage_class = "GLACIER_IR"', TF)
         self.assertIn("days          = 90", TF)
+        # ONEZONE_IA -> GLACIER_IR is unsupported in S3 lifecycle.
+        self.assertNotIn('storage_class = "ONEZONE_IA"', TF)
 
-    def test_bucket_policy_enforces_tls_and_per_user_container_isolation(self):
+    def test_bucket_policy_grants_and_isolates_with_zero_role_policy_footprint(self):
+        self.assertNotIn('resource "aws_iam_role_policy"', TF)
+        self.assertNotIn('resource "aws_iam_role_policy_attachment"', TF)
+        self.assertIn('Sid       = "OwnerContainerAllow"', TF)
+        self.assertIn('Sid       = "MetalBoxesAllow"', TF)
         self.assertIn('Sid       = "DenyInsecureTransport"', TF)
         self.assertIn('"aws:SecureTransport" = "false"', TF)
-        self.assertIn('Sid       = "OnlyOwnerAndAdmin"', TF)
-        self.assertIn("local.games_mp_admin_principals", TF)
-        self.assertIn('each.key == "ejc3" ? [aws_iam_role.dev_server.arn] : []', TF)
+        self.assertIn('Sid       = "OnlyOwnerAndAdminObjects"', TF)
+        self.assertIn('Sid       = "OnlyOwnerAndAdminBucket"', TF)
         self.assertIn('"aws:userid" = "${aws_iam_role.nextjs_dev.unique_id}:ct-${each.key}"', TF)
+        self.assertIn('each.key == "ejc3" ? [aws_iam_role.dev_server.arn] : []', TF)
+        # AWS Config recorder is exempted ONLY on bucket metadata, never on objects.
+        objects_stmt = TF.split('Sid       = "OnlyOwnerAndAdminObjects"', 1)[1].split('Sid       = "OnlyOwnerAndAdminBucket"', 1)[0]
+        bucket_stmt = TF.split('Sid       = "OnlyOwnerAndAdminBucket"', 1)[1]
+        self.assertNotIn("user_storage_config_role_arn", objects_stmt)
+        self.assertIn("user_storage_config_role_arn", bucket_stmt)
         self.assertIn("depends_on = [aws_s3_bucket_public_access_block.user_storage]", TF)
-
-    def test_inline_role_policies_avoid_managed_slots_and_scope_dev_server_to_owner(self):
-        self.assertIn('resource "aws_iam_role_policy" "nextjs_dev_user_storage"', TF)
-        self.assertIn('resource "aws_iam_role_policy" "dev_server_user_storage"', TF)
-        self.assertNotIn('resource "aws_iam_role_policy_attachment"', TF)
-        dev_srv_block = TF.split('resource "aws_iam_role_policy" "dev_server_user_storage"', 1)[1]
-        self.assertIn('aws_s3_bucket.user_storage["ejc3"].arn', dev_srv_block)
-        self.assertNotIn("values(aws_s3_bucket.user_storage)", dev_srv_block)
-        # Ensure member session policies don't deny access to user storage buckets.
+        # Member session policies must not deny access to user storage buckets.
         self.assertNotIn("ejc3-user-storage", NEXTJS_CT)
 
     def test_nextjs_pbox_policy_informs_agents_about_personal_bucket_and_lifecycle(self):
@@ -57,7 +59,7 @@ class UserStorageTests(unittest.TestCase):
         self.assertIn("ejc3-user-storage-$(whoami)-", POLICY_MD)
         self.assertIn("scratch/", POLICY_MD)
         self.assertIn("14 days", POLICY_MD)
-        self.assertIn("One Zone-IA", POLICY_MD)
+        self.assertIn("Standard-IA", POLICY_MD)
         self.assertIn("30 days", POLICY_MD)
         self.assertIn("Glacier Instant Retrieval", POLICY_MD)
         self.assertIn("90", POLICY_MD)
