@@ -220,5 +220,30 @@ class SunoSecretTests(unittest.TestCase):
         self.assertNotIn('resource "aws_iam_role_policy_attachment" "suno_read"', TF)
 
 
+class JevSecretTests(unittest.TestCase):
+    """jev/api-key (owner, 2027-01-02): admin and both dev roles via existing dev-elevenlabs-read attachment."""
+
+    def test_value_is_out_of_band_and_not_in_deployed_apps(self):
+        for kind in ("resource", "data"):
+            self.assertNotIn(f'{kind} "aws_secretsmanager_secret_version" "jev_api_key"', TF)
+        self.assertNotIn('resource "vercel_project_environment_variable" "jev_api_key"', TF)
+        self.assertNotRegex(TF, r"sk-jev-[A-Za-z0-9]{20,}")
+        secret = block("aws_secretsmanager_secret", "jev_api_key")
+        self.assertIn('name                    = "jev/api-key"', secret)
+
+    def test_only_administration_and_the_two_dev_roles_read_it_through_the_existing_attachment(self):
+        policy = block("aws_secretsmanager_secret_policy", "jev_api_key")
+        self.assertIn('Effect    = "Deny"', policy)
+        self.assertIn('Action    = "secretsmanager:GetSecretValue"', policy)
+        self.assertIn('Resource  = aws_secretsmanager_secret.jev_api_key.arn', policy)
+        self.assertIn('"aws:PrincipalArn" = concat(local.games_mp_admin_principals, local.elevenlabs_readers)', policy)
+        doc = block("aws_iam_policy_document", "elevenlabs_read")
+        statement = re.search(r'statement \{\n    sid       = "ReadTheJevKey".*?\n  \}', doc, re.S).group()
+        self.assertIn('actions   = ["secretsmanager:GetSecretValue"]', statement)
+        self.assertIn('resources = [aws_secretsmanager_secret.jev_api_key.arn]', statement)
+        self.assertNotIn('resource "aws_iam_policy" "jev_read"', TF)
+        self.assertNotIn('resource "aws_iam_role_policy_attachment" "jev_read"', TF)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)
