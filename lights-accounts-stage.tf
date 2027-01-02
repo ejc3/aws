@@ -45,7 +45,7 @@ variable "lights_accounts_stage_mail_dns_enabled" {
 
 variable "lights_accounts_stage_routes_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Let the Lights app reach its thirteen addresses without the Access sign-in, and Lights' staging site its three with a token. Needs lights_accounts_stage_address_enabled, and the routes open in dolphin-labs."
   validation {
     condition     = !var.lights_accounts_stage_routes_enabled || var.lights_accounts_stage_address_enabled
