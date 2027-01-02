@@ -6,7 +6,8 @@
 #   https://lights-mcp-stage.dolphin-labs.dev/mcp  -> the Worker -> the staging site's /api/v1/*
 #
 # The family-mcp-stage.tf pattern. The Worker is its own OAuth 2.1 authorization server and signs people in through an
-# Access for SaaS (OIDC) application, which is who gets in: the family allowlist (cc_games_allowed), as the staging site.
+# Access for SaaS (OIDC) application, which is who gets in: the family allowlist (cc_games_allowed), as the staging site, and
+# made-up test people (lights-test-people.tf).
 # For the person it signed in, it asks the site for a token to their own houses only (POST /api/v1/token), presenting the
 # shared secret both sides already have: random_password.constellation_lights_service (constellation-mcp-stage.tf), which
 # lights-vision.tf writes into the site's container.
@@ -75,14 +76,12 @@ resource "cloudflare_zero_trust_access_application" "lights_mcp_stage_oidc" {
     scopes        = ["openid", "email", "profile"]
   }
 
-  # The family allowlist and nothing else, as the staging site itself (constellation-stage-smoke.tf).
-  # The policy attachment MUST be declared here; see cc_games_dev in cloudflare.tf.
-  policies = [
-    {
-      id         = cloudflare_zero_trust_access_policy.cc_games_allowed.id
-      precedence = 1
-    },
-  ]
+  # The family allowlist, and the made-up test people by the code they are mailed (lights-test-people.tf), as the staging site
+  # itself (constellation-stage-smoke.tf). The policy attachment MUST be declared here; see cc_games_dev in cloudflare.tf.
+  policies = concat(
+    [{ id = cloudflare_zero_trust_access_policy.cc_games_allowed.id, precedence = 1 }],
+    [for p in cloudflare_zero_trust_access_policy.lights_test_people : { id = p.id, precedence = 2 }],
+  )
 }
 
 # The Worker's OAuth state (@cloudflare/workers-oauth-provider: clients, grants, tokens). Wrangler binds it by id

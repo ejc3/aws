@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """lights-mcp-stage.tf: Lights' staging MCP Worker gets an OAuth KV namespace (its id a variable of dolphin-labs' main-only
-cloudflare-deploy environment), an Access for SaaS application admitting the family allowlist only, and an administration-only
+cloudflare-deploy environment), an Access for SaaS application admitting the family allowlist and the
+made-up test people (lights-test-people.tf) only, and an administration-only
 workers-stage/lights-mcp container, none of it routable; its hostname, its public bypass and the site's LIGHTS_MCP_URL are behind
 a second switch, off until the Worker exists. No address or secret value is in a file."""
 import re
@@ -87,15 +88,17 @@ class GateTests(unittest.TestCase):
 
 
 class AccessTests(unittest.TestCase):
-    def test_the_oidc_application_admits_the_family_allowlist_and_nothing_else(self):
+    def test_the_oidc_application_admits_the_family_allowlist_and_the_test_people_and_nobody_else(self):
         app = block(TF, 'resource "cloudflare_zero_trust_access_application"', "lights_mcp_stage_oidc")
         self.assertIn('type       = "saas"', app)
         self.assertIn('auth_type = "oidc"', app)
         self.assertIn('redirect_uris = ["https://${local.lights_mcp_stage_hostname}/callback"]', app)
         self.assertIn('grant_types   = ["authorization_code_with_pkce"]', app)
         self.assertIn("app_launcher_visible = false", app)
-        self.assertEqual(re.findall(r"id\s*=\s*(\S+)\s+precedence\s*=\s*(\d+)", app),
-                         [("cloudflare_zero_trust_access_policy.cc_games_allowed.id", "1")])
+        # and the made-up test people, whose policy is scripts/test-lights-test-people.py's
+        self.assertEqual(re.findall(r"id\s*=\s*([\w.]+),?\s+precedence\s*=\s*(\d+)", app),
+                         [("cloudflare_zero_trust_access_policy.cc_games_allowed.id", "1"), ("p.id", "2")])
+        self.assertEqual(re.findall(r"for p in (\S+)", app), ["cloudflare_zero_trust_access_policy.lights_test_people"])
         # cc_games_allowed is the family allowlist: the people.tf family list, read from people/addresses.
         allowed = block(CLOUDFLARE, 'resource "cloudflare_zero_trust_access_policy"', "cc_games_allowed")
         self.assertIn('decision         = "allow"', allowed)

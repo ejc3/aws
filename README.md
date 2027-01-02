@@ -1039,18 +1039,52 @@ node scripts/lights-accounts-stage-key.mjs review &&
 The first switch stays on (`prevent_destroy`). To shut the app's addresses again, set `lights_accounts_stage_routes_enabled = false` and apply. The site keeps
 the two names of its token, which then opens nothing, until `wrangler secret delete` takes them from `lights-stage`.
 
+### Lights' made-up test people
+
+`lights-test-people.tf` gives Lights' staging site and its agent server eight made-up people, so that our agents can walk every road there as somebody
+new, through the real sign-ins. Each is one drawn address on `dolphin-labs.dev`, admitted by the code that Cloudflare Access mails it. A Worker
+of their own (the file of Family's test inboxes) takes that mail and gives it once, to `workers-stage-agents/access` alone. The addresses are in
+`workers-stage-agents/lights-test-people` (`addresses`), with the same readers. Production's applications never have the policy.
+
+There is no step by hand and no order: one apply. Its plan adds eighteen resources and changes two Access applications (`lights_stage_smoke`,
+`lights_mcp_stage_oidc`), each by one more policy. It shows no change to `cloudflare_email_routing_dns.dolphin` and none to Family's inboxes: stop
+if it does. **Before it,** see that the account has eight Zero Trust seats to spare: each of them who signs in takes one.
+
+**After the apply,** from a machine whose role may read the two containers:
+
+1. Signed out, the inbox leads to Access's sign-in (302), and with the agents' token a `GET` answers an empty 404:
+
+   ```bash
+   { set +x; } 2>/dev/null
+   H=https://lights-test-inbox.dolphin-labs.dev
+   curl -sS -o /dev/null -w "%{http_code}\n" "$H/message"
+   aws secretsmanager get-secret-value --region us-west-1 --secret-id workers-stage-agents/access --query SecretString --output text |
+     jq -r '"CF-Access-Client-Id: \(.client_id)\nCF-Access-Client-Secret: \(.client_secret)"' |
+     curl -sS -o /dev/null -w "%{http_code}\n" -H @- "$H/message"
+   ```
+
+2. Ask for a code at the staging site's sign-in as the first of them. dolphin-labs' `apps/lights/scripts/test-person.mjs code 1` then prints it. This is the
+   one thing not known before the apply: that Access's own mail reaches the Worker and passes its checks. If no code comes, the Worker's log says
+   why in a word (`from`, `no-verdict`, `dmarc`, `dmarc-domain`), and the Email Routing activity log whether the mail came at all.
+3. With that code the site opens with no house in it. An agent that connects to `https://lights-mcp-stage.dolphin-labs.dev/mcp` and chooses Continue with
+   email as the same person sees that person's houses and no other.
+4. The same address at production's page is mailed nothing.
+
+**A new person in place of a used one:** `terraform apply -replace='random_password.lights_test_person["3"]'`.
+**To take it all back:** `terraform apply -var lights_test_people_enabled=false`, and the default in a pull request.
+
 ### Lights staging MCP
 
 `lights-mcp-stage.tf` prepares Lights' remote MCP Worker, `lights-mcp-stage` (dolphin-labs `apps/lights/mcp`), so that AI
 agents can use the staging site as the person who connects them.
 
 1. **Apply** (`lights_mcp_stage_enabled` is on). It creates the Access for SaaS (OIDC) application, which admits the family
-   allowlist (`cc_games_allowed`) only, the `lights-mcp-stage-oauth` KV namespace with its id as `LIGHTS_MCP_STAGE_KV_ID`
+   allowlist (`cc_games_allowed`) and the made-up test people (above) only, the `lights-mcp-stage-oauth` KV namespace with its id as `LIGHTS_MCP_STAGE_KV_ID`
    in dolphin-labs' main-only `cloudflare-deploy` environment, and `workers-stage/lights-mcp` (administration only, every
    value Terraform's). Nothing is routable.
 2. dolphin-labs deploys the Worker from `main` through that environment, with `workers_dev` and `preview_urls` false. Then
    run `scripts/workers-stage-secrets.sh lights-mcp`. It refuses the load unless all nine names are present.
-3. Check the OAuth gate before routing: the application's only policy is `cc_games_allowed`, and a browser signed in
+3. Check the OAuth gate before routing: the application's only policies are `cc_games_allowed` and the test people's, and a browser signed in
    outside the allowlist is refused at the application's authorization URL.
 4. **`lights_mcp_stage_routed = true`**, apply. The hostname `lights-mcp-stage.dolphin-labs.dev` goes to the Worker, then an
    exact-host Access bypass. The site's container gains `LIGHTS_MCP_URL`: run `scripts/workers-stage-secrets.sh lights`
