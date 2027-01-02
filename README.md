@@ -1051,9 +1051,10 @@ There is no step by hand and no order: one apply. Its plan adds eighteen resourc
 if it does. **Before it,** see that the account has eight Zero Trust seats to spare: each of them who signs in takes one.
 
 **At Lights' accounts service** (so that an agent can be connected by their Lights account): apply, then
-`scripts/workers-stage-secrets.sh lights-accounts`, which puts the eight on that Worker's list. Its role at Amazon has to be allowed to mail
-`lights-test+*` at this domain, in dolphin-labs-hq/dolphin-aws, and its set's sending on; before that Amazon refuses, and nothing else changes. Load it
-again after one of them was replaced.
+`scripts/workers-stage-secrets.sh lights-accounts`, which puts the eight on that Worker's list (alongside any Apple relay addresses, up to twelve total).
+Update `MAIL_ONLY_TO` in dolphin-labs-hq/dolphin-labs to admit `lights-test+*` at this domain and deploy the service, allow its role at Amazon to mail
+`lights-test+*` at this domain in dolphin-labs-hq/dolphin-aws, and turn its configuration set's sending on; before that mail is refused and nothing else
+changes. Load it again after one of them is replaced.
 
 **After the apply,** from a machine whose role may read the two containers:
 
@@ -1076,7 +1077,10 @@ again after one of them was replaced.
 4. The same address at production's page is mailed nothing.
 
 **A new person in place of a used one:** `terraform apply -replace='random_password.lights_test_person["3"]'`.
-**To take it all back:** `terraform apply -var lights_test_people_enabled=false`, and the default in a pull request.
+**To take it all back:** `terraform apply -var lights_test_people_enabled=false`, and the default in a pull request. Then run
+`scripts/workers-stage-secrets.sh lights-accounts` to drop the eight from the accounts Worker while preserving any Apple relay addresses in
+`workers-stage/lights-accounts`; if no relay addresses remain, also run `wrangler secret delete TEST_ADDRESSES --name lights-accounts-stage`, since
+the loader never deletes omitted names.
 
 ### Lights staging MCP
 
