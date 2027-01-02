@@ -10,12 +10,15 @@
 #   memory    8 GiB per vCPU: memory-bound work
 #   storage   8 GiB per vCPU plus large local NVMe (/mnt/nvme, gone with the box): local-disk-bound work
 #   kvm       bare metal, for /dev/kvm (fcvm, firecracker); the owner's slots only, never a member's
+#   kvm-nvme  older-generation 64-vCPU Graviton bare metal with local NVMe (3.8 TB): generation comparison; the owner's only
 #   kvm-amd   bare metal AMD (x86_64), for /dev/kvm on AMD (SVM, nested page tables); the owner's only
 #   kvm-net   bare metal with 300 Gbit/s of network (kvm-96 has 40): VMs whose data arrives over it; the owner's only
+#   kvm-nested ordinary x86_64 VMs with nested virtualization, for /dev/kvm without bare metal; the owner's only
 #   kvm-gpu   bare metal with NVIDIA GPUs bound to vfio-pci, for GPU passthrough into fcvm microVMs; the owner's only
 #
 # Compute, general, memory and storage sizes are 32, 48, 96 and 192 vCPU. No Graviton c, m or r type has 24 vCPU
-# (there is no 6xlarge), so 32 is the smallest. Everything is Graviton (arm64), the launch templates' AMI, except kvm-amd-96 and kvm-gpu-96.
+# (there is no 6xlarge), so 32 is the smallest. Everything is Graviton (arm64), the launch templates' AMI, except kvm-amd-96,
+# kvm-nested-2 and kvm-gpu-96. kvm-nested-2 is the one size under 32.
 # A fallback AZ that does not offer a type skips it (us-west-1 has no i8g, i8ge or i4g and no 9th-generation types).
 #
 # The CPU KVM sizes are 64, 96 and 192 vCPU. The 64-vCPU Graviton3 metal types and r8g.metal-24xl are EBS-only;
@@ -26,6 +29,12 @@
 # the site's x86_64 image, and has no GPU step and no reboot: KVM on AMD needs nothing on the kernel command line. It counts
 # against the Standard spot quota, as the Graviton flavors do, and like them falls back to other AZs only with --fallback.
 #
+# kvm-nested-2 is c8i.large, m8i.large, then their flex types (2 vCPU, 4 and 8 GiB): Intel x86_64, EBS only, not bare
+# metal. All four list nested-virtualization in their supported processor features and are offered in us-east-2, us-east-1,
+# us-west-2 and us-west-1 (checked 2027-01-02). The launch takes the site's x86_64 image and `--cpu-options NestedVirtualization=enabled` (try_launch in
+# scripts/parallel-box.sh; AWS CLI 2.33.21 or later), without which the guest has no /dev/kvm. IAM has no condition key
+# for that option, so it neither requires nor limits it. No reboot; Standard spot quota; other AZs only with --fallback.
+#
 # kvm-gpu-64 is g5g.metal alone: 64 vCPU, 128 GiB, two NVIDIA T4G, and the only Graviton metal type with a GPU. It is not
 # offered in us-east-2 at all (us-west-2a/b/c and us-east-1a-d offer it, checked 2026-10-22), so it launches only at a
 # fallback site, with a fresh work volume. Both GPU flavors imply --fallback (scripts/parallel-box.sh): home first, then
@@ -34,7 +43,7 @@
 # a kvm-gpu-64 but not a kvm-gpu-96, and us-west-1 offers only g4dn.metal.
 #
 # kvm-gpu-96 is g4dn.metal alone: 96 vCPU, 384 GiB, eight NVIDIA T4 and 1.8 TB of local NVMe, x86_64 (Intel), offered in
-# us-east-2a/b/c (checked 2026-10-22), so it launches at home on the persistent volume. It is x86, as kvm-amd-96 is: the
+# us-east-2a/b/c (checked 2026-10-22), so it launches at home on the persistent volume. It is x86, as kvm-amd-96 and kvm-nested are: the
 # templates boot arm64, so `pbox` launches an x86 type with --image-id set to the site's x86_64 build of the same Ubuntu image
 # (var.parallel_box_ami_ohio_x86 at home, each fallback site's x86 image elsewhere), published in /infra/parallel-box and
 # pinned by exact ARN in parallel-box-control and parallel-box-fallback. Intel needs intel_iommu=on for VFIO, so its first
@@ -48,29 +57,31 @@
 
 locals {
   pbox_flavors = {
-    "compute-32"  = ["c8g.8xlarge", "c9g.8xlarge", "c8gn.8xlarge", "c8gb.8xlarge", "c8gd.8xlarge", "c9gd.8xlarge", "c7g.8xlarge", "c7gd.8xlarge", "c7gn.8xlarge"]
-    "compute-48"  = ["c8g.12xlarge", "c9g.12xlarge", "c8gn.12xlarge", "c8gb.12xlarge", "c8gd.12xlarge", "c9gd.12xlarge", "c7g.12xlarge", "c7gd.12xlarge", "c7gn.12xlarge"]
-    "compute-96"  = ["c8g.24xlarge", "c9g.24xlarge", "c8gn.24xlarge", "c8gb.24xlarge", "c8gd.24xlarge", "c9gd.24xlarge"]
-    "compute-192" = ["c8g.48xlarge", "c9g.48xlarge", "c8gn.48xlarge", "c8gb.48xlarge", "c8gd.48xlarge", "c9gd.48xlarge"]
-    "general-32"  = ["m8g.8xlarge", "m9g.8xlarge", "m8gd.8xlarge", "m9gd.8xlarge", "m7g.8xlarge", "m7gd.8xlarge"]
-    "general-48"  = ["m8g.12xlarge", "m9g.12xlarge", "m8gd.12xlarge", "m9gd.12xlarge", "m7g.12xlarge", "m7gd.12xlarge"]
-    "general-96"  = ["m8g.24xlarge", "m9g.24xlarge", "m8gd.24xlarge", "m9gd.24xlarge"]
-    "general-192" = ["m8g.48xlarge", "m9g.48xlarge", "m8gd.48xlarge", "m9gd.48xlarge"]
-    "memory-32"   = ["r8g.8xlarge", "r9g.8xlarge", "r8gd.8xlarge", "r9gd.8xlarge", "r7g.8xlarge", "r7gd.8xlarge"]
-    "memory-48"   = ["r8g.12xlarge", "r9g.12xlarge", "r8gd.12xlarge", "r9gd.12xlarge", "r7g.12xlarge", "r7gd.12xlarge"]
-    "memory-96"   = ["r8g.24xlarge", "r9g.24xlarge", "r8gd.24xlarge", "r9gd.24xlarge"]
-    "memory-192"  = ["r8g.48xlarge", "r9g.48xlarge", "r8gd.48xlarge", "r9gd.48xlarge"]
-    "storage-32"  = ["i8g.8xlarge", "i4g.8xlarge"]
-    "storage-48"  = ["i8g.12xlarge", "i8ge.12xlarge"]
-    "storage-96"  = ["i8g.24xlarge", "i8ge.24xlarge"]
-    "storage-192" = ["i8g.48xlarge", "i8ge.48xlarge"]
-    "kvm-64"      = ["c7g.metal", "m7g.metal", "r7g.metal"]
-    "kvm-96"      = ["c8g.metal-24xl", "c8gd.metal-24xl", "m8g.metal-24xl", "m8gd.metal-24xl", "r8g.metal-24xl"]
-    "kvm-192"     = ["c8g.metal-48xl", "c8gd.metal-48xl", "c9g.metal-48xl", "c9gd.metal-48xl", "m8g.metal-48xl", "m8gd.metal-48xl"]
-    "kvm-net-96"  = ["c8gn.metal-24xl"]
-    "kvm-amd-96"  = ["c8a.metal-24xl", "m8a.metal-24xl"]
-    "kvm-gpu-64"  = ["g5g.metal"]
-    "kvm-gpu-96"  = ["g4dn.metal"]
+    "compute-32"   = ["c8g.8xlarge", "c9g.8xlarge", "c8gn.8xlarge", "c8gb.8xlarge", "c8gd.8xlarge", "c9gd.8xlarge", "c7g.8xlarge", "c7gd.8xlarge", "c7gn.8xlarge"]
+    "compute-48"   = ["c8g.12xlarge", "c9g.12xlarge", "c8gn.12xlarge", "c8gb.12xlarge", "c8gd.12xlarge", "c9gd.12xlarge", "c7g.12xlarge", "c7gd.12xlarge", "c7gn.12xlarge"]
+    "compute-96"   = ["c8g.24xlarge", "c9g.24xlarge", "c8gn.24xlarge", "c8gb.24xlarge", "c8gd.24xlarge", "c9gd.24xlarge"]
+    "compute-192"  = ["c8g.48xlarge", "c9g.48xlarge", "c8gn.48xlarge", "c8gb.48xlarge", "c8gd.48xlarge", "c9gd.48xlarge"]
+    "general-32"   = ["m8g.8xlarge", "m9g.8xlarge", "m8gd.8xlarge", "m9gd.8xlarge", "m7g.8xlarge", "m7gd.8xlarge"]
+    "general-48"   = ["m8g.12xlarge", "m9g.12xlarge", "m8gd.12xlarge", "m9gd.12xlarge", "m7g.12xlarge", "m7gd.12xlarge"]
+    "general-96"   = ["m8g.24xlarge", "m9g.24xlarge", "m8gd.24xlarge", "m9gd.24xlarge"]
+    "general-192"  = ["m8g.48xlarge", "m9g.48xlarge", "m8gd.48xlarge", "m9gd.48xlarge"]
+    "memory-32"    = ["r8g.8xlarge", "r9g.8xlarge", "r8gd.8xlarge", "r9gd.8xlarge", "r7g.8xlarge", "r7gd.8xlarge"]
+    "memory-48"    = ["r8g.12xlarge", "r9g.12xlarge", "r8gd.12xlarge", "r9gd.12xlarge", "r7g.12xlarge", "r7gd.12xlarge"]
+    "memory-96"    = ["r8g.24xlarge", "r9g.24xlarge", "r8gd.24xlarge", "r9gd.24xlarge"]
+    "memory-192"   = ["r8g.48xlarge", "r9g.48xlarge", "r8gd.48xlarge", "r9gd.48xlarge"]
+    "storage-32"   = ["i8g.8xlarge", "i4g.8xlarge"]
+    "storage-48"   = ["i8g.12xlarge", "i8ge.12xlarge"]
+    "storage-96"   = ["i8g.24xlarge", "i8ge.24xlarge"]
+    "storage-192"  = ["i8g.48xlarge", "i8ge.48xlarge"]
+    "kvm-64"       = ["c7g.metal", "m7g.metal", "r7g.metal"]
+    "kvm-96"       = ["c8g.metal-24xl", "c8gd.metal-24xl", "m8g.metal-24xl", "m8gd.metal-24xl", "r8g.metal-24xl"]
+    "kvm-192"      = ["c8g.metal-48xl", "c8gd.metal-48xl", "c9g.metal-48xl", "c9gd.metal-48xl", "m8g.metal-48xl", "m8gd.metal-48xl"]
+    "kvm-nvme-64"  = ["c6gd.metal", "m6gd.metal", "m7gd.metal"]
+    "kvm-net-96"   = ["c8gn.metal-24xl"]
+    "kvm-amd-96"   = ["c8a.metal-24xl", "m8a.metal-24xl"]
+    "kvm-nested-2" = ["c8i.large", "m8i.large", "c8i-flex.large", "m8i-flex.large"]
+    "kvm-gpu-64"   = ["g5g.metal"]
+    "kvm-gpu-96"   = ["g4dn.metal"]
   }
 
   # The owner's slots and fallback boxes may be any flavor; a member's box any but kvm.
@@ -441,10 +452,7 @@ locals {
 resource "aws_iam_policy" "pbox_flavor_types" {
   name        = "pbox-flavor-types"
   description = "Every pbox (the owner's slots, fallback boxes, members' boxes) launches only as one of its flavors' instance types (pbox-flavors.tf)"
-  policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = concat(jsondecode(data.aws_iam_policy_document.pbox_flavor_types.json).Statement, local.macpbox_readonly_statements)
-  })
+  policy      = data.aws_iam_policy_document.pbox_flavor_types.json
 }
 
 resource "aws_iam_role_policy_attachment" "dev_server_pbox_flavor_types" {

@@ -17,6 +17,8 @@
 #                     kvm-64 uses diskless Graviton3 hosts. Pass --fallback or --regions to try
 #                     other AZs with fresh work volumes after the home AZ runs out of capacity.
 #                     kvm-amd-96 is bare metal AMD (x86_64, c8a or m8a), launched with the site's x86_64 image.
+#                     kvm-nested-2 is an ordinary x86_64 VM (c8i.large, m8i.large and their flex types) with
+#                     nested virtualization, so /dev/kvm; launched with that image. Needs AWS CLI 2.33.21 or later.
 #                     kvm-gpu-64 is the same plus two NVIDIA T4G bound to vfio-pci, for GPU
 #                     passthrough; the home AZ does not offer it.
 #                     kvm-gpu-96 is an x86 g4dn.metal with eight NVIDIA T4 (about $4/hr spot), launched
@@ -135,13 +137,14 @@ fi
 # two equal). One line per flavor: name, vCPU, memory GiB, local NVMe (TB, at least; "-" for none promised), an
 # approximate spot $/hr in us-east-2c (2026-10-19; kvm-64 measured 2026-11-28), then the
 # instance types, tried in that order. Spot capacity differs from type to type, so each flavor has several, all with
-# the flavor's vCPU and memory. All Graviton (arm64, as the launch templates' AMI is) but the kvm-amd types and g4dn.metal
+# the flavor's vCPU and memory. All Graviton (arm64, as the launch templates' AMI is) but the kvm-amd and kvm-nested types and g4dn.metal
 # (type_arch), all
 # offered in us-east-2c but g5g.metal; a fallback AZ skips the types it does not offer. No Graviton c, m or r type has 24
-# vCPU, so 32 is the smallest size: nothing is under the 24-vCPU floor. The kvm flavors are bare metal (virtualized
-# Graviton has no /dev/kvm) and boot in many minutes. kvm-gpu-64 is g5g.metal, the one Graviton metal type with GPUs;
+# vCPU, so 32 is the smallest size: only kvm-nested-2 is under the 24-vCPU floor. The kvm flavors but kvm-nested are bare
+# metal (virtualized Graviton has no /dev/kvm) and boot in many minutes. kvm-nested (prices of 2027-01-02) are VMs
+# launched with --cpu-options NestedVirtualization=enabled (try_launch). kvm-gpu-64 is g5g.metal, the one Graviton metal type with GPUs;
 # us-east-2 does not offer it, so its price is us-west-2's. kvm-amd-96 (price of 2026-12-27) and kvm-gpu-96 (g4dn.metal)
-# are x86_64: launched with the site's x86_64 image (--image-id, from /infra/parallel-box). Only the GPU one reboots once
+# are x86_64, as kvm-nested is: launched with the site's x86_64 image (--image-id, from /infra/parallel-box). Only the GPU one reboots once
 # at first boot, for intel_iommu=on.
 FLAVORS='
 compute-32   32   64   -    0.35 c8g.8xlarge c9g.8xlarge c8gn.8xlarge c8gb.8xlarge c8gd.8xlarge c9gd.8xlarge c7g.8xlarge c7gd.8xlarge c7gn.8xlarge
@@ -163,8 +166,10 @@ storage-192  192  1536 45   2.00 i8g.48xlarge i8ge.48xlarge
 kvm-64       64   128+ -    0.70 c7g.metal m7g.metal r7g.metal
 kvm-96       96   192+ -    0.70 c8g.metal-24xl c8gd.metal-24xl m8g.metal-24xl m8gd.metal-24xl r8g.metal-24xl
 kvm-192      192  384+ -    1.20 c8g.metal-48xl c8gd.metal-48xl c9g.metal-48xl c9gd.metal-48xl m8g.metal-48xl m8gd.metal-48xl
+kvm-nvme-64  64   128+ 3.8  0.51 c6gd.metal m6gd.metal m7gd.metal
 kvm-net-96   96   192  -    0.90 c8gn.metal-24xl
 kvm-amd-96   96   192+ -    1.77 c8a.metal-24xl m8a.metal-24xl
+kvm-nested-2   2  4+   -    0.04 c8i.large m8i.large c8i-flex.large m8i-flex.large
 kvm-gpu-64   64   128  -    0.60 g5g.metal
 kvm-gpu-96   96   384  -    4.12 g4dn.metal
 '
@@ -176,15 +181,17 @@ flavor_use() {
     general) echo "mixed work that needs more memory than compute gives: 4 GiB per vCPU" ;;
     memory)  echo "memory-bound work (big in-memory data, large links, caches): 8 GiB per vCPU" ;;
     storage) echo "local-disk-bound work: fast local NVMe at /mnt/nvme (gone with the box) and 8 GiB per vCPU" ;;
-    kvm)     echo "hypervisors (fcvm, firecracker): bare metal with /dev/kvm; boots in many minutes; kvm-64 is diskless. Use --fallback to try other AZs with a fresh work volume; not for members" ;;
-    kvm-net) echo "kvm with 300 Gbit/s of network (kvm-96 has 40), for VMs whose data arrives over it; one type, so spot is often out" ;;
+    kvm)      echo "hypervisors (fcvm, firecracker): bare metal with /dev/kvm; boots in many minutes; kvm-64 is diskless. Use --fallback to try other AZs with a fresh work volume; not for members" ;;
+    kvm-nvme) echo "older-generation 64-vCPU Graviton bare metal with 3.8 TB local NVMe (c6gd, m6gd, m7gd), for ARM generation comparisons; not for members" ;;
+    kvm-net)  echo "kvm with 300 Gbit/s of network (kvm-96 has 40), for VMs whose data arrives over it; one type, so spot is often out" ;;
     kvm-amd) echo "kvm on AMD EPYC (x86_64), for work that must run on x86 or be compared with AMD hosts; not for members" ;;
+    kvm-nested) echo "/dev/kvm in an ordinary x86_64 VM (nested virtualization), far cheaper than bare metal and quick to boot; not for timings to compare with bare metal, and not for members" ;;
     kvm-gpu) echo "GPU passthrough into fcvm: kvm plus NVIDIA GPUs on vfio-pci. kvm-gpu-64: 2x T4G, arm64, not in the home AZ (its price is us-west-2's). kvm-gpu-96: 8x T4, x86_64, reboots once at first boot. Both search every fallback region on their own (an implied --fallback)" ;;
   esac
 }
 
 # The architecture of an instance type: arm64 for Graviton (family, generation, then "g": c8g, i8ge, g5g), else x86_64
-# (c8a, m8a, g4dn). The launch templates boot an arm64 image; an x86_64 type is launched with the site's x86_64 image (x86_image).
+# (c8a, m8a, c8i, g4dn). The launch templates boot an arm64 image; an x86_64 type is launched with the site's x86_64 image (x86_image).
 type_arch() {
   local graviton='^[a-z]+[0-9]+g[a-z]*\.'
   if [[ "$1" =~ $graviton ]]; then echo arm64; else echo x86_64; fi
@@ -1067,6 +1074,7 @@ wait_ready() {
   # mode 25 min before declaring failure (virtualized boxes keep the 10 min bound).
   WAIT_TRIES=60
   [ "$MODE" = "kvm" ] && WAIT_TRIES=150
+  case "$(type_flavor "$CHOSEN")" in kvm-nested-*) WAIT_TRIES=60 ;; esac # a VM: no metal firmware init
   for i in $(seq 1 "$WAIT_TRIES"); do
     # By the instance it launched (or found), not by the slot's name: another job can relaunch the slot meanwhile.
     IP="$(instance_ip "$ID")"
@@ -1090,7 +1098,7 @@ wait_ready() {
           say "  kvm:   $kvm_message"
         else
           say "FAILED: $CHOSEN came up WITHOUT a usable /dev/kvm."
-          say "That should be impossible on a *.metal type -- investigate before using."
+          say "That should not happen on a *.metal type or with nested virtualization -- investigate before using."
           up_line "$1" "${2:-}" no-kvm
           exit 1
         fi
@@ -1188,6 +1196,8 @@ try_launch() { # try_launch TYPE AZ RUN-INSTANCES-ARGS...
   local t="$1" az="$2" rc spot_q od_q fam retried=""
   shift 2
   read -r spot_q od_q fam <<< "$(quota_codes "$t")"
+  # A VM type has /dev/kvm only when the launch asks for it. Here, so every RunInstances of these types does.
+  case "$(type_flavor "$t")" in kvm-nested-*) set -- "$@" --cpu-options NestedVirtualization=enabled ;; esac
   while :; do
     for _ in $(seq 1 "$IP_WAIT_TRIES"); do
       OUT=$(aws ec2 run-instances --region "$REGION" --instance-type "$t" --count 1 "$@" \
@@ -1234,6 +1244,10 @@ try_launch() { # try_launch TYPE AZ RUN-INSTANCES-ARGS...
       say "      ($od_q = $(quota_value "$od_q") vCPU) -- trying the next one" ;;
     *InstanceLimitExceeded*)
       say "    InstanceLimitExceeded: $REGION's on-demand instance-count limit for $t (an older per-type limit, not a vCPU quota) -- trying the next one" ;;
+    # The CLI refused the request itself, so every type of the flavor would be refused the same way: stop here.
+    *'Unknown parameter in CpuOptions'*)
+      say "FAILED: this AWS CLI cannot ask for nested virtualization: $t needs AWS CLI 2.33.21 or later. Nothing was launched."
+      exit 1 ;;
     *)
       REAL_ERROR=1
       say "    launch failed for $t in $az:"

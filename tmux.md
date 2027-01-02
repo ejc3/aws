@@ -37,11 +37,34 @@ survives instance recreation.
 ## The tmux model (quick reference)
 
 ```
-tmux SERVER (one per machine)
-└── SESSION      a group of related projects — you attach/detach here (this is what persists)
-    └── WINDOW   one project (a folder) — a "tab"; one visible at a time, fills the screen
+tmux SERVER (one per USER: the socket lives in the user's own private
+             ~/.local/state/tmux directory, visible only to that user)
+└── SESSION    a group of related projects — you attach/detach here (this is what persists)
+    └── WINDOW one project (a folder) — a "tab"; one visible at a time, fills the screen
         └── PANE a split running one program (claude, a shell, …)
 ```
+
+**Per-user servers.** Every account on a box (colton, connor, colin, ejc3, …, and ubuntu
+on the metal hosts) keeps its tmux socket directory under its own home:
+
+- the socket directory is `~/.local/state/tmux` (mode `0700`, owned by the account), and
+  tmux creates its `tmux-<uid>` socket subdirectory inside it with mode `0700`;
+- while tmux already creates `/tmp/tmux-<uid>` with mode `0700` and `nextjs-ct` already
+  isolates `/tmp` per container, keeping the socket directory under `$HOME` avoids shared
+  `/tmp` visibility and pre-creation issues on multi-user hosts and keeps long-lived sockets
+  out of 7-day `systemd-tmpfiles` `/tmp` cleanup;
+- one shared resolver (`~/.config/tmux-tmpdir.sh`, sourced from `~/.zshenv`, `~/.zshrc`,
+  `~/.bashrc`, and `~/.profile`) sets `TMUX_TMPDIR` across interactive shells, non-interactive
+  SSH (`cmux`), bash, and `machinectl shell`, matching `agents-start`, `fcvm-claude-active-repos`,
+  `claude-rc-ensure`, `agent-session-sync`, `agent-claude-retire`, `opencode-seed-session`,
+  `dev-box-triage.sh`, and the live-session upgrade guard in `dev-bin-update.sh`.
+
+**Zero-split-brain migration:** live boxes do not restart tmux when this deploys. While a
+pre-migration server is still answering on `/tmp/tmux-<uid>/default` (and no socket exists in
+`~/.local/state/tmux` yet), every shell and helper automatically keeps `TMUX_TMPDIR=/tmp` so
+existing sessions, `t-claude`, Remote Control repair, repo auto-launch, idle retirement, and
+OpenCode seeding stay attached to the same server. Once a box reboots (or that `/tmp` server
+exits), new sessions automatically start in `~/.local/state/tmux`.
 
 ## t-claude — launch / organize claude in tmux
 

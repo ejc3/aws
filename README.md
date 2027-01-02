@@ -764,7 +764,7 @@ alone. Do not edit the value by hand, which would show the key. dolphin-labs#766
 `docs/ACCOUNTS.md` 11.2) what Family's staging identity has above, all of it Costume's own: the address
 `https://costume-accounts-stage.dolphin-labs.dev`, KMS keys and lock tables (`costume-accounts-stage-keys.tf`) and a mail role
 (`costume-accounts-stage-mail.tf`). The keys, tables and mail are in the Dolphin account, where Costume's server runs. Everything but the
-empty secret container `workers-stage/costume-accounts` waits for a switch. Each switch is a change of its default in
+empty secret container `workers-stage/costume-accounts` waits for one of four switches. Each switch is a change of its default in
 `costume-accounts-stage.tf`, in a pull request of its own. In order, on the primary jumpbox:
 
 1. Apply. It makes the container. Then make the two signing keys. They are never shown:
@@ -777,6 +777,17 @@ empty secret container `workers-stage/costume-accounts` waits for a switch. Each
 
    ```bash
    scripts/workers-stage-secrets.sh costume-accounts
+   ```
+
+   At any time after that, and before dolphin-labs opens the first route, one address whose code is shown. Staging lets in listed addresses alone, and without
+   this one nobody is on the list. It is a made-up mailbox at Amazon's simulator; the service answers with its code and mails none. Whoever knows it can sign
+   in with it, so it stays out of files, issues and chats. This draws it once and also puts it into `workers-stage-agents/costume-accounts-review` (`address`), an empty container
+   that waits for no switch either, whose readers are those of `workers-stage-agents/access`. dolphin-labs' deploy check admits the name already (`deploy-check.mjs`, `costume`, `mayHold`). Load it while no deploy of
+   the service runs:
+
+   ```bash
+   node scripts/costume-accounts-stage-key.mjs review &&
+     scripts/workers-stage-secrets.sh costume-accounts
    ```
 
 3. Turn on `costume_accounts_stage_address_enabled` and apply. If the Worker does not exist yet, the import of its URL switches fails: wait for
@@ -807,6 +818,19 @@ empty secret container `workers-stage/costume-accounts` waits for a switch. Each
    node scripts/costume-accounts-stage-key.mjs sign-in
    scripts/workers-stage-secrets.sh costume-accounts
    ```
+8. Only once dolphin-labs has opened these routes in `env.costume` and the check after that deploy has passed, with the routes still behind Access: turn on
+   `costume_accounts_stage_routes_enabled` and apply. What the app, Costume's server and a mail's link call then answers without the Access sign-in, each
+   address by itself, and what is beneath one stays behind it. Check from outside, with no credential. The first seven may not be 302, and the rest must be:
+
+   ```bash
+   H=https://costume-accounts-stage.dolphin-labs.dev
+   for p in /auth/challenge /v1/me /v1/waits /v1/waits/leave/no /v1/stop /auth/keep /v1/server/ended \
+     /health /v1/me/x /v1/waits/x /v1/waits/act /v1/waits/leave/no/x /auth/x /v1/keys /v1/identities/link /v1/recovery/complete /v1/emails/remove; do
+     curl -sS -o /dev/null -w "%{http_code} $p\n" -X POST -H 'content-type: application/json' -d '{}' "$H$p"
+   done
+   ```
+
+   To shut them again, set it to `false` and apply.
 
 ### Family's note key (staging)
 
@@ -4797,6 +4821,7 @@ pbox up 3 kvm-64 --regions us-east-1,us-west-2  # try home first, then these reg
 pbox up 3 kvm-96 --local-nvme   # require disposable local NVMe for a KVM workload
 pbox up 3 kvm-192 --local-nvme  # the same on 192 vCPU
 pbox up 3 kvm-amd-96   # bare metal AMD EPYC, x86_64 (below)
+pbox up 3 kvm-nested-2  # /dev/kvm in a 2 vCPU x86_64 VM, not bare metal (below)
 pbox up 3 kvm-96 --local-nvme --min-memory 384  # of those, only the types with at least 384 GiB
 pbox up 3 kvm-192 --open   # the same, open to the internet with a public IPv6 /80 for fcvm VMs (below)
 pbox up 3 kvm-gpu-96 --on-demand   # buy this one launch on-demand, not spot (about 3x the price; below)
@@ -4820,7 +4845,7 @@ the next run would remove.
 a size: `compute` (2 GiB per vCPU, CPU-bound work), `general` (4 GiB), `memory` (8 GiB, memory-bound work), `storage`
 (8 GiB plus local NVMe at `/mnt/nvme`, gone with the box: local-disk-bound work), each in 32, 48, 96 and 192 vCPU, and
 `kvm-64`, `kvm-96` and `kvm-192` (bare metal with `/dev/kvm` and IPv6 forwarding on, slow to boot, the owner's slots
-only). Pick the smallest that fits the work: a smaller box costs less and finds Spot capacity more often.
+only). `kvm-nested-2` is a VM with `/dev/kvm` (below). Pick the smallest that fits the work: a smaller box costs less and finds Spot capacity more often.
 
 For a single VM or a test lane, `kvm-64` tries `c7g.metal` (128 GiB), `m7g.metal` (256 GiB), then
 `r7g.metal` (512 GiB). All three use Graviton3 and EBS scratch. The fifth candidate for `kvm-96`, `r8g.metal-24xl`, also uses EBS
@@ -4839,6 +4864,10 @@ tries only those with at least that much memory (`kvm-96`: `c8gd.metal-24xl` has
 `kvm-192`: 384, 384 and 768). `pbox up N kvm-96 --local-nvme --min-memory 384` tries `m8gd.metal-24xl` alone. A floor no
 type meets launches nothing, and an occupied slot with a smaller type is left alone, as above.
 
+`kvm-nvme-64` tries `c6gd.metal` (128 GiB), `m6gd.metal` (256 GiB) and `m7gd.metal` (256 GiB): older-generation
+64-vCPU Graviton bare metal with 3.8 TB of local NVMe, for ARM generation comparisons. All three are offered in
+us-east-2a/b/c (checked 2027-01-01).
+
 `kvm-net-96` is a `c8gn.metal-24xl`: 96 vCPU, 192 GiB and 300 Gbit/s of network, where the `kvm-96` types have 40. Use it
 only for work bound by the network, such as starting VMs whose snapshots are in S3.
 
@@ -4847,6 +4876,13 @@ about $1.77/hr spot in us-east-2c and $5.17 on-demand for the c8a ($5.84 for the
 or measure KVM on AMD, or on x86 without a GPU. us-east-2, us-east-1 and us-west-2 offer both types; us-west-1 offers
 neither. Its spot placement score in the home AZ was 1 of 10 when added, so expect to need `--fallback`. Like
 `kvm-gpu-96` below, it launches with the x86_64 build of the image; it has no GPU step and does not reboot.
+
+`kvm-nested-2` gives `/dev/kvm` in an ordinary 2 vCPU x86_64 VM, for work that needs KVM but not bare metal. It tries
+`c8i.large`, `m8i.large`, `c8i-flex.large`, then `m8i-flex.large` (4 or 8 GiB), EBS only, with the x86_64 image and
+`--cpu-options NestedVirtualization=enabled`. No reboot, and the owner's slots only. The launching machine needs AWS CLI
+2.33.21 or later; an older one launches nothing and says so. Spot in us-east-2c was about $0.04 to $0.05/hr; us-east-2,
+us-east-1, us-west-2 and us-west-1 offer all four (checked 2027-01-02). Do not compare timings with bare metal: every
+guest here is a nested one.
 
 `kvm-gpu-64` is a `g5g.metal` (Graviton2, 64 vCPU, 128 GiB, two NVIDIA T4G) for GPU passthrough into fcvm microVMs:
 `/dev/kvm`, the SMMU on, `vfio-pci` loaded at boot, and every NVIDIA function bound to `vfio-pci` by a persistent
@@ -4867,7 +4903,7 @@ after a terminate) and retries once, then moves on to the next region.
 
 `kvm-gpu-96` is a `g4dn.metal` (x86_64 Intel, 96 vCPU, 384 GiB, eight NVIDIA T4, 1.8 TB of local NVMe at `/mnt/nvme`, about
 $4/hr spot) set up the same way. us-east-2c offers it, so `pbox up 3 kvm-gpu-96` launches at home on the persistent work
-volume. It is x86, as `kvm-amd-96` is: the launch templates boot arm64 Ubuntu, so `pbox` passes the x86_64 build of the same image
+volume. It is x86, as `kvm-amd-96` and `kvm-nested` are: the launch templates boot arm64 Ubuntu, so `pbox` passes the x86_64 build of the same image
 with `--image-id` (`var.parallel_box_ami_ohio_x86` at home, each fallback site's by name, published in
 `/infra/parallel-box`; IAM allows each by exact ARN). Its first boot puts `intel_iommu=on iommu=pt` in a GRUB drop-in and
 reboots once, and `up` waits through that reboot before checking the GPUs.

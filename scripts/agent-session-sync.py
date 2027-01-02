@@ -675,6 +675,50 @@ def idle_claude(root, pane_pid, sid, folder, now, retire_after):
     return candidates[0] if len(candidates) == 1 else None
 
 
+def _is_socket(path):
+    try:
+        return stat.S_ISSOCK(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def resolve_tmux_tmpdir(home, tmux_bin="tmux", fallback_tmp="/tmp"):
+    """Private per-user tmux socket directory (~/.local/state/tmux, mode 0700).
+
+    Respects an explicit TMUX_TMPDIR in the environment. Otherwise prefers ~/.local/state/tmux,
+    falling back to /tmp only while a live pre-migration server is still answering on
+    /tmp/tmux-<uid>/default and none exists in ~/.local/state/tmux yet.
+    """
+    explicit = os.environ.get("TMUX_TMPDIR")
+    if explicit:
+        return explicit
+    uid = os.getuid()
+    priv = os.path.join(home, ".local", "state", "tmux")
+    priv_sock = os.path.join(priv, f"tmux-{uid}", "default")
+    legacy_sock = os.path.join(fallback_tmp, f"tmux-{uid}", "default")
+    if not _is_socket(priv_sock) and _is_socket(legacy_sock):
+        try:
+            probe = subprocess.run(
+                [tmux_bin, "list-sessions"],
+                capture_output=True, text=True, timeout=5,
+                env=dict(os.environ, HOME=home, TMUX_TMPDIR=fallback_tmp),
+            )
+            if probe.returncode == 0:
+                return fallback_tmp
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        os.makedirs(priv, mode=0o700, exist_ok=True)
+        os.chmod(priv, 0o700)
+    except OSError:
+        pass
+    return priv
+
+
+def tmux_env(cfg):
+    return dict(os.environ, HOME=cfg["home"], TMUX_TMPDIR=resolve_tmux_tmpdir(cfg["home"], cfg["tmux"]))
+
+
 class ClaudeRetirement:
     """Two idle observations, then retire exactly one unattended window under the launch lock."""
 
@@ -690,7 +734,8 @@ class ClaudeRetirement:
         self.root = claude_root(cfg["home"])
 
     def tmux(self, *args):
-        return subprocess.run([self.cfg["tmux"], "-u", *args], capture_output=True, text=True, timeout=5)
+        return subprocess.run([self.cfg["tmux"], "-u", *args], capture_output=True, text=True, timeout=5,
+                              env=tmux_env(self.cfg))
 
     def eligible(self, fields, now):
         window, pane, pid, panes, viewers, token, started, sid, used, source, folder, transcript = fields
@@ -1068,7 +1113,8 @@ class Launcher:
         self.cheap_retry = {"claude": True}   # no tmux server yet: look again next tick
 
     def tmux_up(self):
-        r = subprocess.run([self.cfg["tmux"], "list-sessions"], capture_output=True, text=True)
+        r = subprocess.run([self.cfg["tmux"], "list-sessions"], capture_output=True, text=True,
+                           env=tmux_env(self.cfg))
         return r.returncode == 0
 
     def start(self, kind, path):
@@ -1096,7 +1142,7 @@ class Launcher:
             return False                      # a window with no login only sits at the login screen
         trust_repo(self.cfg["home"], path)
         script = 'source "$TCLAUDE" || exit 1; cd -- "$1" || exit 1; t-claude --auto --remote-control'
-        env = dict(os.environ, HOME=self.cfg["home"], TCLAUDE=t_claude, TERM="xterm-256color",
+        env = dict(tmux_env(self.cfg), TCLAUDE=t_claude, TERM="xterm-256color",
                    TCLAUDE_RC_GATE=os.path.abspath(__file__))
         subprocess.run(["zsh", "-c", script, "agent-session-sync", path], env=env, timeout=120,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1105,11 +1151,11 @@ class Launcher:
         key = "%s_%s" % (cksum(path), cksum(""))
         for _ in range(40):                   # up to ~10 s for the --remote-control child to appear
             out = subprocess.run([self.cfg["tmux"], "list-windows", "-a", "-F", "#{window_id} #{@tclaude_key}"],
-                                 capture_output=True, text=True).stdout
+                                 capture_output=True, text=True, env=env).stdout
             win = next((l.split()[0] for l in out.splitlines() if l.split()[1:] == [key]), None)
             if win:
                 pane = subprocess.run([self.cfg["tmux"], "display-message", "-p", "-t", win, "#{pane_pid}"],
-                                      capture_output=True, text=True).stdout.strip()
+                                      capture_output=True, text=True, env=env).stdout.strip()
                 kids = subprocess.run(["ps", "-o", "args=", "--ppid", pane], capture_output=True, text=True).stdout
                 if "--remote-control" in kids and re.search(r"claude|nosync-wrap", kids):
                     log("claude live in %s" % path)

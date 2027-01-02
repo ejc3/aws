@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """costume-accounts-stage*.tf: Costume Party's accounts on staging. Off until switched on step by step; all of its hostname behind Access
-before it is routed, but the two federation documents AWS reads; keys, lock tables and mail of its own; and nothing of Family's."""
+before it is routed, but the two federation documents AWS reads and, later, the addresses that the app, its server and a mail's link call; keys, lock tables and mail of its own; and nothing of Family's."""
 import re
 import unittest
 from pathlib import Path
@@ -17,7 +17,16 @@ STAGE = code((ROOT / "workers-stage.tf").read_text())
 EVERYTHING = "\n".join(code(path.read_text()) for path in sorted(ROOT.glob("*.tf")))
 ACCESS = "cloudflare_zero_trust_access_application"
 POLICY = "cloudflare_zero_trust_access_policy"
+# the shown address's empty container, whose value comes from the key script
+UNSWITCHED = ['resource "aws_secretsmanager_secret" "costume_accounts_stage_review"', 'resource "aws_secretsmanager_secret_policy" "costume_accounts_stage_review"']
 TOKEN = 'cloudflare_zero_trust_access_service_token.costume_accounts_stage_check[each.key]'
+
+
+OPEN = [".well-known/jwks.json", "auth/challenge", "auth/token", "auth/revoke",
+        "v1/me", "v1/notices", "v1/sessions", "v1/sessions/end", "v1/sessions/end-others",
+        "v1/signin/nonce", "v1/emails/code", "v1/stepup", "v1/waits", "v1/waits/stop",
+        "v1/waits/leave", "v1/waits/leave/now", "v1/waits/leave/no", "v1/account/delete", "v1/account/delete/cancel",
+        "auth/stop", "v1/stop", "auth/keep", "v1/server/ended", "v1/erasing/done"]
 
 
 def block(text, header):
@@ -31,13 +40,16 @@ def resource(text, kind, name):
 
 
 def policies(app):
-    return re.findall(r"id\s*=\s*cloudflare_zero_trust_access_policy\.(\w+)(?:\[each\.key\])?\.id,?\s+precedence\s*=\s*(\d+)", app)
+    return re.findall(r'id\s*=\s*cloudflare_zero_trust_access_policy\.(\w+)(?:\[(?:each\.key|"stage")\])?\.id,?\s+precedence\s*=\s*(\d+)', app)
 
 
 class SwitchTests(unittest.TestCase):
-    def test_all_three_are_on_and_each_needs_the_one_before_it(self):
+    def test_the_first_three_are_on_each_needing_the_one_before_it_and_the_routes_are_off_and_need_the_address(self):
         names = re.findall(r'^variable "(\w+)"', HOST, re.M)
-        self.assertEqual(names, [f"costume_accounts_stage_{step}_enabled" for step in ("address", "keys", "mail")])
+        self.assertEqual(names, [f"costume_accounts_stage_{step}_enabled" for step in ("address", "keys", "mail", "routes")])
+        routes = block(HOST, f'variable "{names.pop()}"')
+        self.assertIn("  default     = false\n", routes)
+        self.assertIn(f"condition     = !var.costume_accounts_stage_routes_enabled || var.{names[0]}\n", routes)
         for before, name in zip([None, *names], names):
             self.assertIn("  default     = true\n", block(HOST, f'variable "{name}"'))
             if before:
@@ -45,20 +57,34 @@ class SwitchTests(unittest.TestCase):
 
     def test_nothing_is_made_while_they_are_off(self):
         self.assertIn('costume_accounts_stage_address = toset(var.costume_accounts_stage_address_enabled ? ["stage"] : [])', HOST)
+        self.assertIn('costume_accounts_stage_routes = toset(var.costume_accounts_stage_routes_enabled ? ["stage"] : [])', HOST)
         self.assertRegex(KEYS, r"costume_accounts_stage_keys = var\.costume_accounts_stage_keys_enabled \? \{")
         self.assertIn("costume_accounts_stage_mail_on = var.costume_accounts_stage_mail_enabled ? module.costume_key_broker_stage : {}", MAIL)
-        for text, on in ((HOST, ["for_each = local.costume_accounts_stage_address"]),
+        for text, on in ((HOST, ["for_each = local.costume_accounts_stage_address", "for_each = local.costume_accounts_stage_routes",
+                                  "for_each = toset(var.costume_accounts_stage_routes_enabled ? local.costume_accounts_stage_open_paths : [])"]),
                          (KEYS, ["for_each = local.costume_accounts_stage_keys", "for_each = module.costume_key_broker_stage"]),
                          (MAIL, ["for_each = local.costume_accounts_stage_mail_on", "count = var.costume_accounts_stage_mail_enabled ? 3 : 0"])):
             made = re.findall(r'^((?:resource|module|import|data)\b[^\n]*) \{\n([^\n]*)', text, re.M)
             self.assertTrue(made)
             for header, first in made:
+                if header in UNSWITCHED:
+                    continue
                 self.assertIn(re.sub(r"\s+", " ", first).strip(), on, header)
         self.assertIn('table/costume-stage-key-locks" if var.costume_accounts_stage_keys_enabled', KEYS)
 
 
+class ShownAddressTests(unittest.TestCase):
+    def test_our_agents_read_the_shown_address_with_exactly_the_readers_of_their_token(self):
+        self.assertIn('name        = "workers-stage-agents/costume-accounts-review"', resource(HOST, "aws_secretsmanager_secret", "costume_accounts_stage_review"))
+        policy = " ".join(resource(HOST, "aws_secretsmanager_secret_policy", "costume_accounts_stage_review").split())
+        token, here = "aws_secretsmanager_secret.stage_workers_agent_access.arn", "aws_secretsmanager_secret.costume_accounts_stage_review.arn"
+        self.assertTrue(policy.endswith(f"policy = replace(aws_secretsmanager_secret_policy.stage_workers_agent_access.policy, {token}, {here})"))
+        # its value is the script's alone: none in Terraform's state
+        self.assertNotIn("aws_secretsmanager_secret_version", HOST)
+
+
 class AddressTests(unittest.TestCase):
-    def test_only_the_two_federation_documents_skip_the_sign_in(self):
+    def test_without_the_routes_only_the_two_federation_documents_skip_the_sign_in(self):
         self.assertIn('costume_accounts_stage_hostname = "costume-accounts-stage.dolphin-labs.dev"', HOST)
         paths = re.search(r"costume_accounts_stage_public_paths = \[(.*?)\]", HOST, re.S).group(1)
         self.assertEqual(re.findall(r'"([^"]*)"', paths),
@@ -72,7 +98,8 @@ class AddressTests(unittest.TestCase):
 """, app)
         self.assertEqual(policies(app), [("costume_accounts_stage_federation", "1")])
         self.assertIn("depends_on = [cloudflare_workers_custom_domain.costume_accounts_stage]", app)
-        self.assertEqual(len(re.findall(r'decision\s*= "bypass"', HOST)), 1)
+        # the check's, this one and the open addresses', and no third way past the sign-in
+        self.assertEqual(re.findall(r'decision\s*= "(\w+)"', HOST), ["non_identity", "bypass", "bypass"])
         self.assertEqual(EVERYTHING.count(POLICY + ".costume_accounts_stage_federation["), 1)
 
     def test_the_whole_host_is_protected_and_before_it_is_routed(self):
@@ -98,11 +125,12 @@ class AddressTests(unittest.TestCase):
         self.assertEqual(EVERYTHING.count("local.costume_accounts_stage_worker"), 3)
         apps = re.findall(r'^resource "%s" "(\w+)" \{\n(.*?)^\}' % ACCESS, EVERYTHING, re.M | re.S)
         naming = [name for name, body in apps if "costume_accounts_stage_hostname" in body or "costume-accounts-stage" in body]
-        self.assertEqual(sorted(naming), ["costume_accounts_stage_federation", "costume_accounts_stage_host"])
+        self.assertEqual(sorted(naming), [f"costume_accounts_stage_{name}" for name in ("beneath", "federation", "host", "open")])
 
     def test_the_check_token_opens_this_hostname_alone_and_only_the_deploys_have_it(self):
         self.assertEqual(re.findall(r"token_id = (\S+)", resource(HOST, POLICY, "costume_accounts_stage_check")), [TOKEN + ".id"])
-        self.assertEqual(EVERYTHING.count(POLICY + ".costume_accounts_stage_check["), 1)
+        # the host, and what is beneath an open address
+        self.assertEqual(EVERYTHING.count(POLICY + ".costume_accounts_stage_check["), 2)
         for name, secret, half in (("id", "COSTUME_ACCOUNTS_STAGE_ACCESS_CLIENT_ID", "client_id"),
                                    ("secret", "COSTUME_ACCOUNTS_STAGE_ACCESS_CLIENT_SECRET", "client_secret")):
             sec = resource(HOST, "github_actions_environment_secret", f"costume_accounts_stage_check_{name}")
@@ -111,6 +139,35 @@ class AddressTests(unittest.TestCase):
             self.assertIn("depends_on      = [github_repository_environment_deployment_policy.dolphin_labs_cloudflare_deploy_main]", sec)
             self.assertRegex(sec, r"(?m)^  plaintext_value\s*= %s$" % re.escape(f"{TOKEN}.{half}"))
             self.assertEqual(EVERYTHING.count(f"{TOKEN}.{half}"), 1)
+
+
+class RouteTests(unittest.TestCase):
+    def test_each_address_is_open_by_itself_and_the_list_is_this_one(self):
+        # dolphin-labs services/identity/scripts/deploy-check.mjs, `costume`, `opens`: changed in the same review
+        listed = re.search(r"costume_accounts_stage_open_paths = \[\n(.*?)\n  \]", HOST, re.S).group(1)
+        self.assertEqual(re.findall(r'"([^"]*)"', listed), OPEN)
+        self.assertEqual(len(set(OPEN)), len(OPEN))
+        app = resource(HOST, ACCESS, "costume_accounts_stage_open")
+        self.assertIn('domain     = "${local.costume_accounts_stage_hostname}/${each.value}"', app)
+        self.assertEqual(re.findall(r"uri = (\S+)", app), ['"${local.costume_accounts_stage_hostname}/${each.value}"'])
+        self.assertEqual(policies(app), [("costume_accounts_stage_open", "1")])
+        self.assertEqual(EVERYTHING.count(POLICY + ".costume_accounts_stage_open["), 1)
+
+    def test_no_way_into_an_account_is_added_taken_off_or_got_back_there(self):
+        for path in OPEN:
+            self.assertNotRegex(path, r"identities|emails/(remove|verify)|codes|waits/(ask|act)|recovery|operator|groups|\*")
+
+    def test_what_is_beneath_one_stays_behind_the_hosts_own_policies_and_is_closed_first(self):
+        beneath = resource(HOST, ACCESS, "costume_accounts_stage_beneath")
+        self.assertIn("""  destinations = [
+    for path in local.costume_accounts_stage_open_paths : { type = "public", uri = "${local.costume_accounts_stage_hostname}/${path}/*" }
+  ]
+""", beneath)
+        self.assertLessEqual(len(OPEN), 50)  # Cloudflare's "Domains per application"
+        self.assertEqual(policies(beneath), policies(resource(HOST, ACCESS, "costume_accounts_stage_host")))
+        before = resource(HOST, ACCESS, "costume_accounts_stage_open").split("depends_on = [", 1)[1]
+        for first in ("cloudflare_workers_custom_domain.costume_accounts_stage,", ACCESS + ".costume_accounts_stage_beneath,"):
+            self.assertIn(first, before)
 
 
 class OwnTests(unittest.TestCase):

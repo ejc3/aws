@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """lights-public-pages.tf: exactly three paths of lights-stage skip Access, the privacy policy, the support page and
-the visitor page under /v/ (#1181), through one bypass policy attached to this application alone."""
+the visitor page under /v/ (#1181), through one bypass policy attached to this application alone; and, through one of its
+own, the one file by which Apple knows the app."""
 import re
 import unittest
 from pathlib import Path
@@ -32,6 +33,20 @@ class PublicPagesTests(unittest.TestCase):
         self.assertIn('decision   = "bypass"', policy)
         self.assertIn("include    = [{ everyone = {} }]", policy)
         self.assertEqual(EVERYTHING.count("cloudflare_zero_trust_access_policy.lights_public_pages.id"), 1)
+
+    def test_of_well_known_the_apps_association_file_alone_is_public(self):
+        self.assertIn('  lights_stage_app_site = "${local.lights_stage_hostname}/.well-known/apple-app-site-association"\n', TF)
+        app = block("cloudflare_zero_trust_access_application", "lights_stage_app_site")
+        self.assertIn("  domain       = local.lights_stage_app_site\n", app)
+        self.assertIn('  destinations = [{ type = "public", uri = local.lights_stage_app_site }]\n', app)
+        self.assertEqual(re.findall(r"id\s*=\s*(\S+)", app.split("policies = [", 1)[1]), ["cloudflare_zero_trust_access_policy.lights_stage_app_site.id"])
+        self.assertIn("depends_on = [cloudflare_zero_trust_access_application.lights_stage_smoke]", app)
+        policy = block("cloudflare_zero_trust_access_policy", "lights_stage_app_site")
+        self.assertIn('decision   = "bypass"', policy)
+        self.assertEqual(EVERYTHING.count("cloudflare_zero_trust_access_policy.lights_stage_app_site.id"), 1)
+        # the application's two uses of the address, and no other of the file's
+        self.assertEqual(EVERYTHING.count("local.lights_stage_app_site"), 2)
+        self.assertEqual(TF.count("/.well-known/"), 1)
 
 
 if __name__ == "__main__":

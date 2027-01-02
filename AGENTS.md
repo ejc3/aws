@@ -390,7 +390,9 @@ only copy (`prevent_destroy`). `scripts/parallel-box.sh` reads the region from `
 `local.parallel_box_region`. `pbox up N FLAVOR` needs a flavor (`pbox-flavors.tf`: compute, general, memory or storage at 32,
 48, 96 or 192 vCPU, kvm-64/kvm-96/kvm-192, kvm-gpu-64, a g5g.metal with its two T4G GPUs on vfio-pci for passthrough, which
 only the fallback sites offer (a GPU flavor implies `--fallback`: every region that offers the type), kvm-amd-96, a c8a.metal-24xl or m8a.metal-24xl (AMD,
-x86_64, no GPU step and no reboot, Standard spot quota), or kvm-gpu-96, an x86 g4dn.metal with eight T4, at home. An x86
+x86_64, no GPU step and no reboot, Standard spot quota), kvm-nested-2 (c8i.large, m8i.large or their flex types,
+2 vCPU: an x86_64 VM, not bare metal, launched with `--cpu-options NestedVirtualization=enabled` for `/dev/kvm`, which
+needs AWS CLI 2.33.21 or later), or kvm-gpu-96, an x86 g4dn.metal with eight T4, at home. An x86
 type is launched with `--image-id` set to the site's x86_64 build of the same Ubuntu image (published in `/infra/parallel-box`,
 pinned by exact ARN in both launch grants); the GPU one's first boot adds `intel_iommu=on iommu=pt` and reboots once
 (`pbox_gpu_iommu_reboot`, marker `/var/lib/pbox-iommu-reboot`); both GPU flavors against the G spot quota, 96 vCPU in us-east-2,
@@ -1705,6 +1707,13 @@ Available if a task needs them; neither needs a key on disk.
   us-west-1 has the same admin/dev-role read boundary as Stability. Fetch it only when generating assets as
   `MESHY_API_KEY`, sent to curl on stdin (`-H @-`), never on a command line; no key in app bundles, profiles or logs.
   Generation spends credits: check the current API docs for prices, and ship the finished assets, not the key.
+- **Jev AI** (`https://jev-ai.org/api/v1`; decision models `jev-1.13`, `jev-1.14`, `jev-latest`,
+  `lingdt-decision-fast-1.0` at `/api/v1/systemone`, and OpenAI-compatible router `jev-router` at
+  `/api/v1/chat/completions` and `/api/v1/responses`; owner, 2027-01-02). `jev/api-key` in us-west-1 (raw string)
+  has the same admin/dev-role read boundary as ElevenLabs/Stability/Meshy (both metal boxes and all `nextjs-dev`
+  containers, `dev-ai-services.tf`). Fetch at use time into `JEV_API_KEY` and send `Authorization: Bearer` on
+  curl's stdin (`-H @-`), never on a command line, in a file, or in a commit. Terraform owns only the container
+  and grants.
 
 - **run.cloud** (cloud iOS simulators: create one, install a simulator build, tap, type,
   screenshot, read the pasteboard). The fallback when every Mac simulator is busy.
@@ -2869,10 +2878,15 @@ hold here as well. Beside them:
 - **The switches go in order, and the keys' is for good.** `costume_accounts_stage_keys_enabled` can't be turned off: the plan would fail.
 - **The keys are in the Dolphin account,** which dolphin-aws administers as `dolphin-terraform`. The modules' account rules let only the role
   that this repository applies with change the two roles and their federation provider, and let nobody delete or disable a key.
-- **`workers-stage/costume-accounts` holds `AWS_FEDERATION_SIGNING_KEYS` and `APP_TOKEN_KEY`, may hold `GOOGLE_CLIENT_SECRET`, `OIDC_SIGNING_KEYS` and `OIDC_SECRET`, and nothing
-  else.** The loader refuses any other name, and a key that wasn't made for Costume. Google's secret is of Costume's own staging client. The last two are
-  for signing in inside the app: both or neither, never replaced, and never the key for AWS.
+- **`workers-stage/costume-accounts` holds `AWS_FEDERATION_SIGNING_KEYS` and `APP_TOKEN_KEY`, may hold `GOOGLE_CLIENT_SECRET`, `OIDC_SIGNING_KEYS`, `OIDC_SECRET` and
+  `REVIEW_ADDRESS`, and nothing else.** The loader refuses any other name, and a key that wasn't made for Costume. Google's secret is of Costume's own staging client. The
+  two `OIDC_` ones are for signing in inside the app: both or neither, never replaced, and never the key for AWS.
+- **The one shown address** (`REVIEW_ADDRESS`) is drawn by the key script (`review`), never typed or picked. Our agents read it from
+  `workers-stage-agents/costume-accounts-review`, with the same readers as `workers-stage-agents/access`.
 - **It mails nobody:** only Amazon's mailbox simulator, and that once its set's sending is turned on. A test inbox comes in a change of its own.
+- **The addresses that the app, Costume's server and a mail's link call answer without the Access sign-in once `costume_accounts_stage_routes_enabled` is on,** each named
+  by itself (`costume_accounts_stage_open_paths`). dolphin-labs has to open each too (`services/identity/scripts/deploy-check.mjs`, `costume`, `opens`), and both places
+  change in one review. What is beneath one stays behind Access. The service asks every caller for its own proof, and the two that the server calls are signed.
 - **Tests:** `scripts/test-costume-accounts-stage.py` and `scripts/test-costume-accounts-stage-key.mjs` in `lambda-tests.yml`, and
   `costume-stage` cases in the three modules' mocked plans.
 

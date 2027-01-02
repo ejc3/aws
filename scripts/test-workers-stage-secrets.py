@@ -343,6 +343,10 @@ class LoaderTests(unittest.TestCase):
             ({**whole, "OIDC_SIGNING_KEYS": signing(sign_in, "private-part-0123456789="), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
             # APP_TOKEN_KEY seed reused as OIDC_SECRET
             ({**whole, "OIDC_SIGNING_KEYS": signs, "OIDC_SECRET": "ab" * 32}, "both secrets of the sign-in in the app"),
+            # only what the script draws may have its code shown
+            ({**whole, "REVIEW_ADDRESS": "abab@example.com"}, "not a made-up address"),
+            ({**whole, "REVIEW_ADDRESS": "success+abab@" + "simulator.amazonses.com"}, "not a made-up address"),
+            ({**whole, "TEST_ADDRESSES": "abab@" + "privaterelay.appleid.com"}, "nothing else"),
             # malformed JWK fields or duplicate kid
             ({**whole, "OIDC_SIGNING_KEYS": json.dumps([{"kid": sign_in, "jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "d": True}}]), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
             ({**whole, "OIDC_SIGNING_KEYS": json.dumps([{"kid": sign_in, "jwk": {"kty": "RSA", "crv": "P-256", "x": "x", "y": "y", "d": "other-private-part"}}]), "OIDC_SECRET": secret}, "both secrets of the sign-in in the app"),
@@ -355,7 +359,8 @@ class LoaderTests(unittest.TestCase):
                 self.assertNotIn(shown, out)
         self.assertFalse(self.log.exists(), "wrangler must not run")
         app = {"OIDC_SIGNING_KEYS": signs, "OIDC_SECRET": secret}
-        for good in (whole, {**whole, "GOOGLE_CLIENT_SECRET": google}, {**whole, **app}, {**whole, **app, "GOOGLE_CLIENT_SECRET": google}):
+        for good in (whole, {**whole, "GOOGLE_CLIENT_SECRET": google}, {**whole, **app}, {**whole, **app, "GOOGLE_CLIENT_SECRET": google},
+                     {**whole, **app, "REVIEW_ADDRESS": "success+" + "ab" * 16 + "@simulator.amazonses.com"}):
             r, out = self.run_loader("costume-accounts", stage_json=json.dumps(good))
             self.assertEqual(r.returncode, 0, out)
             self.assertEqual(json.loads(self.stdin.read_text()), good)

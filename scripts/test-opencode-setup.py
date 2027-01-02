@@ -461,6 +461,38 @@ class OpencodeSetupTests(unittest.TestCase):
             self.assertRegex(r, r"(foundation-model/deepseek\.(v3\.2|r1-v1:0)|inference-profile/us\.deepseek\.\*)$")
         self.assertIn("role       = aws_iam_role.nextjs_dev.name", AI.split('"nextjs_dev_bedrock_deepseek" {', 2)[2])
 
+    def test_opencode_seed_session_resolves_per_user_tmux_tmpdir(self):
+        import importlib.machinery, importlib.util, sys
+        path = str(ROOT / "scripts/nextjs-ct/ct/opencode-seed-session")
+        prev_bc = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            loader = importlib.machinery.SourceFileLoader("oc_seed_tmux", path)
+            spec = importlib.util.spec_from_loader("oc_seed_tmux", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+        finally:
+            sys.dont_write_bytecode = prev_bc
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            proj = home / "demo"
+            proj.mkdir(parents=True)
+            fake_tmux = Path(td) / "fake-tmux"
+            log = Path(td) / "tmux.env"
+            fake_tmux.write_text(
+                f'#!/bin/sh\nprintf "%s\\n" "$TMUX_TMPDIR" > "{log}"\n'
+                f'printf "%s\\tdemo-win\\n" "{proj}"\n'
+            )
+            fake_tmux.chmod(0o755)
+            prev = os.environ.pop("TMUX_TMPDIR", None)
+            try:
+                titles = mod.tmux_window_titles(tmux_bin=str(fake_tmux), home=str(home))
+            finally:
+                if prev is not None:
+                    os.environ["TMUX_TMPDIR"] = prev
+            self.assertEqual(log.read_text().strip(), str(home / ".local/state/tmux"))
+            self.assertEqual(titles.get(os.path.realpath(proj)), "demo-win")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)
