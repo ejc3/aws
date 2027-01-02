@@ -248,6 +248,18 @@ resource "aws_sns_topic_policy" "cost_alerts" {
         }
       },
       {
+        # One alarm in the Family account (family-stage-api.tf).
+        Sid       = "AllowFamilyStageSettingsAlarm"
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = "SNS:Publish"
+        Resource  = aws_sns_topic.cost_alerts.arn
+        Condition = {
+          StringEquals = { "aws:SourceAccount" = module.family_account.account_id }
+          ArnEquals    = { "aws:SourceArn" = "arn:aws:cloudwatch:${var.aws_region}:${module.family_account.account_id}:alarm:family-stage-settings-waiting" }
+        }
+      },
+      {
         # The parallel-box watchdogs' alarms in us-west-2 and us-east-2, relayed here by one
         # EventBridge rule (watchdog-alarms.tf), and nothing else EventBridge sends.
         Sid       = "AllowWatchdogAlarmRelay"
