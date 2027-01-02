@@ -8,11 +8,13 @@
 //   node scripts/costume-accounts-stage-key.mjs review
 // and, whenever one of them changes, the whole list of the addresses that Apple gave our test people, which it reads from stdin:
 //   read -rs A && printf %s "$A" | node scripts/costume-accounts-stage-key.mjs testers; unset A
+// and the one real person who may sign in, the owner, whose address it reads from people/addresses:
+//   node scripts/costume-accounts-stage-key.mjs owner
 // Run it on the primary jumpbox, after the apply that makes the container (README, "Costume Party's accounts on staging").
 // The first signs one thing, the service's tokens to AWS STS (costume-accounts-stage-keys.tf). The second signs its app tokens, which
 // tell Costume's server who is asking. Both are Costume's own: nothing of Family's accepts them, and the loader refuses Family's here.
 // They go from this process to the AWS CLI's stdin and are never on a command line, in a file or printed. A container with a value is
-// left alone, except that `google` puts Google's secret beside its two keys, or in place of the one before, `testers` its list likewise,
+// left alone, except that `google` puts Google's secret beside its two keys, or in place of the one before, `testers` and `owner` theirs likewise,
 // `sign-in` adds its two, and `review` its address, once.
 // `sign-in` never replaces them: another key or secret would sign out everybody who is signed in with the app.
 import { randomBytes, randomInt, webcrypto } from "node:crypto";
@@ -126,6 +128,25 @@ export function testers(given, run = aws) {
 }
 
 /**
+ * Stores the owner's own address beside the keys, as the one real person whom the service lets in and mails. It is read from people/addresses,
+ * as the mail role's is (costume-accounts-stage-mail.tf), so the two are the same and nobody types it. Returns what to say, never the address.
+ */
+export function owner(run = aws) {
+  const held = run(["get-secret-value", "--region", "us-west-1", "--secret-id", "people/addresses", "--query", "SecretString", "--output", "text"]);
+  if (held.status !== 0) throw new Error(`could not read people/addresses: ${held.stderr.trim()}`);
+  let address;
+  try {
+    address = JSON.parse(held.stdout).owner.toLowerCase();
+  } catch {
+    address = ""; // the parser's own message would quote the value
+  }
+  if (!/^[a-z0-9._+-]+@([a-z0-9-]+\.)+[a-z0-9-]+$/.test(address)) throw new Error("people/addresses has no address of the owner's; nothing was stored");
+  const { version, value } = heldKeys(run);
+  save(run, version, { ...value, PERSON_ADDRESS: address }, "the address");
+  return `${CONTAINER}: the owner's address is stored. Next: scripts/workers-stage-secrets.sh costume-accounts`;
+}
+
+/**
  * Draws one address at Amazon's mailbox simulator, which is no person's, and stores it beside the keys: the service shows its code to whoever
  * asks, and mails none (dolphin-labs services/identity/src/stage-codes.ts). So nobody types or picks it. Then our agents get it. One that is
  * there stays, and is only given to them again. Returns what to say, never the address.
@@ -146,8 +167,8 @@ export function review(run = aws) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [what, ...more] = process.argv.slice(2);
-    const does = { google: () => google(readFileSync(0, "utf8")), "sign-in": () => signIn(), review: () => review(), testers: () => testers(readFileSync(0, "utf8")) };
-    if (more.length || (what !== undefined && !Object.hasOwn(does, what))) throw new Error("usage: costume-accounts-stage-key.mjs [google|sign-in|review|testers]");
+    const does = { google: () => google(readFileSync(0, "utf8")), "sign-in": () => signIn(), review: () => review(), owner: () => owner(), testers: () => testers(readFileSync(0, "utf8")) };
+    if (more.length || (what !== undefined && !Object.hasOwn(does, what))) throw new Error("usage: costume-accounts-stage-key.mjs [google|sign-in|review|owner|testers]");
     console.log(what === undefined ? await make() : await does[what]());
   } catch (error) {
     console.error(error.message);
