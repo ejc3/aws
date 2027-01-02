@@ -1408,6 +1408,27 @@ switching any job that might rely on a prebuilt tool.
    alone so active jobs can finish; check and remove any abandoned group registrations or instances
    after verifying they are idle.
 
+### Virtual runners' keepers (dolphin-labs, off)
+
+`runner-keeper.tf` and `modules/runner-keeper`, behind `runner_keeper_enabled` (off). Two small copies of one program take jobs
+with the label `dolphin-virtual` from GitHub, write each down in a table, hand it to a machine and renew it; either may end at any
+moment. The program and its image are dolphin-labs' (`dolphin-ci/runner`, dolphin-labs#14605). **Nothing uses them yet.**
+
+- **Where:** the keepers (Fargate Spot, ARM), their table and image in us-east-2, beside the runners. The desk, the logs and the
+  alarms in us-west-1, beside the controller, whose runners App registers these runners too.
+- **The table has no backups,** and must get none: a table put back would bring ended jobs back as open ones, with their sealed
+  messages. When it is lost, the jobs it held end at GitHub 10 minutes after their last renewal.
+- **The desk** (`runner-app/keeper_desk.py`) alone holds the App. It gives a keeper one registration for one name, with fixed
+  labels, and each minute looks at the table and at GitHub's list of runners.
+- **The alarms** (`modules/runner-keeper/alarms.tf`) say in their text what is wrong. `runner-keeper-watch` is the one on the watch
+  itself: it counts the watch's good rounds alone, and rings when there is none for 10 minutes or no figure at all.
+- **The controller** launches nothing for the label. It counts how long such a job waits (`MacQueuedSeconds`, label set
+  `dolphin-virtual`).
+- **On:** push an image (dolphin-labs' `runner-keeper-image.yml`, to the repository that the output `runner_keeper_image` names),
+  set `runner_keeper` to its digest, the runner's version, the machines and the two commands, then `runner_keeper_enabled = true`.
+  **Off:** the same line, `false`. The jobs on hand are lost after GitHub's 10 minutes; the next go elsewhere by their label.
+- **Cost:** about $14 a month on, and what the jobs write; the sum is in the head of `runner-keeper.tf`. Off: cents.
+
 ### Mac pool metrics (#1270)
 
 The Macs are the organization's self-hosted runners; this controller does not launch them, but its reconcile measures
@@ -1903,6 +1924,14 @@ personal access token" on `GET /repos/ejc3/fcvm/hooks`, which is the correct ans
   instance-bound bootstrap credential; everything else is implicit or explicit deny. The
   per-repo token secrets' resource policies admit only the administrators and the two
   controllers, so this role cannot read them even if an Allow were attached.
+- **`runner-keeper`** (the virtual runners' keepers, `modules/runner-keeper`): `GetItem`, `PutItem`, `DeleteItem`,
+  `ConditionCheckItem` and `Scan` on the table `runner-keeper`, and `lambda:InvokeFunction` on `runner-keeper-desk`. No secret, no
+  App, no key, no machine.
+- **`runner-keeper-start`** (ECS starting a keeper; the program cannot take it): its image, its log stream and the one parameter
+  that seals the table's secrets.
+- **`runner-keeper-desk`**: the runners App's secret (named in that secret's own policy), the table's attributes `job`, `epoch`,
+  `beat`, `at`, `state` and `plain` and never `sealed`, figures in the namespace `RunnerKeeper`, its own log. It writes no item.
+- **`runner-keeper-image-writer`**: taken by OIDC from one workflow file on dolphin-labs' `main`; pushes to the one repository.
 - **`dolphin-labs-ci-store-write-vm`** and **`dolphin-labs-ci-store-write-build`** (`dolphin-labs-ci-store.tf`): each is
   taken by OIDC from one workflow file on dolphin-labs' `main` (`vm-snapshot.yml`, `build-results.yml`) and writes one
   prefix of the CI store in us-east-2. The bucket's policy refuses every other writer but administration.
