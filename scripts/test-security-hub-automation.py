@@ -86,6 +86,7 @@ DEFAULT_GROUPS = {
     "family_weekly_restore": ("aws.family_backup", "module.family_weekly_restore[0].vpc_id"),
     "family_restore_stage": ("aws.family", "each.value.restores.vpc"),
     "family_restore_prod": ("aws.family_backup", "each.value.restores.vpc"),
+    "fcvm_moves": ("aws.fcvm_fleet", "aws_vpc.fcvm_moves[each.key].id"),
 }
 
 

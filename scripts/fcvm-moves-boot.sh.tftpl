@@ -1,0 +1,54 @@
+#!/bin/bash
+# The first boot of a machine of the fcvm moves demo (fcvm-moves.tf): fetches the bundle and this machine's own files
+# from S3 with the machine's role, and hands over to the bundle's setup. A stock Ubuntu has everything it uses.
+# Terraform fills in the names in capitals between dollar signs and braces.
+set -euo pipefail
+set +x
+umask 077
+exec > >(tee -a /var/log/moves-boot.log > /dev/console) 2>&1
+${IP_OPTIONS}
+
+imds=http://169.254.169.254/latest
+token=$(curl -fsS -m 5 --retry 10 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 600' $imds/api/token)
+credentials() { curl -fsS -m 5 --retry 3 -K - "$imds/meta-data/iam/security-credentials/$1" <<<"header = \"X-aws-ec2-metadata-token: $token\""; }
+# The keys go to curl on its input, where no list of processes shows them.
+fetch() { # KEY FILE
+  credentials "$(credentials '')" |
+    jq -r '"user = \"\(.AccessKeyId):\(.SecretAccessKey)\"\nheader = \"X-Amz-Security-Token: \(.Token)\""' |
+    curl -fsS --retry 10 --retry-all-errors -K - --aws-sigv4 "aws:amz:${REGION}:s3" -o "$2" "https://${BUCKET}.s3.${REGION}.amazonaws.com/$1"
+}
+
+mkdir -p /etc/moves
+fetch "${FILES}" /etc/moves/files.json
+jq -r 'keys[]' /etc/moves/files.json | while read -r name; do
+  mkdir -p "$(dirname "/etc/moves/$name")"
+  jq -j --arg name "$name" '.[$name]' /etc/moves/files.json > "/etc/moves/$name"
+done
+rm /etc/moves/files.json
+# What runs as another user reads its own files there.
+chmod 755 /etc/moves
+# The others know this machine's SSH server by this key.
+install -m 600 /etc/moves/ssh/server /etc/ssh/ssh_host_ed25519_key
+ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key > /etc/ssh/ssh_host_ed25519_key.pub
+rm -f /etc/moves/ssh/server /etc/ssh/ssh_host_{rsa,ecdsa}_key*
+systemctl restart ssh
+
+case "${ROLE}" in
+  host-*)
+    # fcvm's store has to be btrfs.
+    truncate -s 16G /var/moves.img
+    mkfs.btrfs -q /var/moves.img
+    install -d -m 755 /mnt/fcvm-btrfs
+    echo '/var/moves.img /mnt/fcvm-btrfs btrfs loop,noatime,nofail 0 0' >> /etc/fstab
+    mount /mnt/fcvm-btrfs
+    ;;
+esac
+
+umask 022
+fetch "bundles/${BUNDLE}.tar.zst" /var/tmp/bundle
+echo "${BUNDLE}  /var/tmp/bundle" | sha256sum -c -
+mkdir -p /opt/moves
+tar -C /opt/moves --zstd -xf /var/tmp/bundle
+rm /var/tmp/bundle
+/opt/moves/machine/setup
+echo "moves: ${ROLE} is set up"
