@@ -24,7 +24,7 @@
 #                                           Lights' staging site asks three more. Only once dolphin-labs has opened its routes and its
 #                                           check after that deploy has passed.
 #   lights_accounts_stage_page_enabled      six addresses of the sign-in page in a browser, with no Access sign-in: where somebody signs in who
-#                                           connects an agent to Lights. Off. Only once the service has the two secrets of step 9 and
+#                                           connects an agent to Lights. Only once the service has the two secrets of step 9 and
 #                                           dolphin-labs has opened the page.
 #
 # BEHIND NONE OF THEM, at the end of this file: the key with which Lights' staging site signs its own questions, the agent server's
@@ -59,7 +59,7 @@ variable "lights_accounts_stage_routes_enabled" {
 
 variable "lights_accounts_stage_page_enabled" {
   type        = bool
-  default     = false
+  default     = true
   description = "Let a browser, and Lights' staging agent server, reach the six addresses of the sign-in page without the Access sign-in. Needs lights_accounts_stage_routes_enabled, and the page open in dolphin-labs."
   validation {
     condition     = !var.lights_accounts_stage_page_enabled || var.lights_accounts_stage_routes_enabled

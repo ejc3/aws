@@ -1048,7 +1048,8 @@ request of its own. In order, with what the other two repositories do between; w
    ```
 
 10. dolphin-labs puts that half into `services/identity/src/clients.ts`, opens the page's six addresses and deploys the service. Then turn on
-    `lights_accounts_stage_page_enabled` and apply. Check from outside. The first two may not be 302, and the rest must be:
+    `lights_accounts_stage_page_enabled` and apply, with step 11's switch in the same change: that one does nothing before its load. Check from outside, over IPv4
+    and again over IPv6 (`curl -4`, `curl -6`). The first two may not be 302, and the rest must be:
 
     ```bash
     H=https://lights-accounts-stage.dolphin-labs.dev
@@ -1057,9 +1058,10 @@ request of its own. In order, with what the other two repositories do between; w
     done
     ```
 
-11. **The last switch:** `lights_mcp_stage_accounts = true` (`lights-mcp-stage.tf`), apply, and `scripts/workers-stage-secrets.sh lights-mcp` after a deploy of the agent
-    server has finished. Its `/healthz` then says `accountSignIn: on`, and "Continue with email" on its page is the Dolphin account. Agents that are connected
-    already notice nothing. To take it back, delete the two names from the Worker, since the loader never does, then set it `false` and apply. "Email" is then
+11. **The last switch:** `lights_mcp_stage_accounts = true` (`lights-mcp-stage.tf`), apply, and, once step 10's check is right, `scripts/workers-stage-secrets.sh lights-mcp`
+    after a deploy of the agent server has finished. Its `/healthz` then says `accountSignIn: on`, and "Continue with email" on its page is the Dolphin account.
+    Agents that are connected already notice nothing. **In the next minute** `/healthz` has to say `accountKey: on` too: the service takes the server's key and refuses a
+    spoiled signature beside it. Where it says `off`, take it back at once. To take it back, delete the two names from the Worker, since the loader never does, then set it `false` and apply. "Email" is then
     Access's again, and agents that an account connected go on:
 
     ```bash

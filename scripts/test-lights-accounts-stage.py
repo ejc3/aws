@@ -48,10 +48,10 @@ HOSTS_OWN = policies(resource(STAGE, ACCESS, "workers_stage")) + [("lights_accou
 
 
 class SwitchTests(unittest.TestCase):
-    def test_all_but_the_page_are_on_and_each_needs_what_comes_before_it(self):
+    def test_all_are_on_and_each_needs_what_comes_before_it(self):
         names = re.findall(r'^variable "(\w+)"', HOST, re.M)
         page = block(HOST, f'variable "{names.pop()}"')
-        self.assertIn("  default     = false\n", page)
+        self.assertIn("  default     = true\n", page)
         self.assertIn("condition     = !var.lights_accounts_stage_page_enabled || var.lights_accounts_stage_routes_enabled\n", page)
         self.assertEqual(names, [f"lights_accounts_stage_{step}_enabled" for step in ("address", "mail_dns", "routes")])
         for name in names:
@@ -220,8 +220,8 @@ class AgentsKeyTests(unittest.TestCase):
         self.assertIn(f"{AGENTS_KEY}.public_key_pem", block(HOST, 'output "lights_accounts_stage_agents_public_key"'))
         self.assertEqual(EVERYTHING.count("local.lights_accounts_stage_agents_secrets"), 1)
 
-    def test_the_agent_server_gets_it_behind_the_last_switch_which_is_off_and_needs_the_page(self):
-        self.assertRegex(MCP, r"(?m)^  lights_mcp_stage_accounts = false$")
+    def test_the_agent_server_gets_it_behind_the_last_switch_which_is_on_and_needs_the_page(self):
+        self.assertRegex(MCP, r"(?m)^  lights_mcp_stage_accounts = true$")
         version = resource(MCP, "aws_secretsmanager_secret_version", "lights_mcp_stage")
         self.assertIn("jsonencode(merge(local.lights_mcp_stage_accounts ? local.lights_accounts_stage_agents_secrets : {}, {", version)
         self.assertIn("condition     = !local.lights_mcp_stage_accounts || var.lights_accounts_stage_page_enabled", MCP)

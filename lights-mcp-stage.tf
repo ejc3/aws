@@ -47,7 +47,7 @@ locals {
   # Whether "Continue with email" on its page is the person's Dolphin account, the one of the Lights app, in place of Access
   # (lights-accounts-stage.tf has the key). THE LAST SWITCH of README, "Lights' accounts on staging", step 9 on. Before setting it false
   # again, delete both names from the Worker by hand, since the loader only adds and updates names.
-  lights_mcp_stage_accounts = false
+  lights_mcp_stage_accounts = true
 
   lights_mcp_stage_route    = local.lights_mcp_stage_enabled && local.lights_mcp_stage_routed
   lights_mcp_stage_worker   = "lights-mcp-stage" # dolphin-labs apps/lights/mcp/wrangler.jsonc, top level
